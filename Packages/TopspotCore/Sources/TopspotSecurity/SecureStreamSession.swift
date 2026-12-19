@@ -35,13 +35,19 @@ public struct SecureStreamSession {
     private enum Phase {
         case initiatorAwaitingReply(SecureDataInitiator)
         case responderAwaitingFirst(SecureDataResponder)
-        case responderAwaitingConfirmation(SealedRecordCodec)
-        case established(SealedRecordCodec)
+        case responderAwaitingConfirmation
+        case established
         case failed
     }
 
     public let transport: TransportKind
     private var phase: Phase
+    /// The record codec, set when the handshake ends (`responderAwaitingConfirmation` and
+    /// `established`) and dropped when the session fails. Kept outside `Phase` so that a read
+    /// decodes in place (`codec!.decode`): with the codec in the enum's payload, every read copied
+    /// it out (a retain of each key, the handshake hash and the receive buffer), cleared the enum
+    /// (releasing them) so the buffer had one owner, and wrote it back.
+    private var codec: SealedRecordCodec?
     private var inbound = Data()
     private var output = Data()
     public static let maximumHandshakeMessage = 1024
@@ -99,10 +105,12 @@ public struct SecureStreamSession {
     /// Queues application bytes. Only once ready; nothing is sent in the clear, and the
     /// gateway sends nothing before the client's key confirmation.
     public mutating func send(_ plaintext: Data) throws {
-        guard case .established(var codec) = phase else { throw DataLinkError.notBound }
-        // Sealed straight into `output`; on failure `output` and `phase` are unchanged.
-        try codec.encode(plaintext, appendingTo: &output)
-        phase = .established(codec)
+        guard case .established = phase, var sealing = codec else { throw DataLinkError.notBound }
+        // Sealed straight into `output` from a copy written back only on success, so a failed
+        // multi-record send leaves `output` and the send counter unchanged. Nothing writes the
+        // receive buffer while both copies exist, so it is shared, not copied.
+        try sealing.encode(plaintext, appendingTo: &output)
+        codec = sealing
     }
 
     /// Fails the session for good if it is not ready and `now` is at or past
@@ -111,6 +119,7 @@ public struct SecureStreamSession {
         if case .failed = phase { throw DataLinkError.wrongState }
         guard !isEstablished, let deadline = readyDeadline, now >= deadline else { return }
         phase = .failed
+        codec = nil
         inbound = Data()
         output = Data()
         throw DataLinkError.readyTimedOut
@@ -129,6 +138,7 @@ public struct SecureStreamSession {
             return try process(bytes)
         } catch {
             phase = .failed
+            codec = nil
             inbound = Data()
             output = Data()
             throw error
@@ -139,40 +149,33 @@ public struct SecureStreamSession {
         switch phase {
         case .failed:
             throw DataLinkError.wrongState
-        case .established(var codec):
-            // `phase` is cleared while the codec decodes so that the codec's receive buffer has
-            // one owner: with the enum still holding a copy, appending to the buffer copied it
-            // whole on every read, O(n²) in a record split over many reads. A throw leaves the
-            // session failed either way (`receive`).
-            phase = .failed
-            let records = try codec.decode(bytes)
-            phase = .established(codec)
-            return records
-        case .responderAwaitingConfirmation(var codec):
-            phase = .failed // As above: one owner for the codec's buffer while it decodes.
-            let records = try codec.decode(bytes)
-            guard let first = records.first else {
-                phase = .responderAwaitingConfirmation(codec)
-                return []
-            }
+        case .established:
+            // Decoded in place, so the receive buffer has one owner and nothing is copied or
+            // retained per read. A throw leaves the session failed (`receive`).
+            return try codec!.decode(bytes)
+        case .responderAwaitingConfirmation:
+            let records = try codec!.decode(bytes)
+            guard let first = records.first else { return [] }
             guard first == DataLinkConfirmation.record else { throw DataLinkError.confirmationFailed }
-            phase = .established(codec)
+            phase = .established
             return Array(records.dropFirst())
         case .initiatorAwaitingReply(var initiator):
             inbound.append(bytes)
             guard let message = try takeFrame() else { return [] }
             let link = try initiator.finish(message)
-            var codec = SealedRecordCodec(link: link)
+            var established = SealedRecordCodec(link: link)
             // The key confirmation goes out before anything the app sends after `.ready`.
-            try codec.encode(DataLinkConfirmation.record, appendingTo: &output)
-            phase = .established(codec)
+            try established.encode(DataLinkConfirmation.record, appendingTo: &output)
+            codec = established
+            phase = .established
             return try passRemainder()
         case .responderAwaitingFirst(var responder):
             inbound.append(bytes)
             guard let message = try takeFrame() else { return [] }
             let (reply, link) = try responder.accept(message)
             output.append(Self.frame(reply))
-            phase = .responderAwaitingConfirmation(SealedRecordCodec(link: link))
+            codec = SealedRecordCodec(link: link)
+            phase = .responderAwaitingConfirmation
             // The client cannot seal anything before it reads the reply, so bytes after
             // message 1 in this read can only fail the confirmation.
             return try passRemainder()

@@ -34,6 +34,11 @@ public struct PairingLedger: Codable, Equatable, Sendable {
     public static let maximumStoredFailures = 32
     static let maximumEncodedSize = 4096
     static let maximumLockoutCount = 64
+    /// A stored time further than this from 1970 (about year 33,700, either way) makes a ledger
+    /// corrupt. Far beyond it a `Double` no longer holds whole seconds (past about 9e15), and
+    /// past about 1e19 a 10-minute lockout added to a time, or kept while the times move back to
+    /// the clock, rounds away. A clock really set that far ahead costs one `failSafe` lockout.
+    static let maximumStoredTime: TimeInterval = 1e12
 
     // Every field is decoded from a saved ledger; the defaults are only for `init()`.
     public private(set) var format = PairingLedger.currentFormat
@@ -120,8 +125,12 @@ public struct PairingLedger: Codable, Equatable, Sendable {
     }
 
     /// Decodes a saved ledger and brings it to `now`. Anything oversized, malformed, of another
-    /// format or with impossible values yields `failSafe`. A lockout longer than the policy's
-    /// maximum is shortened to it, and only the newest `maximumStoredFailures` failures are kept.
+    /// format, missing a required key (`format`, `failures`, `lockoutCount`: the synthesized
+    /// decoder ignores the property defaults) or with impossible values, including a time beyond
+    /// `maximumStoredTime`, yields `failSafe`. A lockout longer than the policy's maximum is
+    /// shortened to it, counted from the later of `lastSeen` and `now`, and only the newest
+    /// `maximumStoredFailures` failures are kept. A missing `lockedUntil` or `lastSeen` is how an
+    /// unlocked or never-used ledger is saved, so it is read as such.
     public static func decode(_ data: Data, now: TimeInterval, policy: Policy = Policy()) -> PairingLedger {
         guard data.count <= maximumEncodedSize,
               var ledger = try? JSONDecoder().decode(PairingLedger.self, from: data),
@@ -131,8 +140,12 @@ public struct PairingLedger: Codable, Equatable, Sendable {
         if ledger.failures.count > maximumStoredFailures {
             ledger.failures = Array(ledger.failures.sorted().suffix(maximumStoredFailures))
         }
-        if let until = ledger.lockedUntil, let seen = ledger.lastSeen, until - seen > policy.maximumLockout {
-            ledger.lockedUntil = seen + policy.maximumLockout
+        // Counted from the later of `lastSeen` and `now`, so a stored lockout still running at
+        // `now` is shortened to the maximum, never ended: counted from an impossibly old
+        // `lastSeen` (a malformed record) it would end at a time already past.
+        if let until = ledger.lockedUntil, let seen = ledger.lastSeen {
+            let reference = now.isFinite ? max(seen, now) : seen
+            if until - reference > policy.maximumLockout { ledger.lockedUntil = reference + policy.maximumLockout }
         }
         ledger.observe(now: now)
         return ledger
@@ -141,10 +154,15 @@ public struct PairingLedger: Codable, Equatable, Sendable {
     var isWellFormed: Bool {
         format == Self.currentFormat
             && (0...Self.maximumLockoutCount).contains(lockoutCount)
-            && failures.allSatisfy { $0.isFinite }
-            && (lockedUntil?.isFinite ?? true)
-            && (lastSeen?.isFinite ?? true)
+            && failures.allSatisfy(Self.isPlausibleTime)
+            && (lockedUntil.map(Self.isPlausibleTime) ?? true)
+            && (lastSeen.map(Self.isPlausibleTime) ?? true)
             && (lockedUntil == nil || lastSeen != nil)
             && failures.allSatisfy { $0 <= (lastSeen ?? -.infinity) }
+    }
+
+    /// Finite and within `maximumStoredTime` of 1970.
+    static func isPlausibleTime(_ time: TimeInterval) -> Bool {
+        time.isFinite && abs(time) <= maximumStoredTime
     }
 }

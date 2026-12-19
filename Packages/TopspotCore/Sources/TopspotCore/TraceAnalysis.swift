@@ -502,12 +502,6 @@ extension TraceAnalysis {
         return overflow ? UInt64.max : sum
     }
 
-    /// The increase from `previous` to `current`, counting from zero after a reset.
-    static func counterDelta(_ previous: UInt64?, _ current: UInt64) -> UInt64 {
-        guard let previous = previous else { return current }
-        return current >= previous ? current - previous : current
-    }
-
     private struct FlowPoint {
         let time: Double
         let rawTime: Double
@@ -574,19 +568,21 @@ extension TraceAnalysis {
         var previousGrants: BLEGrantFigures?
         for point in points {
             let f = point.flow
-            if let p = previous, f.sent < p.sent || f.received < p.received { resets += 1 }
+            let sent = counterIncrease(from: previous?.sent, to: f.sent)
+            let received = counterIncrease(from: previous?.received, to: f.received)
+            if sent.restarted || received.restarted { resets += 1 }
             var grants: BLEGrantFigures?
             if let g = point.grants {
+                let p = previousGrants
                 grants = BLEGrantFigures(
-                    grantsSent: counterDelta(previousGrants?.grantsSent, g.grantsSent),
-                    grantsReceived: counterDelta(previousGrants?.grantsReceived, g.grantsReceived),
-                    controlBytesSent: counterDelta(previousGrants?.controlBytesSent, g.controlBytesSent),
-                    controlBytesReceived: counterDelta(previousGrants?.controlBytesReceived, g.controlBytesReceived))
+                    grantsSent: counterIncrease(from: p?.grantsSent, to: g.grantsSent).increase,
+                    grantsReceived: counterIncrease(from: p?.grantsReceived, to: g.grantsReceived).increase,
+                    controlBytesSent: counterIncrease(from: p?.controlBytesSent, to: g.controlBytesSent).increase,
+                    controlBytesReceived: counterIncrease(from: p?.controlBytesReceived, to: g.controlBytesReceived).increase)
                 previousGrants = g
             }
-            deltas.append(FlowDelta(sent: counterDelta(previous?.sent, f.sent),
-                                    received: counterDelta(previous?.received, f.received),
-                                    stalls: counterDelta(previous?.stalls, f.stalls), grants: grants))
+            deltas.append(FlowDelta(sent: sent.increase, received: received.increase,
+                                    stalls: counterIncrease(from: previous?.stalls, to: f.stalls).increase, grants: grants))
             previous = f
         }
         let all = deltas[...]

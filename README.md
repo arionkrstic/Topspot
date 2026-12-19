@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · S1 — The iPhone now stays locked against pairing guesses even if its saved record of failed attempts holds impossible times; two such cases used to unlock it early, and 11 new tests pin every kind of damaged record. Found why last round's small-read speed-up did nothing (a buffer meant to be kept was being freed for every message) and fixed it. Added one shared, tested building block for Bluetooth data so a message can never be sent twice, to be switched on in the apps next round. Not yet compiled; CI next.
+
 - 2026-12-19 · P2 — CI passed with 539 tests on round 14, first time. The same-runner benchmark confirmed the receive-path change: a 256 KiB stream read in 16 KiB pieces is 11% faster in every paired run. Reads in small 1448-byte pieces did not change, and nothing got slower.
 
 - 2026-12-19 · B2 — Fixed a bug in both apps that would have broken the encrypted Bluetooth data link after its second message: each send kept a copy of what it had already sent and would have sent it again. Bluetooth data also no longer copies a partly received record on every read. Found while applying a receive-path note; not yet built.

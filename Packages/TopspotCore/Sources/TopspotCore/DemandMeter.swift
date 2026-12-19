@@ -262,14 +262,15 @@ public struct DemandMeter: Sendable {
         (windowUp, windowDown, windowReset, windowLatency) = (0, 0, false, nil)
     }
 
-    /// A counter below its last value restarted from zero since then: everything it shows now
-    /// was offered after the restart. Bytes counted between the last reading and the restart
-    /// are lost, which can only under-state demand by one reading's worth.
+    /// `counterIncrease`, counting each restart: bytes counted between the last reading and a
+    /// restart are lost, which can only under-state demand by one reading's worth.
     private mutating func delta(from old: UInt64, to new: UInt64) -> UInt64 {
-        if new >= old { return new - old }
-        counterResets += 1
-        windowReset = true
-        return new
+        let step = counterIncrease(from: old, to: new)
+        if step.restarted {
+            counterResets += 1
+            windowReset = true
+        }
+        return step.increase
     }
 }
 

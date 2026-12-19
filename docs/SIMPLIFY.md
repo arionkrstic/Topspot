@@ -48,8 +48,8 @@ not add up across rows.
 | AV | Test duplicates in AU's files (`fixedKey`, `frame`, `SoakRandom`, `RecoveryFake*`) | Fixed by BB |
 | AW | Mac pairing ignored a failed `store.addPaired` and showed "Paired."; iPhone `GatewayView.rate` trapped on a non-finite rate | Fixed by BC (behaviour changes, below) |
 | AH | Candidates for later rounds: `SessionMachine` and `BLEFlow` (largest files); one shared sorted-keys JSON encoder | Done (AI, AJ, AU; `TopspotJSON` by BA) |
-| AH | `DemandMeter.delta(from:to:)` and `TraceAnalysis.counterDelta` both count from zero after a counter reset; one helper may fit both | Open (the meter's is `mutating`) |
-| AT | Synthesized `Decodable` on `PairingLedger` with defaulted `var` fields: a saved ledger missing `failures` or `lockoutCount` must still fail safe | Open: `testCorruptLedgersStartAShortLockout` has no case with a missing key |
+| AH | `DemandMeter.delta(from:to:)` and `TraceAnalysis.counterDelta` both count from zero after a counter reset; one helper may fit both | Fixed by BO: same arithmetic, so both use internal `counterIncrease(from:to:)` (CounterIncrease.swift), which also reports the restart; the meter keeps its own restart counting, `counterDelta` is gone; `CounterDeltaTests` pin nil, equal, `UInt64.max` and wrap cases and both callers |
+| AT | Synthesized `Decodable` on `PairingLedger` with defaulted `var` fields: a saved ledger missing `failures` or `lockoutCount` must still fail safe | Fixed by BO: missing keys, nulls, wrong types and truncations already failed safe (the synthesized decoder ignores the defaults); two unsafe cases fixed in `decode`: a stored time beyond ±1e12 s now fails safe (`lastSeen` 1e300 loaded unlocked through rounding), and an over-long lockout is shortened from the later of `lastSeen` and now (from an impossibly old `lastSeen` it loaded unlocked); `PairingLedgerFailSafeTests` |
 
 ## Per-event work the passes removed
 
@@ -76,7 +76,6 @@ Side effects on speed and power, from reading the code, not measured. The larger
 
 ## Open items
 
-- The two open rows above.
 - First run on Apple hardware (behaviour, not compile, so not in BUILD-RISKS):
   - Exclusivity: `sealCredit`, `seal` and every app callback run outside any access to the BLE
     `flow`. If a debug build reports an exclusivity violation, look first at a callback inside a

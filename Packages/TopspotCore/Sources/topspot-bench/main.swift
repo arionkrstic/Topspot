@@ -89,6 +89,33 @@ func codecCase(size: Int) throws {
     row("codec encode+decode", "\(size) B", result)
 }
 
+/// SealedRecordCodec with the record delivered in pieces: one record encoded per round, decoded
+/// in reads of `readSize` bytes. Against `codec encode+decode` at `size` B (one read) this is the
+/// cost of holding a split record; against `stream send+receive 65536/1448` it leaves out the
+/// session and its 17-byte second record.
+func codecSplitCase(size: Int, readSize: Int) throws {
+    let (client, gateway) = try linkPair()
+    var encoder = SealedRecordCodec(link: client)
+    var decoder = SealedRecordCodec(link: gateway)
+    let payload = pattern(size)
+    let result = try run {
+        let wire = try encoder.encode(payload)
+        var received = 0, records = 0
+        var offset = wire.startIndex
+        while offset < wire.endIndex {
+            let end = min(offset + readSize, wire.endIndex)
+            for record in try decoder.decode(wire[offset..<end]) {
+                received += record.count
+                records += 1
+            }
+            offset = end
+        }
+        guard records == 1, received == size else { throw BenchFailure("codec split lost bytes") }
+        return (size, 1)
+    }
+    row("codec encode+decode", "\(size)/\(readSize)", result)
+}
+
 /// NoiseTransport alone, without record framing: `seal` only, or `seal` then `open`, one message
 /// per round. Against the codec rows this splits a record's cost into sealing, opening and framing.
 func noiseCase(size: Int, opening: Bool) throws {
@@ -236,6 +263,7 @@ do {
     }
     for size in [16, 1024] { try controlCase(size: size) }
     for size in [64, 1024, 16 * 1024, SealedRecordCodec.maximumPlaintext] { try codecCase(size: size) }
+    try codecSplitCase(size: SealedRecordCodec.maximumPlaintext, readSize: 1448)
     for (size, read) in [(1024, 0), (64 * 1024, 0), (64 * 1024, 1448), (256 * 1024, 16 * 1024)] {
         try streamCase(size: size, readSize: read)
     }
