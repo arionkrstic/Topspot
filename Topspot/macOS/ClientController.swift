@@ -71,7 +71,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// peer Wi-Fi listener was started for; nil when it is stopped.
     private var listenerSession: Data?
     private var dataLinks: [TransportKind: SecureConnection] = [:]
-    private var bleData: SecureStreamSession?
+    /// The BLE data session and its sealed backlog (docs/BLE-DATA-CHANNEL.md).
+    private var bleData: BluetoothDataChannel?
     private var streams: [TransportKind: RecordByteStream] = [:]
     private var mux: Mux?
     private var muxTransport: TransportKind?
@@ -97,8 +98,6 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var onlineSince: TimeInterval?
     private var lastQueueTraceAt: TimeInterval?
     private var bleFlowGate = BLEFlowTraceGate.recommended
-    /// Sealed BLE data waiting for room in the flow controller (bounded; see `SealedBacklog`).
-    private let bluetoothBacklog = SealedBacklog()
     /// The machine's one wake timer (P2.2, D26).
     private let wake = WakeTimer()
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -236,8 +235,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         var queued = 0
         var oldest: TimeInterval = 0
         var bluetoothHealthy = driver.machine.controlUp
-        if bleData != nil {
-            queued = flow.queuedDataBytes + bluetoothBacklog.byteCount
+        if let bleData {
+            queued = flow.queuedDataBytes + bleData.backlogBytes
             oldest = flow.oldestQueuedAge
             if flow.isCreditStalled && flow.oldestQueuedAge >= Self.bluetoothStallLimit { bluetoothHealthy = false }
         }
@@ -363,7 +362,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         }
         central.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
         central.onProtocolError = { [weak self] _ in self?.controlProtocolFailed() }
-        central.onDataSpace = { [weak self] in self?.drainBluetooth() }
+        central.onDataSpace = { [weak self] in self?.bleData?.drain() }
         // BLE credit grants travel sealed in the control session (B2.3). Not yet compiled.
         central.sealCredit = { [weak self] grant in self?.sealCreditGrant(grant) }
     }
@@ -631,23 +630,25 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             }
         case .bluetooth:
             // B2.4: an earlier session's sealed bytes never follow the new handshake.
-            bluetoothBacklog.removeAll()
-            guard var session = try? SecureStreamSession(initiator: identity, gatewayKey: key,
+            bleData?.close()
+            guard let session = try? SecureStreamSession(initiator: identity, gatewayKey: key,
                                                          sessionHash: sessionHash, transport: .bluetooth) else {
                 return driver.post(.dataFailed(.bluetooth))
             }
-            // Stored before the first message is queued: queuing can end the path (a backlog
-            // overflow, or a flow failure the pump reports), and that close must find this
-            // session and stream rather than be undone by storing them afterwards.
-            let output = session.takeOutput()
-            bleData = session
+            // Stored, with its stream, before message 1 is written: the write can end the path
+            // (a flow failure the pump reports), and that close must find this channel and
+            // stream rather than be undone by storing them afterwards.
+            let channel = BluetoothDataChannel(session: session) { [central = self.central] in
+                (try? central.send($0, on: .data)) == true
+            }
+            bleData = channel
             // Only this stream may use or close the BLE path, as on the iPhone. Its close is like
             // a peer Wi-Fi or USB link closing under the mux: close and report it, so the
             // machine does not keep BLE active with nothing open.
             streams[.bluetooth] = RecordByteStream.forBluetoothSession(
                 owner: self, current: { $0.streams[.bluetooth] },
                 send: { $0.sendBluetoothData($1) }, close: { $0.failBluetoothData() })
-            queueBluetooth(output)
+            channel.drain()
         case .usb:
             usb.open(sessionHash: sessionHash, identity: identity, gatewayKey: key,
                      onEvent: { [weak self] event in self?.dataEvent(event, kind: .usb) }) { [weak self] result in
@@ -672,8 +673,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             if Self.recovery.peerWiFiListenerOnClose(listenerState()) == .stop { stopListener() }
             dataLinks.removeValue(forKey: .peerWiFi)?.close()
         case .bluetooth:
+            bleData?.close()
             bleData = nil
-            bluetoothBacklog.removeAll()
             // B2.4: no boundary is agreed here, so only data not yet released to the radio is
             // dropped; a message already being written finishes, and the gateway drops it.
             central.cancelPendingData()
@@ -751,14 +752,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         proxy.mux = nil
     }
 
+    /// A session refusal or a backlog overflow closes and reports the path; the channel throws
+    /// each failure once, so this runs at most once per session.
     private func sendBluetoothData(_ bytes: Data) {
-        guard var session = bleData else { return }
-        bleData = nil  // sole owner while sending, so the session's buffers are not copied
-        guard (try? session.send(bytes)) != nil else { bleData = session; return failBluetoothData() }
-        // Take the output before storing: a stored copy would keep it and send it again.
-        let output = session.takeOutput()
-        bleData = session
-        queueBluetooth(output)
+        do { try bleData?.send(bytes) } catch { failBluetoothData() }
     }
 
     /// Closes BLE data and reports it failed to the driver.
@@ -787,33 +784,16 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     }
 
     private func receivedBluetoothData(_ bytes: Data) {
-        guard var session = bleData else { return }
-        // Sole owner while receiving, so a held partial record is not copied on every read.
-        bleData = nil
-        let wasEstablished = session.isEstablished
-        // Closed, not only dropped, as when a send fails: the stream, its sealed backlog and the
-        // unsent fragments of the failed session must not linger under the mux.
-        guard let records = try? session.receive(bytes) else { return failBluetoothData() }
-        // Store the session first: a backlog overflow in queueBluetooth closes the BLE
-        // path, and that close must not be undone by writing the old session back.
-        let output = session.takeOutput()
-        bleData = session
-        queueBluetooth(output)
-        guard bleData != nil else { return }
-        if !wasEstablished && session.isEstablished { dataEvent(.ready, kind: .bluetooth) }
-        for record in records { deliver(record, on: .bluetooth) }
-    }
-
-    // MARK: BLE data backpressure
-
-    private func queueBluetooth(_ bytes: Data) {
-        guard !bytes.isEmpty else { return }
-        guard bluetoothBacklog.append(bytes) else { return failBluetoothData() }
-        drainBluetooth()
-    }
-
-    private func drainBluetooth() {
-        bluetoothBacklog.drain { (try? central.send($0, on: .data)) == true }
+        guard let channel = bleData else { return }
+        // A failed handshake, tampering, replay or a backlog overflow is closed, not only dropped,
+        // as when a send fails: the stream, its sealed backlog and the unsent fragments of the
+        // failed session must not linger under the mux. The channel writes its output (the key
+        // confirmation) before it returns, and returns nothing if that write closed the path,
+        // so a closed session is not reported ready.
+        guard let inbound = try? channel.receive(bytes) else { return failBluetoothData() }
+        if inbound.becameEstablished { dataEvent(.ready, kind: .bluetooth) }
+        // Delivery can close the path, or replace it with a new session: stop there.
+        for record in inbound.records where bleData === channel { deliver(record, on: .bluetooth) }
     }
 
     // MARK: WakeScheduler

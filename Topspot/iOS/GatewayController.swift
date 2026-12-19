@@ -69,7 +69,8 @@ final class GatewayController: ObservableObject {
     private var gateway: GatewayMachine
     private var secure: SecureControlResponder?
     private var dataLinks: [TransportKind: SecureConnection] = [:]
-    private var bleData: SecureStreamSession?
+    /// The BLE data session and its sealed backlog (docs/BLE-DATA-CHANNEL.md).
+    private var bleData: BluetoothDataChannel?
     private var streams: [TransportKind: RecordByteStream] = [:]
     private var mux: Mux?
     private var muxTransport: TransportKind?
@@ -94,8 +95,6 @@ final class GatewayController: ObservableObject {
     private var meter = TrafficMeter(windowSize: 2)
     private var sampler: Timer?
     private var bleFlowGate = BLEFlowTraceGate.recommended
-    /// Sealed BLE data waiting for room in the flow controller (bounded; see `SealedBacklog`).
-    private let bluetoothBacklog = SealedBacklog()
     private var pairing: (responder: PairingResponder, confirmation: PairingConfirmation?)?
     /// Counts pairing exchanges, so a timeout scheduled for one never ends a later one.
     private var pairingAttempt = 0
@@ -314,7 +313,7 @@ final class GatewayController: ObservableObject {
             self.apply(self.gateway.handle(.controlLost, now: self.now))
         }
         peripheral.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
-        peripheral.onDataSpace = { [weak self] in self?.drainBluetooth() }
+        peripheral.onDataSpace = { [weak self] in self?.bleData?.drain() }
         peripheral.onProtocolError = { [weak self] _ in
             // The flow is failed and cannot recover without a reset of both ends.
             self?.endClientSession()
@@ -636,7 +635,7 @@ final class GatewayController: ObservableObject {
         var oldest: TimeInterval = 0
         if gateway.active == .bluetooth {
             let flow = peripheral.flowMetrics
-            queued = flow.queuedDataBytes + bluetoothBacklog.byteCount
+            queued = flow.queuedDataBytes + (bleData?.backlogBytes ?? 0)
             oldest = flow.oldestQueuedAge
         }
         // Peer Wi-Fi and USB socket buffers are not visible here, so their queue reads as empty.
@@ -704,7 +703,10 @@ final class GatewayController: ObservableObject {
             }
             // Bounded like the other links (D20): not ready by the deadline, the arm fails.
             session.readyDeadline = now + Self.bluetoothReadyTimeout
-            bleData = session
+            // The responder writes nothing before message 1, so there is nothing to drain yet.
+            bleData = BluetoothDataChannel(session: session) { [peripheral = self.peripheral] in
+                (try? peripheral.send($0, on: .data)) == true
+            }
             bluetoothArm &+= 1
             let generation = bluetoothArm
             // Only this stream may use or close the BLE path. Its close is like a peer Wi-Fi or
@@ -713,7 +715,7 @@ final class GatewayController: ObservableObject {
                 owner: self, current: { $0.streams[.bluetooth] },
                 send: { $0.sendBluetoothData($1) }, close: { $0.linkFailed(.bluetooth) })
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.bluetoothReadyTimeout) { [weak self] in
-                guard let self, self.bluetoothArm == generation, let session = self.bleData, !session.isEstablished else { return }
+                guard let self, self.bluetoothArm == generation, let channel = self.bleData, !channel.isEstablished else { return }
                 self.linkFailed(.bluetooth)
             }
         }
@@ -866,8 +868,8 @@ final class GatewayController: ObservableObject {
             usbListener.onAttemptFailed = nil
             usbListener.onFailure = nil
         case .bluetooth:
+            bleData?.close()
             bleData = nil
-            bluetoothBacklog.removeAll()
             // B2.4: no boundary is agreed here, so only data not yet released to the radio is
             // dropped; a message already being sent finishes, and the Mac drops it.
             peripheral.cancelPendingData()
@@ -876,48 +878,21 @@ final class GatewayController: ObservableObject {
     }
 
     private func receivedBluetoothData(_ bytes: Data) {
-        guard var session = bleData else { return }
-        // Sole owner while receiving, so a held partial record is not copied on every read.
-        bleData = nil
-        let wasEstablished = session.isEstablished
-        // Failed handshake, tampering or replay on the BLE data path.
-        guard let records = try? session.receive(bytes, now: now) else {
-            bleData = session
-            return linkFailed(.bluetooth)
-        }
-        let output = session.takeOutput()
-        bleData = session
-        queueBluetooth(output)
-        // Queuing can close the path (a backlog overflow or a flow failure): a closed session
-        // is not reported ready, as on the Mac.
-        guard bleData != nil else { return }
-        if !wasEstablished && session.isEstablished { linkReady(.bluetooth) }
-        for record in records {
-            guard bleData != nil else { return }
-            deliver(record, on: .bluetooth)
-        }
+        guard let channel = bleData else { return }
+        // Failed handshake, tampering, replay, a missed deadline or a backlog overflow on the BLE
+        // data path. The channel writes its output (the reply) before it returns, and returns
+        // nothing if that write closed the path (a flow failure), so a closed session is not
+        // reported ready, as on the Mac.
+        guard let inbound = try? channel.receive(bytes, now: now) else { return linkFailed(.bluetooth) }
+        if inbound.becameEstablished { linkReady(.bluetooth) }
+        // Delivery can close the path, or replace it with a new arm: stop there.
+        for record in inbound.records where bleData === channel { deliver(record, on: .bluetooth) }
     }
 
+    /// A session refusal or a backlog overflow closes and reports the path; the channel throws
+    /// each failure once, so this runs at most once per session.
     private func sendBluetoothData(_ bytes: Data) {
-        guard var session = bleData else { return }
-        bleData = nil  // sole owner while sending, so the session's buffers are not copied
-        guard (try? session.send(bytes)) != nil else { bleData = session; return linkFailed(.bluetooth) }
-        // Take the output before storing: a stored copy would keep it and send it again.
-        let output = session.takeOutput()
-        bleData = session
-        queueBluetooth(output)
-    }
-
-    // MARK: BLE data backpressure
-
-    private func queueBluetooth(_ bytes: Data) {
-        guard !bytes.isEmpty else { return }
-        guard bluetoothBacklog.append(bytes) else { return linkFailed(.bluetooth) }
-        drainBluetooth()
-    }
-
-    private func drainBluetooth() {
-        bluetoothBacklog.drain { (try? peripheral.send($0, on: .data)) == true }
+        do { try bleData?.send(bytes) } catch { linkFailed(.bluetooth) }
     }
 
     // MARK: Trace

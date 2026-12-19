@@ -20,7 +20,7 @@ Defined in `Topspot.yml` (XcodeGen), separate from the inherited Passthrough `pr
 | `TopspotPhone` | iPhone gateway: BLE peripheral, peer Wi-Fi dialer, USB listener, cellular-only SOCKS server, dashboard, Pocket Mode, diagnostics | `Topspot/iOS/`: `TopspotPhoneApp`, `GatewayController`, `GatewayView`, `PocketModeView`, `DeviceConditions`, `LifecycleTracer`, `GatewayActivity` |
 | `TopspotWidgets` | Live Activity and Dynamic Island (status only), embedded in `TopspotPhone` | `Topspot/Widgets/`, `Topspot/Activity/` |
 
-`Topspot/Shared/`: `RecordByteStream` (the inherited `ByteStream` over sealed records), `ResumeBridge` (resume records to and from mux state) and `SessionSupport` (the build's recovery variant, BLE flow trace gate, the single `WakeTimer`, change-only publishing, `LiveValue`, `SealedBacklog`). Permissions, entitlements and privacy manifests: [APPSTORE.md](APPSTORE.md).
+`Topspot/Shared/`: `RecordByteStream` (the inherited `ByteStream` over sealed records), `ResumeBridge` (resume records to and from mux state) and `SessionSupport` (the build's recovery variant, BLE flow trace gate, the single `WakeTimer`, change-only publishing, `LiveValue`). The BLE data session and its sealed backlog are one `BluetoothDataChannel` (TopspotSecurity, [BLE-DATA-CHANNEL.md](BLE-DATA-CHANNEL.md)). Permissions, entitlements and privacy manifests: [APPSTORE.md](APPSTORE.md).
 
 ## Packages and targets
 

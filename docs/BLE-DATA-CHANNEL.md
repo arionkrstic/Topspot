@@ -8,11 +8,11 @@ take-output, store-back and queue steps in `sendBluetoothData`, `receivedBluetoo
 records (fixed in 8311279), and no Linux test reached it. This page is the adoption plan for the
 integrator: exact before and after code for each site in both apps, and what changes.
 
-**Status.** Nothing here was compiled where it was written (no Swift toolchain). The channel and
-`BluetoothDataChannelTests` are Linux-side and run in CI; the app edits below are Apple-only and
-have never been built. The "before" code is the tree as read on 2026-12-19 after the auditor's
-edits (stored-first `openData`, `failBluetoothData` on a receive failure, `SealedBacklog.drain`
-epoch); match sites by function, not line number.
+**Status: adopted (2026-12-19, B2, worker BP).** Both apps now hold `bleData: BluetoothDataChannel?`;
+`queueBluetooth`, `drainBluetooth` and `SealedBacklog` are deleted. The apps were **not compiled**
+(no Swift toolchain or Apple SDK here); the channel and its 18 tests run on Linux in CI. The sections
+below are kept as the record of what changed; see [Adoption record](#adoption-record) for where the
+code as committed differs from them.
 
 ## The type
 
@@ -536,3 +536,33 @@ order of output and records, the B2.4 cancel and cut calls, traces) is meant to 
 Not testable on Linux: the app glue itself (`write` closures over `central`/`peripheral`, the
 `[central = self.central]` capture list, `do { try bleData?.send(bytes) } catch`), and the
 assumption that `send(_:on: .data)` throwing means "no room" exactly as `try? ... == true` did.
+
+## Adoption record
+
+2026-12-19, B2, worker BP. Read against the tree after 1ff674a (the eight app fixes); the "before"
+snippets above already matched it, so no site needed reconciling beyond the plan. Each of those
+fixes keeps its intent:
+
+- **Stored-first `openData` (Mac).** `init` queues message 1 without writing it; the channel and
+  its stream are stored, then `channel.drain()` writes. A flow failure the pump reports inside that
+  write closes the stored channel and stream through `controlProtocolFailed`.
+- **Receive failure closes and reports (Mac).** A thrown `Failure` from `receive` still calls
+  `failBluetoothData()`; the gateway still calls `linkFailed(.bluetooth)`.
+- **Stream close reported.** `forBluetoothSession(... close: failBluetoothData / linkFailed)` is
+  unchanged.
+- **Identity checks on resume replies.** Untouched: the reply still goes through
+  `sendBluetoothData` only while `streams[kind] === stream`.
+- **No ready after a close in queuing.** `receive` returns an empty `Inbound` (no records,
+  `becameEstablished == false`) when its own write closed the channel, so neither app reports
+  ready on a closed session.
+- **Drain after a synchronous close.** The channel's drain stops once `write` closed it, as the
+  `SealedBacklog` epoch did.
+
+What differs from the snippets above: comments only. `receivedBluetoothData` on the Mac names the
+backlog overflow among the failures and both apps say why the deliver loop checks identity; both
+`sendBluetoothData` functions got a two-line doc comment; both `bleData` declarations got a
+one-line doc comment pointing here. Code is as planned. Line counts (whole files):
+`ClientController.swift` 919 → 899 (−20), `GatewayController.swift` 1067 → 1042 (−25),
+`SessionSupport.swift` 99 → 65 (−34), so −79 against the planned −91; the 12 lines are the
+comments. Behaviour changes are the four listed above, no others. The package's doc comments
+and one test message still name `SealedBacklog` as history; they are outside the app edit.

@@ -63,37 +63,3 @@ final class LiveValue<Value: Equatable>: ObservableObject {
         set(copy)
     }
 }
-
-/// Sealed BLE data waiting for room in the BLE flow controller. Dropping it would corrupt the
-/// encrypted stream, so it waits, bounded, and the path fails if the bound is reached. The byte
-/// count is kept as chunks come and go, so a demand sample needs no pass over the queue.
-final class SealedBacklog {
-    static let limit = 1 << 20
-    private var chunks: [Data] = []
-    private(set) var byteCount = 0
-    /// Bumped by `removeAll`, so a drain notices that `write` emptied the backlog under it.
-    private var epoch = 0
-
-    /// Queues `bytes`; false if that passed the bound, which empties the backlog.
-    func append(_ bytes: Data) -> Bool {
-        chunks.append(bytes)
-        byteCount += bytes.count
-        guard byteCount > Self.limit else { return true }
-        removeAll()
-        return false
-    }
-
-    /// Hands chunks to `write`, oldest first, until it refuses one. `write` can end the path
-    /// before it returns (the flow's pump reports a failure synchronously, and the owner's close
-    /// calls `removeAll`); the drain then stops instead of removing from an emptied queue.
-    func drain(_ write: (Data) -> Bool) {
-        let current = epoch
-        while let next = chunks.first, write(next), epoch == current { byteCount -= chunks.removeFirst().count }
-    }
-
-    func removeAll() {
-        epoch &+= 1
-        chunks.removeAll()
-        byteCount = 0
-    }
-}

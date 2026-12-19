@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · B2 — Both apps now send and receive Bluetooth data through the shared, tested building block, so the bug that resent old data cannot come back, and about 80 lines of app code are gone. Not yet built for Mac or iPhone.
+
 - 2026-12-19 · D1 — The Mac now finishes handling one connection event before starting the next, so a sudden link loss can no longer leave it acting on old information. When the Mac has given up on a missing iPhone, it checks its traffic every 30 seconds instead of every 4 until you press Connect (about 120 wakeups an hour instead of 900). Receiving a large encrypted message in one piece now uses the same reused workspace as the split path. Not yet compiled; CI and the benchmark comparison next.
 
 - 2026-12-19 · P2 — CI passed with 578 tests on round 15, first time. The same-runner benchmark confirmed the biggest gain so far: encrypted data read in network-sized pieces is 56% faster, and large transfers read in 16 KiB pieces 24% faster, with nothing slower.

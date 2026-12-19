@@ -38,7 +38,7 @@ not add up across rows.
 
 ## Defects and follow-ups found by the passes
 
-- **Fixed (integrator, round 14):** both apps' Bluetooth data send stored the session before taking its output, so the stored copy kept sent bytes and the next send would repeat them and break the link; present since BLE data was first wired (0b9f775). Send and receive now also leave the session as the sole owner while it works, so a held partial record is not copied on every read.
+- **Fixed (integrator, round 14):** both apps' Bluetooth data send stored the session before taking its output, so the stored copy kept sent bytes and the next send would repeat them and break the link; present since BLE data was first wired (0b9f775). Send and receive now also leave the session as the sole owner while it works, so a held partial record is not copied on every read. Since B2 both apps hold the session in `BluetoothDataChannel`, a class that takes the output itself, so no copy can be stored back.
 | Found in | Item | Status (checked against source) |
 |---|---|---|
 | AL | `NWBrowser` kept browsing after `PeerCandidateConfiguration.maximumAttempts` was spent, for up to `attemptTimeout` (6 s) | Fixed in the pass: browsing stops once the attempt budget is spent |
@@ -56,8 +56,8 @@ not add up across rows.
 Side effects on speed and power, from reading the code, not measured. The larger changes are in
 [EFFICIENCY.md](EFFICIENCY.md).
 
-- AK: `SealedBacklog` keeps a running byte count, so an append and the 1 s or 4 s demand sample
-  no longer sum the whole BLE backlog with `reduce`.
+- AK: the BLE backlog keeps a running byte count (now `BluetoothDataChannel.backlogBytes`, B2), so an
+  append and the 1 s or 4 s demand sample no longer sum the whole BLE backlog with `reduce`.
 - AL: the `PeerCandidates` in-flight count allocates no array per `next`; BC: `PendingLinks.cancelAll`
   cancels from the dictionary's values without building an array.
 - AW: the Mac's `sampleDemand` reads `central.flowMetrics` once instead of twice (the queue age is
@@ -80,9 +80,9 @@ Side effects on speed and power, from reading the code, not measured. The larger
   - Exclusivity: `sealCredit`, `seal` and every app callback run outside any access to the BLE
     `flow`. If a debug build reports an exclusivity violation, look first at a callback inside a
     `pumping` or `reportingFailure` closure in `BLELinkCore`: none should run there.
-  - Reentrancy: `SealedBacklog.drain` reads the head, calls `write`, then removes it, as the old
-    loop did. If a BLE adapter ever called `onDataSpace` synchronously from inside `send`, both
-    would misbehave; neither adapter does today, as far as can be read.
+  - Reentrancy: `BluetoothDataChannel.drain` reads the head, calls `write`, then removes it, and
+    ignores a drain from inside `write` (B2), so an adapter that called `onDataSpace` synchronously
+    from inside `send` would no longer offer a chunk twice; neither adapter does today.
 - If strict concurrency is ever turned on and Foundation's coders are not `Sendable` there, mark
   `TopspotJSON.encoder` and `.decoder` (`static let`, no per-call state) `nonisolated(unsafe)`.
 - Test helpers declared at top level: `mac`, `wakes`, `sessionWake`, `gatewayWake`, `onlineMachine`,
@@ -169,7 +169,8 @@ alone on purpose with the reason.
 - Shared once in `Topspot/Shared`: `RecordByteStream(link:)`; `forBluetoothSession`, which keeps the
   check that only the stream that was made may write to or close the BLE path, so a mux holding an
   older, detached stream cannot reach a newer session; `SealedBacklog` (same 1 MiB bound, running
-  byte count, each controller keeps its own overflow reaction); `WakeTimer`;
+  byte count, each controller keeps its own overflow reaction; replaced in B2 by
+  `BluetoothDataChannel` in TopspotSecurity); `WakeTimer`;
   `RecoverySettings.forThisBuild`; `BLEFlowTraceGate.recommended` (2 s, T1.4);
   `MuxSession.socksPort` (7890, was written twice; the iPhone still refuses any other port).
 - A USB listener start failure on the iPhone now calls `linkFailed(.usb)`, which runs the same
