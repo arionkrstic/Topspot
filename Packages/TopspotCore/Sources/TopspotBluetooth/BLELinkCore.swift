@@ -2,13 +2,13 @@
 import Foundation
 import TopspotCore
 
-/// The CoreBluetooth-independent half of a BLE link end, shared by `ControlCentral` (Mac) and
-/// `ControlPeripheral` (iPhone): both own one `BLEFlowEndpoint` per link or client, and move
-/// fragments through it the same way. Each adapter keeps its public API as thin forwarders to
-/// this extension and supplies only the radio: whether the link is open, whether the radio can
-/// take a write now, and the write itself. Everything runs on the adapter's queue.
+/// The CoreBluetooth-independent half of a BLE link end, the base class of `ControlCentral` (Mac)
+/// and `ControlPeripheral` (iPhone): one `BLEFlowEndpoint` per link or client, the flow API both
+/// publish, and the pump that moves fragments through it. Each subclass supplies only the radio:
+/// whether the link is open, whether the radio can take a write now, and the write itself.
+/// Everything runs on the adapter's queue.
 ///
-/// Contracts the forwarders keep (B2.3, B2.4):
+/// Contracts (B2.3, B2.4):
 /// - `sealCredit` seals a credit grant's plaintext in the authenticated control session and
 ///   returns the sealed control message, or nil while there is no session (the grant stays
 ///   owed). It is called only under sealed credit, from inside `pump()`: it must seal and
@@ -17,59 +17,54 @@ import TopspotCore
 ///   `onProtocolError`; the app then ends the link.
 /// - `onDataSpace` runs when buffered data may have drained or credit arrived, so a caller whose
 ///   `send(_:on: .data)` returned false can try again with the same bytes.
+/// - Credit: each link or client starts in `BLECreditMode.awaitingAuthentication`, so no data
+///   credit moves before the app has authenticated the peer. The app then calls
+///   `negotiateCredit(sealed:)` from the peer's capability advert, seals the grants this end owes
+///   through `sealCredit`, and passes opened grants to `receiveSealedCredit(_:)`.
 ///
-/// Status: P2.3 moved this out of both adapters unchanged in behaviour; like them it is not yet
-/// compiled on an Apple SDK (docs/SIMPLIFY.md lists the risks).
-protocol BLELinkCore: AnyObject {
-    var flow: BLEFlowEndpoint { get set }
-    var clock: () -> TimeInterval { get }
-    var onMessage: ((BLEChannel, Data) -> Void)? { get }
-    var onProtocolError: ((BLEFlowError) -> Void)? { get }
-    var onDataSpace: (() -> Void)? { get }
-    var sealCredit: ((Data) -> Data?)? { get }
+/// Status: P2.3 moved this out of both adapters as a protocol; worker BC made it their base class
+/// so the public flow API is written once. Not yet compiled on an Apple SDK (docs/SIMPLIFY.md).
+public class BLELinkCore: NSObject {
+    public var onMessage: ((BLEChannel, Data) -> Void)?
+    /// Framing, credit or envelope violation. The flow is failed; end the link (the Mac
+    /// disconnects, the iPhone drops the client).
+    public var onProtocolError: ((BLEFlowError) -> Void)?
+    /// Buffered data may have drained or credit arrived: retry a refused `send(_:on: .data)`.
+    public var onDataSpace: (() -> Void)?
+    /// Seals a grant's plaintext in the control session, or nil while there is none. Called only
+    /// under sealed credit, from inside the write pump: it must seal and return, and must not
+    /// call back into this adapter.
+    public var sealCredit: ((Data) -> Data?)?
+
+    var flow = BLEFlowEndpoint(maximumWriteLength: BLEFragmenter.minimumWriteLength,
+                               creditMode: .awaitingAuthentication)
+    let clock: () -> TimeInterval
+
+    init(clock: @escaping () -> TimeInterval) {
+        self.clock = clock
+        super.init()
+    }
+
+    // MARK: Radio, overridden by each adapter
+
     /// The link is ready for fragments: both notifications on (central) or both
     /// characteristics subscribed by the current client (peripheral).
-    var isLinkOpen: Bool { get }
+    var isLinkOpen: Bool { false }
     /// The radio can take a write now, checked before each fragment is offered.
-    var canWrite: Bool { get }
+    var canWrite: Bool { false }
     /// Hands one fragment to the radio. False means it was not taken (a full transmit queue or a
     /// missing characteristic): the fragment stays queued and the pump stops until the next
     /// readiness callback. Dropping it would desynchronise reassembly and credit.
-    func write(_ fragment: Data, on channel: BLEChannel) -> Bool
-}
+    func write(_ fragment: Data, on channel: BLEChannel) -> Bool { false }
 
-extension BLELinkCore {
-    /// A fresh flow for a new link or client: the minimum write length until the radio reports
-    /// its own, and no data credit before the peer is authenticated (B2.3).
-    func resetFlow() {
-        flow = BLEFlowEndpoint(configuration: flow.configuration,
-                               maximumWriteLength: BLEFragmenter.minimumWriteLength,
-                               creditMode: .awaitingAuthentication)
-    }
+    // MARK: Public flow API
 
-    /// Runs a flow step and then offers the link whatever it queued.
+    /// Queues a message: data as a byte stream split into flow-sized messages, all or nothing;
+    /// control ahead of all data. False is backpressure (send buffer or control queue full). A
+    /// control message sealed before this call should check `canQueueControl(byteCount:)` first,
+    /// or go through `sendSealedControl`.
     @discardableResult
-    func pumping<T>(_ step: () throws -> T) rethrows -> T {
-        let result = try step()
-        pump()
-        return result
-    }
-
-    /// Runs a flow step; a `BLEFlowError` (the flow is now failed) goes to `onProtocolError` and
-    /// gives nil. `BLEFlowEndpoint` throws nothing else; anything else would also give nil.
-    @discardableResult
-    func reportingFailure<T>(_ step: () throws -> T) -> T? {
-        do {
-            return try step()
-        } catch let failure as BLEFlowError {
-            onProtocolError?(failure)
-        } catch {}
-        return nil
-    }
-
-    /// Queues a message: data as an all-or-nothing byte stream of flow-sized messages, control
-    /// ahead of all data. False is backpressure (send buffer or control queue full).
-    func linkSend(_ message: Data, on channel: BLEChannel) throws -> Bool {
+    public func send(_ message: Data, on channel: BLEChannel) throws -> Bool {
         let queued: Bool
         switch channel {
         case .control: queued = try flow.sendControl(message)
@@ -78,6 +73,12 @@ extension BLELinkCore {
         pump()
         return queued
     }
+
+    /// Whether `send(_:on: .control)` would queue a `byteCount`-byte control message now; for a
+    /// sealed one pass `BLESealedControl.sealedLength(plaintextLength:)` (plaintext + 1 + 16).
+    /// Exact and cheap; holds until something is queued or the write length changes, both only
+    /// on this adapter's queue.
+    public func canQueueControl(byteCount: Int) -> Bool { flow.canQueueControl(byteCount: byteCount) }
 
     /// Checks room, seals and queues one control message with nothing in between, so no Noise
     /// nonce is ever spent on a message the queue refuses. Room is reserved for
@@ -90,7 +91,8 @@ extension BLELinkCore {
     /// flow access (unlike `BLEFlowEndpoint.sendSealedControl`) and may store the session it
     /// advanced; it must not call back into the adapter. After queuing, the pump may seal an owed
     /// credit grant through `sealCredit`, which sees the session `seal` stored.
-    func linkSendSealedControl(plaintextLength: Int, seal: () throws -> Data?) throws -> Bool {
+    @discardableResult
+    public func sendSealedControl(plaintextLength: Int, seal: () throws -> Data?) throws -> Bool {
         let reserved = BLESealedControl.sealedLength(plaintextLength: plaintextLength)
         guard reserved <= flow.configuration.maximumControlMessageLength else {
             throw BLEFlowError.controlMessageTooLarge(reserved)
@@ -102,17 +104,58 @@ extension BLELinkCore {
         return true
     }
 
-    /// Fixes how credit grants travel once the peer's capability advert opened under the control
-    /// session. Only the first call on a link or client counts.
-    func linkNegotiateCredit(sealed: Bool) {
+    /// Drops data not yet released to the radio and returns its size
+    /// (`BLEFlowEndpoint.cancelPendingData()`). A message already being sent finishes, so the
+    /// peer's reassembly and both credit counts stay whole: for a data session that ends with no
+    /// agreed boundary; the peer app drops the finished message its own session refuses.
+    @discardableResult
+    public func cancelPendingData() -> Int { pumping { flow.cancelPendingData() } }
+
+    /// Cuts this end's data stream at an agreed boundary (`BLEFlowEndpoint.cutPendingData()`):
+    /// unsent data is dropped, a part-sent message included, and its credit refunded; control is
+    /// untouched. Call it just before queuing the control message that marks the boundary; the
+    /// peer must call `discardInboundData()` when it reads that message, or a part-sent message
+    /// fails its flow (fail closed). May seal an owed grant through `sealCredit`.
+    @discardableResult
+    public func cutPendingData() -> BLEDataCut { pumping { flow.cutPendingData() } }
+
+    /// At the peer's boundary control message, before any later data fragment is read: drops a
+    /// partly received data message and unread data, returning their credit
+    /// (`BLEFlowEndpoint.discardInboundData()`). May seal an owed grant through `sealCredit`.
+    @discardableResult
+    public func discardInboundData() -> Int { pumping { flow.discardInboundData() } }
+
+    public var queuedDataBytes: Int { flow.metrics(now: clock()).queuedDataBytes }
+
+    /// Queue, credit and traffic figures for the demand policy.
+    public var flowMetrics: BLEFlowMetrics { flow.metrics(now: clock()) }
+
+    /// How this link's credit grants travel; `awaitingAuthentication` until negotiated.
+    public var creditMode: BLECreditMode { flow.creditMode }
+
+    /// Call once the peer's capability advert has opened under the control session: `sealed` if
+    /// it advertised `ControlFeatures.sealedCredit`. Only the first call on a link or client
+    /// counts. A violation fails the flow and is reported through `onProtocolError`.
+    public func negotiateCredit(sealed: Bool) {
         guard reportingFailure({ try flow.negotiateCredit(sealed: sealed) }) != nil else { return }
         linkWritable()
     }
 
-    /// A grant the control session opened (`BLECreditGrant.isGrant`).
-    func linkReceiveSealedCredit(_ plaintext: Data) {
+    /// A grant the control session opened (`BLECreditGrant.isGrant`). A violation fails the
+    /// flow and is reported through `onProtocolError`.
+    public func receiveSealedCredit(_ plaintext: Data) {
         guard case .creditGranted?? = reportingFailure({ try flow.receiveSealedGrant(plaintext) }) else { return }
         linkWritable()
+    }
+
+    // MARK: For the adapters
+
+    /// A fresh flow for a new link or client: the minimum write length until the radio reports
+    /// its own, and no data credit before the peer is authenticated (B2.3).
+    func resetFlow() {
+        flow = BLEFlowEndpoint(configuration: flow.configuration,
+                               maximumWriteLength: BLEFragmenter.minimumWriteLength,
+                               creditMode: .awaitingAuthentication)
     }
 
     /// One fragment written by the peer to the characteristic of `expected`. A fragment whose
@@ -150,6 +193,25 @@ extension BLELinkCore {
                   write(fragment, on: channel) else { return }
             flow.commitFragment(fragment)
         }
+    }
+
+    /// Runs a flow step and then offers the link whatever it queued.
+    private func pumping<T>(_ step: () throws -> T) rethrows -> T {
+        let result = try step()
+        pump()
+        return result
+    }
+
+    /// Runs a flow step; a `BLEFlowError` (the flow is now failed) goes to `onProtocolError` and
+    /// gives nil. `BLEFlowEndpoint` throws nothing else; anything else would also give nil.
+    @discardableResult
+    private func reportingFailure<T>(_ step: () throws -> T) -> T? {
+        do {
+            return try step()
+        } catch let failure as BLEFlowError {
+            onProtocolError?(failure)
+        } catch {}
+        return nil
     }
 
     /// The endpoint reserved room first, so a sealed grant is never dropped after it spent a

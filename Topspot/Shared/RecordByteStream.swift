@@ -34,8 +34,8 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
         self.closeLink = closeLink
     }
 
-    /// Plaintext from the link.
-    func deliver(_ data: Data) { update { pending.append(data) } }
+    /// Plaintext from the link. Into an empty buffer it is kept as is, not copied.
+    func deliver(_ data: Data) { update { if pending.isEmpty { pending = data } else { pending.append(data) } } }
 
     /// The link ended underneath (not after `cancel`).
     func terminate(_ error: Error?) {
@@ -78,9 +78,15 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
         var ready: [() -> Void] = []
         while let next = waiting.first {
             if !pending.isEmpty {
-                let count = min(next.maximum, pending.count)
-                let chunk = Data(pending.prefix(count))
-                pending = Data(pending.dropFirst(count))
+                // A read that takes everything gets the buffer itself; only a part is copied out.
+                let chunk: Data
+                if next.maximum >= pending.count {
+                    chunk = pending
+                    pending = Data()
+                } else {
+                    chunk = Data(pending.prefix(next.maximum))
+                    pending = Data(pending.dropFirst(next.maximum))
+                }
                 waiting.removeFirst()
                 ready.append { next.completion(chunk, false, nil) }
             } else if finished {

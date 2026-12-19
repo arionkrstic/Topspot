@@ -857,7 +857,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             case .sendConfirmation(let tag):
                 sendPairing(.confirm(tag))
             case .store(let remoteStatic):
-                try? store.addPaired(publicKey: remoteStatic)
+                // As on the iPhone: a pairing the Keychain refused is not kept or used.
+                guard (try? store.addPaired(publicKey: remoteStatic)) != nil else {
+                    sendPairing(.abort)
+                    endPairing("Pairing could not be saved on this Mac. Nothing was paired.")
+                    continue
+                }
                 let peer = DeviceIdentity.peerID(for: remoteStatic)
                 if !pairedPhones.contains(peer) { pairedPhones.append(peer) }
                 selectedPhone = peer

@@ -203,7 +203,8 @@ struct GatewayView: View {
     }
 
     static func rate(_ bytesPerSecond: Double) -> String {
-        bytes(Int64(max(0, bytesPerSecond))) + "/s"
+        // Non-finite or absurd rates read as zero instead of trapping in `Int64(_:)`, as on the Mac.
+        bytes(bytesPerSecond.isFinite && bytesPerSecond > 0 && bytesPerSecond < 1e18 ? Int64(bytesPerSecond) : 0) + "/s"
     }
 
     static func bytes(_ count: Int64) -> String {

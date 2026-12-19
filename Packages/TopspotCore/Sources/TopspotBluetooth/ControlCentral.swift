@@ -23,16 +23,11 @@ import TopspotCore
 /// link token, but delivers them in order on `queue`, so a link this central ended itself owes
 /// exactly the `didDisconnect` that arrives before any later `didConnect` for that identifier.
 ///
-/// Room and boundaries (B2.4): `canQueueControl(byteCount:)` and
-/// `sendSealedControl(plaintextLength:seal:)` let the app avoid sealing (spending a Noise
-/// nonce on) a control message the queue would refuse; `cutPendingData()` and
-/// `discardInboundData()` cut an abandoned BLE data session's bytes at an agreed boundary, and
-/// `cancelPendingData()` drops unsent data where there is no boundary.
-///
-/// Credit (B2.3): each link starts with `BLECreditMode.awaitingAuthentication`, so no data
-/// credit moves before the app has authenticated the gateway. The app then calls
-/// `negotiateCredit(sealed:)` from the gateway's capability advert, seals the grants this end
-/// owes through `sealCredit`, and passes opened grants to `receiveSealedCredit(_:)`.
+/// The flow API is the base class's (`BLELinkCore`, shared with `ControlPeripheral`): sealed
+/// credit (B2.3), room before sealing (`canQueueControl(byteCount:)`,
+/// `sendSealedControl(plaintextLength:seal:)`, so no Noise nonce is spent on a control message
+/// the queue would refuse) and data boundaries (B2.4: `cutPendingData()` and
+/// `discardInboundData()` at an agreed boundary, `cancelPendingData()` where there is none).
 ///
 /// Radio use (P2.4, docs/RADIO.md): one scan, filtered by the Topspot service and without
 /// duplicates, runs only between `startScanning()` and the next `stopScanning()`, `connect(_:)`
@@ -43,7 +38,7 @@ import TopspotCore
 /// The `BLEFlowEndpoint` wiring, the sealed-credit plumbing, the B2.4 room check, data cut
 /// and quiet-disconnect changes and the P2.4 scan and write-length changes are not yet compiled
 /// either.
-public final class ControlCentral: NSObject {
+public final class ControlCentral: BLELinkCore {
     public var onAvailability: ((BluetoothAvailability) -> Void)?
     /// A gateway advertising the Topspot service was seen. Identity is not yet proven.
     public var onDiscovered: ((UUID) -> Void)?
@@ -52,21 +47,10 @@ public final class ControlCentral: NSObject {
     /// `disconnect()`, and never for a superseded link; the error is `ControlServiceInvalidated`
     /// when the gateway withdrew the service. Rediscover by scanning again.
     public var onLinkLost: ((UUID, Error?) -> Void)?
-    public var onMessage: ((BLEChannel, Data) -> Void)?
-    /// Framing, credit or envelope violation. The flow is failed; disconnect.
-    public var onProtocolError: ((BLEFlowError) -> Void)?
-    /// Buffered data may have drained or credit arrived: retry a refused `send(_:on: .data)`.
-    public var onDataSpace: (() -> Void)?
-    /// Seals a grant's plaintext in the control session, or nil while there is none. Called only
-    /// under sealed credit, from inside the write pump: it must seal and return, and must not
-    /// call back into this central (`BLELinkCore`).
-    public var sealCredit: ((Data) -> Data?)?
 
     private var manager: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var characteristics: [BLEChannel: CBCharacteristic] = [:]
-    var flow = BLEFlowEndpoint(maximumWriteLength: BLEFragmenter.minimumWriteLength,
-                               creditMode: .awaitingAuthentication)
     /// Both notifications are on, so the gateway has registered this client and will
     /// accept its writes. Nothing is written before then, so no grant can be lost.
     private var linkReady = false
@@ -84,13 +68,11 @@ public final class ControlCentral: NSObject {
     /// The app asked for a scan and has not since stopped it or started a connection, so a scan
     /// asked for while Bluetooth is off starts when it comes on (P2.4).
     private var wantsScan = false
-    let clock: () -> TimeInterval
 
     /// - Parameter restoreIdentifier: enables CoreBluetooth state restoration where supported.
     public init(queue: DispatchQueue, restoreIdentifier: String? = nil,
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.clock = clock
-        super.init()
+        super.init(clock: clock)
         var options: [String: Any] = [:]
         #if os(iOS)
         if let restoreIdentifier { options[CBCentralManagerOptionRestoreIdentifierKey] = restoreIdentifier }
@@ -136,66 +118,14 @@ public final class ControlCentral: NSObject {
         resetLink()
     }
 
-    /// Queues a message: data as a byte stream split into flow-sized messages, all or nothing;
-    /// control ahead of all data. False is backpressure (send buffer or control queue full). A
-    /// control message sealed before this call should check `canQueueControl(byteCount:)` first,
-    /// or go through `sendSealedControl`.
-    @discardableResult
-    public func send(_ message: Data, on channel: BLEChannel) throws -> Bool { try linkSend(message, on: channel) }
+    override var isLinkOpen: Bool { linkReady && peripheral?.state == .connected }
+    override var canWrite: Bool { peripheral?.canSendWriteWithoutResponse == true }
 
-    /// Whether `send(_:on: .control)` would queue a `byteCount`-byte control message now; for a
-    /// sealed one pass `BLESealedControl.sealedLength(plaintextLength:)` (plaintext + 1 + 16).
-    /// Exact and cheap; holds until something is queued or the write length changes, both only
-    /// on this central's queue.
-    public func canQueueControl(byteCount: Int) -> Bool { flow.canQueueControl(byteCount: byteCount) }
-
-    /// Checks room, seals and queues one control message with nothing in between, so no Noise
-    /// nonce is spent on a message the queue refuses. False without calling `seal` when there is
-    /// no room (backpressure, not control loss). A throw after sealing means control is lost.
-    /// `seal` must not call back into this central. Full contract:
-    /// `BLELinkCore.linkSendSealedControl(plaintextLength:seal:)`.
-    @discardableResult
-    public func sendSealedControl(plaintextLength: Int, seal: () throws -> Data?) throws -> Bool {
-        try linkSendSealedControl(plaintextLength: plaintextLength, seal: seal)
+    override func write(_ fragment: Data, on channel: BLEChannel) -> Bool {
+        guard let peripheral, let characteristic = characteristics[channel] else { return false }
+        peripheral.writeValue(fragment, for: characteristic, type: .withoutResponse)
+        return true
     }
-
-    /// Drops data not yet released to the radio and returns its size
-    /// (`BLEFlowEndpoint.cancelPendingData()`). A message already being sent finishes, so the
-    /// gateway's reassembly and both credit counts stay whole: for a data session that ends with no
-    /// agreed boundary; the gateway app drops the finished message its own session refuses.
-    @discardableResult
-    public func cancelPendingData() -> Int { pumping { flow.cancelPendingData() } }
-
-    /// Cuts this end's data stream at an agreed boundary (`BLEFlowEndpoint.cutPendingData()`):
-    /// unsent data is dropped, a part-sent message included, and its credit refunded; control is
-    /// untouched. Call it just before queuing the control message that marks the boundary; the
-    /// gateway must call `discardInboundData()` when it reads that message, or a part-sent message
-    /// fails its flow (fail closed). May seal an owed grant through `sealCredit`.
-    @discardableResult
-    public func cutPendingData() -> BLEDataCut { pumping { flow.cutPendingData() } }
-
-    /// At the gateway's boundary control message, before any later data fragment is read: drops a
-    /// partly received data message and unread data, returning their credit
-    /// (`BLEFlowEndpoint.discardInboundData()`). May seal an owed grant through `sealCredit`.
-    @discardableResult
-    public func discardInboundData() -> Int { pumping { flow.discardInboundData() } }
-
-    public var queuedDataBytes: Int { flow.metrics(now: clock()).queuedDataBytes }
-
-    /// Queue, credit and traffic figures for the demand policy.
-    public var flowMetrics: BLEFlowMetrics { flow.metrics(now: clock()) }
-
-    /// How this link's credit grants travel; `awaitingAuthentication` until negotiated.
-    public var creditMode: BLECreditMode { flow.creditMode }
-
-    /// Call once the gateway's capability advert has opened under the control session:
-    /// `sealed` if it advertised `ControlFeatures.sealedCredit`. Only the first call on a link
-    /// counts. A violation fails the flow and is reported through `onProtocolError`.
-    public func negotiateCredit(sealed: Bool) { linkNegotiateCredit(sealed: sealed) }
-
-    /// A grant the control session opened (`BLECreditGrant.isGrant`). A violation fails the
-    /// flow and is reported through `onProtocolError`.
-    public func receiveSealedCredit(_ plaintext: Data) { linkReceiveSealedCredit(plaintext) }
 
     private func scanIfWanted() {
         guard wantsScan, manager.state == .poweredOn else { return }
@@ -252,17 +182,6 @@ public final class ControlCentral: NSObject {
     /// service the gateway invalidated.
     private func isCurrent(_ characteristic: CBCharacteristic) -> Bool {
         characteristics.values.contains { $0 === characteristic }
-    }
-}
-
-extension ControlCentral: BLELinkCore {
-    var isLinkOpen: Bool { linkReady && peripheral?.state == .connected }
-    var canWrite: Bool { peripheral?.canSendWriteWithoutResponse == true }
-
-    func write(_ fragment: Data, on channel: BLEChannel) -> Bool {
-        guard let peripheral, let characteristic = characteristics[channel] else { return false }
-        peripheral.writeValue(fragment, for: characteristic, type: .withoutResponse)
-        return true
     }
 }
 

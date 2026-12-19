@@ -119,6 +119,11 @@ public enum PeerWiFiLinkEvent {
 /// A link not ready by its deadline closes with `.closed(DataLinkError.readyTimedOut)`.
 /// The deadline is the session's `readyDeadline` if the caller set one, otherwise
 /// `readyTimeout` after `start()` or `adoptOpenConnection()`; `nil` for both means no bound.
+///
+/// Power (worker BC, docs/EFFICIENCY.md "Network adapters"): the bytes on the wire and their
+/// order are exactly the session's output, but they reach the connection in fewer calls. Reads
+/// wait for a whole frame (N1) and records sealed while a write is still with the stack go out
+/// together in the next write (N2). Every method runs on `queue`, as every caller does now.
 public final class SecureConnection {
     /// Long enough for a TCP connect, the path check and three handshake legs on a slow
     /// peer link; owners with tighter slots (`PeerWiFiListener`, `USBDataListener`,
@@ -134,6 +139,15 @@ public final class SecureConnection {
     private let readyTimeout: TimeInterval?
     private let clock: () -> TimeInterval
     private var deadlineTimer: DispatchWorkItem?
+    /// N1: body bytes of the current frame not yet read, and the first byte of a split length.
+    private var frameLeft = 0
+    private var splitLength: UInt8?
+    /// N2: writes whose `.contentProcessed` has not run, and app sends sealed since the last write.
+    private var writesInFlight = 0
+    private var waiting = (sends: 0, bytes: 0)
+    /// N2: sealed bytes held behind a write go out at this many plaintext bytes even before it
+    /// completes, so a bulk transfer keeps the stack fed and one write stays small.
+    static let batchLimit = 64 * 1024
 
     /// - Parameters:
     ///   - readyTimeout: how long, from `start()` or `adoptOpenConnection()`, this end may
@@ -179,13 +193,17 @@ public final class SecureConnection {
     public func send(_ bytes: Data) {
         do {
             try session.send(bytes)
-            flush()
         } catch {
-            close(error)
+            return close(error)
         }
+        waiting = (waiting.sends + 1, waiting.bytes + bytes.count)
+        if writesInFlight == 0 || waiting.bytes >= Self.batchLimit { flush() }
     }
 
     public func close(_ error: Error? = nil) {
+        // Sends held behind a write reach the connection before it ends, as each did unbatched.
+        // Only app sends are ever held, so a rejected path still gets no handshake.
+        if waiting.sends > 0 { flush() }
         connection.cancel()
         ended(error)
     }
@@ -255,22 +273,35 @@ public final class SecureConnection {
         receive()
     }
 
+    /// Hands everything the session has sealed to the connection in one write, in order.
     private func flush() {
+        waiting = (0, 0)
         let bytes = session.takeOutput()
         guard !bytes.isEmpty else { return }
+        writesInFlight += 1
         connection.send(content: bytes, completion: .contentProcessed { [weak self] error in
-            if let error { self?.close(error) }
+            guard let self else { return }
+            self.writesInFlight -= 1
+            if let error { return self.close(error) }
+            if self.writesInFlight == 0, self.waiting.sends > 0 { self.flush() }
         })
     }
 
+    /// N1: every frame, handshake message or sealed record, is `[length:2][body]`. A read waits
+    /// for the rest of the current frame, or at a frame boundary for a whole length prefix, so a
+    /// record usually arrives in one read (one wake, opened without a reassembly copy) instead of
+    /// one per segment. Each length prefix still reaches the session in the read that completes
+    /// it, so an oversized or short frame fails as soon as before.
     private func receive() {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, complete, error in
+        let minimum = frameLeft > 0 ? frameLeft : (splitLength == nil ? 2 : 1)
+        connection.receive(minimumIncompleteLength: minimum, maximumLength: 64 * 1024) { [weak self] data, _, complete, error in
             guard let self else { return }
             if let data, !data.isEmpty {
+                self.track(data)
                 do {
                     // Past the deadline, bytes that arrive before the timer runs still fail.
                     let records = try self.session.receive(data, now: self.clock())
-                    // The initiator's key confirmation goes out here, before `.ready`.
+                    // The initiator's key confirmation is written here, ahead of all it sends after `.ready`.
                     self.flush()
                     if self.session.isEstablished, !self.announcedReady {
                         self.announcedReady = true
@@ -286,6 +317,26 @@ public final class SecureConnection {
             if let error { return self.close(error) }
             if complete { return self.close() }
             self.receive()
+        }
+    }
+
+    /// Follows the frame boundaries in `bytes` for the next read's minimum (N1).
+    private func track(_ bytes: Data) {
+        var index = bytes.startIndex
+        while index < bytes.endIndex {
+            if frameLeft > 0 {
+                let step = min(frameLeft, bytes.endIndex - index)
+                frameLeft -= step
+                index += step
+            } else {
+                if let high = splitLength {
+                    frameLeft = Int(high) << 8 | Int(bytes[index])
+                    splitLength = nil
+                } else {
+                    splitLength = bytes[index]
+                }
+                index += 1
+            }
         }
     }
 
@@ -354,9 +405,9 @@ final class PendingLinks<Key: Hashable> {
     func cancel(_ key: Key) { links.removeValue(forKey: key)?.cancel() }
 
     func cancelAll() {
-        let all = Array(links.values)
+        let all = links.values
         links = [:]
-        for link in all { link.cancel() }
+        all.forEach { $0.cancel() }
     }
 }
 
@@ -364,11 +415,15 @@ final class PendingLinks<Key: Hashable> {
 /// run the bound handshake at once, each for at most `timeout`. The first that becomes
 /// ready is handed over through `onBound`, every other attempt is cancelled and new
 /// connections are refused until `acceptNext` or `stop`. More connections than
-/// `maximumPending` are refused while full.
-final class HandshakeListener {
-    var onBound: ((SecureConnection) -> Void)?
-    var onAttemptFailed: ((PeerCandidateFailure, ObservedPath?) -> Void)?
-    var onFailure: ((Error) -> Void)?
+/// `maximumPending` are refused while full. The base of `PeerWiFiListener` and `USBDataListener`.
+public class HandshakeListener {
+    /// The bound link, ready for records. The listener no longer reports its events: set
+    /// `onEvent` before returning.
+    public var onBound: ((SecureConnection) -> Void)?
+    /// One incoming connection ended without binding, for traces. No endpoint details.
+    public var onAttemptFailed: ((PeerCandidateFailure, ObservedPath?) -> Void)?
+    /// The listener itself failed (for example, it could not be created or advertised).
+    public var onFailure: ((Error) -> Void)?
 
     let queue: DispatchQueue
     private(set) var generation = 0
@@ -409,7 +464,7 @@ final class HandshakeListener {
         self.listener = listener
     }
 
-    func stop() {
+    public func stop() {
         generation &+= 1
         listener?.cancel()
         listener = nil
@@ -455,44 +510,29 @@ final class HandshakeListener {
 /// `stop`. Another iPhone app that connects first, or a replayed handshake message 1,
 /// costs one pending slot for a few seconds instead of holding the gateway's USB link.
 /// More connections than `maximumPending` are refused while full.
-public final class USBDataListener {
+public final class USBDataListener: HandshakeListener {
     public static let defaultPort: UInt16 = 7893
     public static let maximumPending = 4
     /// Loopback connects at once and the Mac writes message 1 straight away, so a
     /// genuine handshake and confirmation take well under a second.
     public static let handshakeTimeout: TimeInterval = 5
 
-    /// The bound link, ready for records. The listener no longer reports its events: set
-    /// `onEvent` before returning.
-    public var onBound: ((SecureConnection) -> Void)? { get { core.onBound } set { core.onBound = newValue } }
-    /// One connection ended without binding, for traces. No endpoint details.
-    public var onAttemptFailed: ((PeerCandidateFailure, ObservedPath?) -> Void)? {
-        get { core.onAttemptFailed } set { core.onAttemptFailed = newValue }
-    }
-    /// The listener itself failed after it started.
-    public var onFailure: ((Error) -> Void)? { get { core.onFailure } set { core.onFailure = newValue } }
-
-    private let core: HandshakeListener
-
     public init(queue: DispatchQueue) {
-        core = HandshakeListener(queue: queue, maximumPending: USBDataListener.maximumPending,
-                                 timeout: USBDataListener.handshakeTimeout, readyTimeout: USBDataListener.handshakeTimeout)
+        super.init(queue: queue, maximumPending: USBDataListener.maximumPending,
+                   timeout: USBDataListener.handshakeTimeout, readyTimeout: USBDataListener.handshakeTimeout)
     }
 
     /// Holds pending handshakes and binds the first that confirms.
     /// - Parameter makeSession: a fresh responder session (armed for `.usb`) per connection.
     public func start(port: UInt16 = USBDataListener.defaultPort,
                       makeSession: @escaping () throws -> SecureStreamSession) throws {
-        let current = core.begin(makeSession: makeSession)
+        let current = begin(makeSession: makeSession)
         let parameters = tcpParameters()
         parameters.requiredInterfaceType = .loopback
         parameters.acceptLocalOnly = true
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-        let listener = try NWListener(using: parameters, on: nwPort)
-        core.run(listener, generation: current)
+        try run(NWListener(using: parameters, on: nwPort), generation: current)
     }
-
-    public func stop() { core.stop() }
 }
 
 /// Mac side: advertises a listener for one data-link session and binds the first
@@ -505,26 +545,13 @@ public final class USBDataListener {
 /// than that are refused while full. Once one binds, every other attempt is cancelled
 /// and new connections are refused until `acceptNext` or `stop`. The Mac sends
 /// message 1 only after the path check accepts the connection.
-public final class PeerWiFiListener {
-    /// The bound link, ready for records. The listener no longer reports its events:
-    /// set `onEvent` before returning.
-    public var onBound: ((SecureConnection) -> Void)? { get { core.onBound } set { core.onBound = newValue } }
-    /// The listener itself failed (for example, it could not be created or advertised).
-    public var onFailure: ((Error) -> Void)? { get { core.onFailure } set { core.onFailure = newValue } }
-    /// One incoming connection ended without binding, for traces. No endpoint details.
-    public var onAttemptFailed: ((PeerCandidateFailure, ObservedPath?) -> Void)? {
-        get { core.onAttemptFailed } set { core.onAttemptFailed = newValue }
-    }
-
+public final class PeerWiFiListener: HandshakeListener {
     public static let maximumPending = 4
     public static let handshakeTimeout: TimeInterval = 6
 
-    private let core: HandshakeListener
-
     public init(queue: DispatchQueue) {
-        core = HandshakeListener(queue: queue, maximumPending: PeerWiFiListener.maximumPending,
-                                 timeout: PeerWiFiListener.handshakeTimeout,
-                                 readyTimeout: SecureConnection.defaultReadyTimeout)
+        super.init(queue: queue, maximumPending: PeerWiFiListener.maximumPending,
+                   timeout: PeerWiFiListener.handshakeTimeout, readyTimeout: SecureConnection.defaultReadyTimeout)
     }
 
     /// Publishes `_topspot._tcp` with a random instance name and the session's tag, on
@@ -532,22 +559,20 @@ public final class PeerWiFiListener {
     /// errors arrive through `onFailure`.
     /// - Parameter makeSession: a fresh initiator session for each incoming connection.
     public func start(sessionHash: Data, makeSession: @escaping () throws -> SecureStreamSession) throws {
-        let current = core.begin(makeSession: makeSession)
+        let current = begin(makeSession: makeSession)
         let tag = PeerDiscoveryTag.tag(sessionHash: sessionHash)
-        NonPeerInterfaces.read(queue: core.queue) { [weak self] excluded in
-            guard let self, self.core.generation == current else { return }
+        NonPeerInterfaces.read(queue: queue) { [weak self] excluded in
+            guard let self, self.generation == current else { return }
             do {
                 let listener = try NWListener(using: TopspotBonjour.parameters(prohibiting: excluded))
                 listener.service = NWListener.Service(name: UUID().uuidString, type: TopspotBonjour.serviceType,
                                                       txtRecord: NWTXTRecord([TopspotBonjour.tagKey: tag]))
-                self.core.run(listener, generation: current)
+                self.run(listener, generation: current)
             } catch {
                 self.onFailure?(error)
             }
         }
     }
-
-    public func stop() { core.stop() }
 
     /// W2.3 listener recreation (docs/RECOVERY.md edit 4): accept the next handshake on the
     /// running listener, keeping its advertisement and session. Does nothing on a stopped
@@ -566,7 +591,7 @@ public final class PeerWiFiListener {
     /// Bonjour registration; connections that arrive meanwhile are refused at once.
     ///
     /// Status: not yet compiled.
-    public func acceptNext() { core.acceptNext() }
+    public override func acceptNext() { super.acceptNext() }
 }
 
 /// iPhone side: finds the Mac's listener for this session and binds a link to it.
