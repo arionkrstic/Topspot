@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 625 tests on round 17. The benchmark showed large encrypted records slowing by about a third, and swinging widely between runs, after a tiny change to how sealed data is copied, so that change is reverted; it was only ever worth a few billionths of a second per record. The new tests that pin the exact encrypted bytes stay.
+
 - 2026-12-19 · Q1 — Fixed six Mac problems found in review, none tried on a device yet: pairing now gives up after about two minutes and can be cancelled, and it no longer stops at an iPhone that isn't pairing; Disconnect gives the iPhone up to a second to hear goodbye; after the iPhone restarts its side, web traffic resumes within about 10 seconds instead of two minutes; a stale USB message no longer sticks in the menu; switching iPhones no longer wastes a reconnect attempt. One peer Wi-Fi energy question still needs devices.
 
 - 2026-12-19 · D1 — The iPhone side now has a tested way to handle each step fully before starting the next (the Mac got this last round), so a late timer can no longer keep a dropped Mac's session open past its 30-second limit; the iPhone app switches over next round. Encryption of outgoing data was checked: almost all remaining cost is inside the encryption library, and one tiny saving was made with identical bytes. 28 new tests. Not yet compiled; CI next.

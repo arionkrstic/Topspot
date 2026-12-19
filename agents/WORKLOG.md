@@ -535,3 +535,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Code reading only; nothing compiled (Apple SDK). No tests: the changed code is CoreBluetooth and app-only.
 - Blockers: Xcode build; device trials (whether CoreBluetooth sends a write just handed before cancelPeripheralConnection; the 10 s positions wait on BLE; R6 energy). Quit still terminates right after Disconnect, so its goodbye can be lost.
 - Next: Device trials listed in BUILD-RISKS; adopt GatewayDriver in the iPhone app.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 17 and reverted #28 (the seal path's `withUnsafeBytes` plus `append(contentsOf:)` copy) to the previous `output.append(box.combined.dropFirst(12))`, and recorded why in docs/EFFICIENCY.md.
+- Evidence: Run 50473573513 on cb46f1f: Executed 625 tests, with 0 failures (597 + 16 GatewayDriverTests + 12 SealPathTests). A/B base d216bb8: large-record rows fell in the median with head-only spreads of 47-56% (stream 65536/all −34.3%, stream 65536/1448 −30.6%, codec 65519 B −33.4%, codec 65519/1448 −33.2%, codec 65519/kept −25.6%, codec encode 65519 B −10.2%); none flagged because runs overlapped; 16 KiB and smaller rows unchanged. #28 was forecast at 10-30 ns per seal, so the risk outweighed it. Likely cause: the generic sequence path of `Data.append(contentsOf:)` for an UnsafeRawBufferPointer.
+- Blockers: None.
+- Next: Confirm on the next A/B that the large-record rows return; then adopt GatewayDriver in the iPhone app.
