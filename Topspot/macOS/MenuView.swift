@@ -15,13 +15,21 @@ struct MenuView: View {
         let presentation = StatusPresentation(client.status)
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(presentation.title).font(.headline)
-                if let detail = presentation.detail {
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                if client.status.hasInternet && !client.proxyIsUsable {
+                    Text("Local proxy not ready").font(.headline)
+                    Text(proxyDetail).font(.subheadline).foregroundStyle(.secondary)
+                    if client.proxyAvailability.canRetry {
+                        Button("Retry local proxy") { client.retryLocalProxy() }
+                    }
+                } else {
+                    Text(presentation.title).font(.headline)
+                    if let detail = presentation.detail {
+                        Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
             }
 
-            if client.status != .stopped {
+            if client.status != .stopped && (!client.status.hasInternet || client.proxyIsUsable) {
                 TrafficView(traffic: client.traffic)
             }
 
@@ -111,6 +119,15 @@ struct MenuView: View {
         } message: { phone in
             Text(Self.phoneName(phone) + " can no longer connect with this Mac, and a session with it ends now. "
                  + "To use it again, pair it again. You can also remove this Mac in Topspot on the iPhone.")
+        }
+    }
+
+    private var proxyDetail: String {
+        switch client.proxyAvailability {
+        case .portInUse: return "Port \(LocalProxy.defaultPort) is in use. Close the other listener, then retry."
+        case .unavailable: return "Apps cannot use the local proxy. Retry its listener."
+        case .starting: return "Opening the loopback port for apps."
+        case .stopped, .ready: return "Waiting for the local proxy."
         }
     }
 

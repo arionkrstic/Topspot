@@ -27,10 +27,9 @@ final class LocalProxy {
         var openConnections = 0
     }
 
-    let port: UInt16
     private let countersLock = NSLock()
     private var current = Counters()
-    private var listener: NWListener?
+    let endpoint: LoopbackProxyListener
     private var splices: [ObjectIdentifier: Splice] = [:]
     private let queue = DispatchQueue(label: "topspot.proxy")
     private let muxLock = NSLock()
@@ -42,7 +41,16 @@ final class LocalProxy {
         set { muxLock.withLock { currentMux = newValue } }
     }
 
-    init(port: UInt16 = LocalProxy.defaultPort) { self.port = port }
+    init(port: UInt16 = LocalProxy.defaultPort) {
+        endpoint = LoopbackProxyListener(port: port)
+        endpoint.onConnection = { [weak self] connection in
+            guard let self, let acceptedMux = self.mux else { return connection.cancel() }
+            self.queue.async { [weak self] in
+                guard let self, self.mux === acceptedMux, !acceptedMux.isClosed else { return connection.cancel() }
+                self.accept(connection, over: acceptedMux)
+            }
+        }
+    }
 
     /// Read from the main queue by the demand sampler; written on the proxy queue.
     var counters: Counters { countersLock.withLock { current } }
@@ -51,23 +59,8 @@ final class LocalProxy {
         countersLock.withLock { change(&current) }
     }
 
-    func start() throws {
-        guard listener == nil, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        let parameters = NWParameters(tls: nil, tcp: tcp)
-        parameters.acceptLocalOnly = true
-        parameters.allowLocalEndpointReuse = true
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
-        let listener = try NWListener(using: parameters)
-        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-        listener.start(queue: queue)
-        self.listener = listener
-    }
-
     func stop() {
-        listener?.cancel()
-        listener = nil
+        endpoint.stop()
         queue.async { [self] in
             splices.values.forEach { $0.close() }
             splices.removeAll()
@@ -75,9 +68,7 @@ final class LocalProxy {
         }
     }
 
-    private func accept(_ connection: NWConnection) {
-        // No mux means no authenticated data link: refuse rather than queue.
-        guard let mux, !mux.isClosed else { connection.cancel(); return }
+    private func accept(_ connection: NWConnection, over mux: Mux) {
         let client = ConnectionStream(connection, queue: queue)
         let remote = mux.open(port: MuxSession.socksPort)
         var key: ObjectIdentifier?

@@ -4,7 +4,7 @@
 
 [Current work](agents/BOARD.md) · [Engineering log](agents/WORKLOG.md) · [Mandatory recording rules](AGENTS.md)
 
-**Design stage · No Topspot build yet.** Topspot's Mac and iPhone apps exist in source (Topspot.yml, Topspot/) but have never been compiled on an Apple SDK or run on a device; only the platform-independent packages pass Linux CI. The inherited apps are still Passthrough. They can use Personal Hotspot. Do not run the upstream installer expecting the restrictions below. No speed, battery, carrier classification or locked-screen guarantees.
+**Unsigned Apple builds verified; first physical relay not yet verified.** Xcode 27.2 builds the macOS app and the iPhone simulator app from `Topspot.yml`. Neither app has been installed or run for a physical pairing or cellular relay trial. The inherited Passthrough installer is not Topspot and can use Personal Hotspot. No speed, battery, carrier classification or locked-screen guarantees.
 
 [Execution plan](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Design](docs/DESIGN.md) · [Upstream audit](docs/UPSTREAM.md) · [Test plan](evidence/README.md) · [Board](agents/BOARD.md) · [Map](agents/MAP.md) · [Contributor rules](AGENTS.md)
 
@@ -140,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · W1.1 — Both Apple schemes build unsigned; the Mac now reports an unavailable loopback proxy and offers an explicit retry.
 
 - 2026-12-19 · B2.1 — Stopped treating the first available interface as proof of peer Wi-Fi.
 

@@ -709,3 +709,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Red-to-green classifier fixtures cover preference orders, no scope, conflicting scope and same-class peer candidates. The combined Linux suite ran 743 tests with zero failures. No physical route or throughput claim.
 - Blockers: Post-ready path revalidation is a separate change; W1 still requires independent route evidence.
 - Next: Run swift test --package-path Packages/TopspotCore --filter PathClassifier; revert this classification-only commit if a verified peer route is incorrectly rejected.
+
+## 2026-12-19 · W1.1 · Mac client · feature/topspot-continuation · active
+- Work: Track actual listener readiness without treating a negotiated data link as local proxy readiness. Keep the bind on IPv4 loopback, guard stale listener callbacks, retry explicitly without re-pairing and cleanly stop the listener.
+- Evidence: Inherited macOS and iOS Simulator builds passed on Xcode 27.2. Both rebuilt after this and the first iOS patches. An actual Network.framework loopback fixture passed occupied port, retry, accept, refusal after stop, and stale callbacks. No signing, login item, network configuration or radio use.
+- Blockers: Physical W1 remains open.
+- Next: Run sh tools/test-local-proxy.sh on macOS before signed trials. Revert this commit to roll back the local listener change.

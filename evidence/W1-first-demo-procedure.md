@@ -43,7 +43,7 @@ The tool itself can be exercised without a device: `python3 -B -m unittest disco
 
 ## Known gaps before this run
 
-- Neither app has been compiled. Expect fixes.
+- Both schemes compile unsigned with Xcode 27.2. Signing, installation and the physical relay are separate gates.
 - USB is wired on the Mac in source (`USBLink`, [USB.md](../docs/USB.md)) but untested; whether the sandboxed Mac app may reach usbmuxd is unknown. This run uses no cable; USB has its own trials.
 - Open streams are meant to resume across a change of link (D11), but that is wired in source only and unproven; record whether a stream survives, do not assume it.
 - Data links use wire version 2 (`topspot-data-v2`, D20): both apps must be built from the same commit.

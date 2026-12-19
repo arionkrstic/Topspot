@@ -10,7 +10,7 @@ struct TopspotMacApp: App {
         MenuBarExtra {
             MenuView(client: client)
         } label: {
-            Image(systemName: StatusPresentation(client.status).hasInternet ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
+            Image(systemName: client.proxyIsUsable ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
         }
         .menuBarExtraStyle(.window)
     }

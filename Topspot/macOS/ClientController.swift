@@ -77,6 +77,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var muxTransport: TransportKind?
     private var awaitingResume: TransportKind?
     private let proxy = LocalProxy()
+    @Published private(set) var proxyAvailability: LoopbackProxyListener.Availability = .stopped
+    /// A negotiated data path isn't useful to apps until the loopback listener is ready.
+    var proxyIsUsable: Bool { status.hasInternet && proxyAvailability == .ready }
+
     /// usbmuxd attachment and the USB data path (U1.1). Attachment is reported to the
     /// machine but never selects USB; only the user's USB-only choice does.
     private let usb = USBLink()
@@ -129,6 +133,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         pairedPhones = Array(peers).sorted { $0.raw < $1.raw }
         selectedPhone = pairedPhones.first
         driver = makeDriver(pairedPeers: peers)
+        proxy.endpoint.onAvailability = { [weak self] value in
+            self?.proxyAvailability = value
+            self?.applyKeepAwake()
+        }
         wireCentral()
         keepAwake.onConditionsChanged = { [weak self] in self?.applyKeepAwake() }
         usb.onAttachmentChanged = { [weak self] attachment in
@@ -184,10 +192,14 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         startSampling()  // after the session starts; a refused connect stops it at once
     }
 
+    func retryLocalProxy() {
+        guard status.hasInternet, let mux, !mux.isClosed else { return }
+        proxy.endpoint.start(retrying: true)
+    }
+
     func disconnect() {
         endSession()
         retireMux()
-        proxy.stop()
         keepAwake.release()
     }
 
@@ -311,7 +323,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     private func applyKeepAwake() {
         keepAwake.policy.optedIn = keepAwakeEnabled
-        keepAwake.update(status: status)
+        keepAwake.update(status: status.hasInternet && !proxyIsUsable ? .stopped : status)
         var note: String?
         if case .blocked(let reason) = keepAwake.decision { note = reason }
         assignIfChanged(\.keepAwakeNote, note)
@@ -804,7 +816,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         mux = newMux
         muxTransport = kind
         proxy.mux = newMux
-        try? proxy.start()
+        proxy.endpoint.start()
     }
 
     /// The first record of a link that continues the mux: the iPhone's stream positions.
@@ -830,6 +842,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         muxTransport = nil
         awaitingResume = nil
         proxy.mux = nil
+        proxy.stop()
     }
 
     /// A session refusal or a backlog overflow closes and reports the path; the channel throws
