@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Compile committed HEAD on macOS, unsigned, in scratch. No installs or device tests.
+
+Run from a clean, authorized checkout: python3 tools/apple-smoke.py
+Requires Git, XcodeGen, full Xcode, macOS and iOS Simulator SDKs. SwiftPM may
+download the project's declared dependencies. Build output is local; do not
+publish raw compiler logs or personal paths. No signing settings are needed.
+Each scheme uses two build jobs and its own short-lived DerivedData. Dependencies
+are shared between schemes. A best-effort guard stops the build group below
+2 GiB free; this is not a disk quota. A bounded diagnostic summary is printed
+before scratch cleanup even when compilation fails.
+"""
+from collections import deque
+import os
+import plistlib
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGETS = {
+    "TopspotMac": ("platform=macOS", "Debug", "macOS"),
+    "TopspotPhone": ("generic/platform=iOS Simulator", "Debug-iphonesimulator", "iOS"),
+}
+METADATA = (
+    "Topspot/macOS/Info.plist", "Topspot/iOS/Info.plist", "Topspot/Widgets/Info.plist",
+    "Topspot/macOS/TopspotMac.entitlements",
+)
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def check(ok, message):
+    if not ok:
+        raise CheckFailed(message)
+
+
+def plist(path):
+    try:
+        with path.open("rb") as stream:
+            return plistlib.load(stream)
+    except (OSError, ValueError, plistlib.InvalidFileException) as exc:
+        raise CheckFailed("missing or unreadable " + path.name) from exc
+
+
+def canonical(path):
+    # Preserve plist value types (Python's == alone would equate True with 1).
+    return plistlib.dumps(plist(path), sort_keys=True)
+
+
+def check_bundle(bundle, source, platform):
+    prefix = bundle / "Contents" if platform == "macOS" else bundle
+    resources = prefix / "Resources" if platform == "macOS" else prefix
+    info = plist(prefix / "Info.plist")
+    binary = info.get("CFBundleExecutable")
+    check(isinstance(binary, str) and binary and Path(binary).name == binary,
+          platform + ": invalid bundle executable name")
+    binary_dir = prefix / "MacOS" if platform == "macOS" else prefix
+    check((binary_dir / binary).is_file() and os.access(binary_dir / binary, os.X_OK),
+          platform + ": missing bundle executable")
+    check(canonical(resources / "PrivacyInfo.xcprivacy") ==
+          canonical(source / platform / "PrivacyInfo.xcprivacy"),
+          platform + ": bundled privacy manifest differs from source")
+    return info
+
+
+def check_product(app, source, platform):
+    info = check_bundle(app, source, platform)
+    check(info.get("CFBundlePackageType") == "APPL", platform + ": not an app")
+    check(info.get("CFBundleIdentifier") == "org.example.topspot." +
+          ("mac" if platform == "macOS" else "ios"), platform + ": unexpected app ID")
+    if platform == "macOS":
+        check(info.get("LSUIElement") is True, "macOS: missing menu-bar app declaration")
+        return
+    check(info.get("NSSupportsLiveActivities") is True and
+          info.get("UIBackgroundModes") == ["bluetooth-peripheral"],
+          "iOS: unexpected activity/background declarations")
+    plugins = sorted((app / "PlugIns").glob("*.appex"))
+    check(len(plugins) == 1 and plugins[0].name == "TopspotWidgets.appex",
+          "iOS: expected exactly one embedded Topspot widget")
+    widget = check_bundle(plugins[0], source, "Widgets")
+    check(widget.get("CFBundlePackageType") == "XPC!" and
+          widget.get("NSExtension", {}).get("NSExtensionPointIdentifier")
+          == "com.apple.widgetkit-extension", "unexpected extension type")
+    check(widget.get("CFBundleIdentifier") == info["CFBundleIdentifier"] + ".widgets",
+          "widget/host identifiers do not match")
+    for key in ("CFBundleVersion", "CFBundleShortVersionString"):
+        check(info.get(key) and widget.get(key) == info[key], "widget/host mismatch: " + key)
+
+
+MIN_FREE = 2 * 1024 ** 3
+
+
+class LowDisk(CheckFailed):
+    pass
+
+
+def disk_guard(path):
+    if shutil.disk_usage(path).free < MIN_FREE:
+        raise LowDisk("less than 2 GiB free on the scratch volume")
+
+
+class Diagnostics:
+    """Bound compiler output, keeping the first distinct errors even on long failures."""
+    def __init__(self, scrub):
+        self.scrub = scrub
+        self.errors = []
+        self.tail = deque(maxlen=5)
+
+    def observe(self, text):
+        line = text.strip()
+        if not line:
+            return
+        for path, substitute in self.scrub:
+            line = line.replace(path, substitute)
+        line = line[:650]
+        self.tail.append(line)
+        if "error:" in line.lower() and len(self.errors) < 12 and line not in self.errors:
+            self.errors.append(line)
+
+    def report(self):
+        return self.errors + [line for line in self.tail if line not in self.errors]
+
+
+def stop_group(process):
+    """Signal only this build's own process group; never touch shared Xcode services."""
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    except ProcessLookupError:
+        pass
+
+
+def compile_command(cmd, source, work):
+    disk_guard(work)
+    diagnostics = Diagnostics([(str(source), "<checkout>"), (str(work), "<scratch>"),
+                               (str(Path.home()), "<home>")])
+    done, low_space = threading.Event(), threading.Event()
+    with subprocess.Popen(cmd, cwd=source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace", start_new_session=True) as proc:
+        def watch_disk():
+            while not done.wait(1):
+                try:
+                    disk_guard(work)
+                except LowDisk:
+                    low_space.set()
+                    stop_group(proc)
+                    return
+        guard = threading.Thread(target=watch_disk, daemon=True)
+        guard.start()
+        try:
+            for line in iter(lambda: proc.stdout.readline(8192), ""):
+                diagnostics.observe(line)
+            code = proc.wait()
+        finally:
+            done.set()
+            stop_group(proc)
+            guard.join()
+        if code or low_space.is_set():
+            for line in diagnostics.report():
+                print(line, file=sys.stderr, flush=True)
+            if low_space.is_set():
+                raise LowDisk("stopped unsigned build: less than 2 GiB free")
+            raise subprocess.CalledProcessError(code, cmd)
+
+
+def run_builds(work, source):
+    failed = []
+    for scheme, (destination, products, platform) in TARGETS.items():
+        derived = work / scheme
+        try:
+            sdk = "macosx" if platform == "macOS" else "iphonesimulator"
+            subprocess.run(["xcrun", "--sdk", sdk, "--show-sdk-version"], check=True)
+            compile_command(["xcodebuild", "-quiet", "-jobs", "2", "-project", "Topspot.xcodeproj",
+                            "-scheme", scheme, "-configuration", "Debug", "-destination",
+                            destination, "-derivedDataPath", str(derived),
+                            "-clonedSourcePackagesDirPath", str(work / "packages"),
+                            "CODE_SIGNING_ALLOWED=NO", "build"], source, work)
+            check_product(derived / "Build" / "Products" / products / "Topspot.app",
+                          source / "Topspot", platform)
+            print(scheme + ": unsigned build and bundle checks passed", flush=True)
+        except (CheckFailed, subprocess.CalledProcessError) as exc:
+            # Still attempt the other platform and show both outcomes in a single run.
+            failed.append(scheme)
+            print(scheme + ": " + (str(exc) if isinstance(exc, CheckFailed) else
+                  exc.cmd[0] + " exited " + str(exc.returncode)), file=sys.stderr, flush=True)
+            if isinstance(exc, LowDisk):
+                print("Remaining builds skipped to preserve disk space.", file=sys.stderr)
+                break
+        finally:
+            if derived.exists():
+                shutil.rmtree(derived)
+    return failed
+
+
+def main():
+    check(sys.platform == "darwin", "requires macOS with Xcode and an iOS Simulator SDK")
+    for name in ("git", "tar", "xcodegen", "xcodebuild", "xcrun"):
+        check(shutil.which(name), "missing required tool: " + name)
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(ROOT), *args]).decode().strip()
+    check(not git("status", "--porcelain", "--untracked-files=normal"),
+          "checkout is not clean; this check intentionally builds only committed HEAD")
+    sha = git("rev-parse", "HEAD")
+    print("Topspot unsigned build, revision " + sha, flush=True)
+    for cmd in (["xcodegen", "--version"], ["xcodebuild", "-version"]):
+        subprocess.run(cmd, check=True)
+    with tempfile.TemporaryDirectory(prefix="topspot-unsigned-") as tmp:
+        work = Path(tmp)
+        disk_guard(work)
+        source = work / "source"
+        source.mkdir()
+        # Only tracked files, excluding ignored signing overrides, in a disposable copy.
+        archive = work / "source.tar"
+        subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar",
+                        "--output=" + str(archive), sha], check=True)
+        subprocess.run(["tar", "-xf", str(archive), "-C", str(source)], check=True)
+        archive.unlink()
+        before = {p: canonical(source / p) for p in METADATA}
+        subprocess.run(["xcodegen", "generate", "--spec", "Topspot.yml"], check=True, cwd=source)
+        drift = [p for p in METADATA if canonical(source / p) != before[p]]
+        if drift:
+            print("Generated metadata differs semantically: " + ", ".join(drift),
+                  file=sys.stderr, flush=True)
+        failed = run_builds(work, source)
+        check(not (failed or drift), "unsigned smoke check failed")
+    print("Both products passed. Signing, launch, radio and device behavior were not tested.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (CheckFailed, subprocess.CalledProcessError, OSError) as error:
+        sys.exit("apple-smoke: " + str(error))

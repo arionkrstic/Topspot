@@ -1,7 +1,7 @@
 # Topspot · work board · 2026-12-19
 
 **Active:** Continuation from `7e29f63` on `feature/topspot-continuation`. No changes to main, baseline, or upstream. Apple build and physical device gates are open.
-- `N1.1 | Apple packaging | feature/topspot-continuation | Topspot.yml, Config templates, build tooling | source only | run unsigned Mac and iOS simulator baseline | Apple SDK and XcodeGen needed`
+- `N1.1 | Apple packaging | feature/topspot-continuation | Topspot.yml and smoke runner | inherited Mac app built unsigned; eight tool fixtures passed | compile phone simulator and verify packaged widget | signed/device tests not run`
 - `W1.1 | Mac client | feature/topspot-continuation | Topspot/macOS/ | source only | verify loopback listener failure and clean teardown | Apple compile outstanding`
 - `I1.1 | iPhone and widget | feature/topspot-continuation | Topspot/iOS, Activity, Widgets Swift | source only | verify entry and restoration safety; compile | Apple compile outstanding`
 - `D1.11 | Session correctness | feature/topspot-continuation | session/gateway machines and drivers, focused soak tests | R10 documented | reproduce peer-closed BLE data and USB-only no-cable states | wire change awaits decision`

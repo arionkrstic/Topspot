@@ -1,0 +1,168 @@
+"""Platform-independent test fixtures for apple-smoke.py (not an Apple build)."""
+import contextlib
+import importlib.util
+import io
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("apple_smoke", HERE / "apple-smoke.py")
+smoke = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(smoke)
+
+
+def write(path, obj, fmt=plistlib.FMT_XML):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(plistlib.dumps(obj, fmt=fmt))
+
+
+class Fixtures(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.source = self.work / "source" / "Topspot"
+        for platform in ("macOS", "iOS", "Widgets"):
+            src = smoke.ROOT / "Topspot" / platform / "PrivacyInfo.xcprivacy"
+            dest = self.source / platform / src.name
+            dest.parent.mkdir(parents=True)
+            shutil.copyfile(src, dest)
+
+    def bundle(self, root, platform):
+        widget = platform == "Widgets"
+        mac = platform == "macOS"
+        name = "TopspotWidgets" if widget else "Topspot"
+        contents = root / "Contents" if mac else root
+        manifest_dir = contents / "Resources" if mac else contents
+        info = {"CFBundleExecutable": name, "CFBundlePackageType": "XPC!" if widget else "APPL",
+                "CFBundleVersion": "1", "CFBundleShortVersionString": "0.1.0",
+                "CFBundleIdentifier": "org.example.topspot." +
+                {"macOS": "mac", "iOS": "ios", "Widgets": "ios.widgets"}[platform]}
+        if mac:
+            info["LSUIElement"] = True
+        elif widget:
+            info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}
+        else:
+            info.update({"NSSupportsLiveActivities": True, "UIBackgroundModes": ["bluetooth-peripheral"]})
+        write(contents / "Info.plist", info, plistlib.FMT_BINARY)
+        exe = (contents / "MacOS" if mac else contents) / name
+        exe.parent.mkdir(exist_ok=True)
+        exe.write_bytes(b"fixture, not an app")
+        exe.chmod(0o755)
+        manifest_dir.mkdir(exist_ok=True)
+        write(manifest_dir / "PrivacyInfo.xcprivacy",
+              smoke.plist(self.source / platform / "PrivacyInfo.xcprivacy"), plistlib.FMT_BINARY)
+
+    def products(self):
+        apps = {}
+        for scheme, (_, products, platform) in smoke.TARGETS.items():
+            app = self.work / scheme / "Build" / "Products" / products / "Topspot.app"
+            self.bundle(app, platform)
+            if platform == "iOS":
+                self.bundle(app / "PlugIns" / "TopspotWidgets.appex", "Widgets")
+            apps[platform] = app
+        return apps
+
+    def test_products_and_cross_format_plists(self):
+        for platform, app in self.products().items():
+            smoke.check_product(app, self.source, platform)
+
+    def test_widget_missing_duplicate_and_version(self):
+        app = self.products()["iOS"]
+        ext = app / "PlugIns" / "TopspotWidgets.appex"
+        info = smoke.plist(ext / "Info.plist")
+        info["CFBundleVersion"] = "2"
+        write(ext / "Info.plist", info)
+        with self.assertRaisesRegex(smoke.CheckFailed, "CFBundleVersion"):
+            smoke.check_product(app, self.source, "iOS")
+        another = ext.with_name("Unintended.appex")
+        another.mkdir()
+        with self.assertRaisesRegex(smoke.CheckFailed, "exactly one"):
+            smoke.check_product(app, self.source, "iOS")
+        another.rmdir()
+        shutil.rmtree(ext)
+        with self.assertRaisesRegex(smoke.CheckFailed, "exactly one"):
+            smoke.check_product(app, self.source, "iOS")
+
+    def test_privacy_type_drift_and_missing_executable(self):
+        app = self.products()["macOS"]
+        manifest = app / "Contents" / "Resources" / "PrivacyInfo.xcprivacy"
+        modified = smoke.plist(manifest)
+        modified["NSPrivacyTracking"] = 0  # Numerically equal to False, but the wrong plist type.
+        write(manifest, modified)
+        with self.assertRaisesRegex(smoke.CheckFailed, "manifest"):
+            smoke.check_product(app, self.source, "macOS")
+        (app / "Contents" / "MacOS" / "Topspot").unlink()
+        with self.assertRaisesRegex(smoke.CheckFailed, "executable"):
+            smoke.check_product(app, self.source, "macOS")
+
+    def test_unsigned_commands_still_attempt_second_scheme_after_failure(self):
+        self.products()
+        calls = []
+        def mock_run(cmd, *args, **kwargs):
+            calls.append(cmd)
+            if "TopspotMac" in cmd:
+                raise subprocess.CalledProcessError(65, cmd)
+        with patch.object(smoke.subprocess, "run", side_effect=mock_run), \
+                patch.object(smoke, "compile_command", side_effect=mock_run), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            failed = smoke.run_builds(self.work, self.source.parent)
+        self.assertEqual(failed, ["TopspotMac"])
+        calls = [cmd for cmd in calls if cmd[0] == "xcodebuild"]
+        self.assertEqual(len(calls), 2)
+        for cmd in calls:
+            self.assertIn("CODE_SIGNING_ALLOWED=NO", cmd)
+            self.assertNotIn("-allowProvisioningUpdates", cmd)
+            self.assertEqual(cmd[cmd.index("-jobs") + 1], "2")
+            self.assertEqual(cmd[cmd.index("-clonedSourcePackagesDirPath") + 1], str(self.work / "packages"))
+            self.assertEqual(cmd[-1], "build")
+        for scheme in smoke.TARGETS:
+            self.assertFalse((self.work / scheme).exists())
+
+    def test_diagnostics_preserve_first_errors_and_bound_noise(self):
+        diag = smoke.Diagnostics([("/private/tmp/test", "<checkout>")])
+        for i in range(200):
+            diag.observe("/private/tmp/test/first.swift:1: error: failure " + str(i))
+        for i in range(100):
+            diag.observe("more compiler output " + str(i) + "x" * 900)
+        result = diag.report()
+        self.assertEqual(len(result), 17)
+        self.assertEqual(result[0], "<checkout>/first.swift:1: error: failure 0")
+        self.assertTrue(all(len(line) <= 650 for line in result))
+        self.assertNotIn("/private/tmp/test", " ".join(result))
+
+    def test_disk_guard_refuses_without_starting_build(self):
+        from collections import namedtuple
+        Usage = namedtuple("Usage", ["total", "used", "free"])
+        with patch.object(smoke.shutil, "disk_usage", return_value=Usage(99, 98, 1)), \
+                patch.object(smoke.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(smoke.LowDisk, "2 GiB"):
+                smoke.compile_command(["not-a-command"], self.work, self.work)
+            popen.assert_not_called()
+
+    def test_failed_subprocess_keeps_first_compiler_diagnostic(self):
+        output = io.StringIO()
+        cmd = [sys.executable, "-c", "print('Gateway.swift:42: error: test fixture');"
+               "print('trailing noise\\n'*200);raise SystemExit(65)"]
+        with patch.object(smoke, "disk_guard"), contextlib.redirect_stderr(output):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                smoke.compile_command(cmd, self.work, self.work)
+        self.assertEqual(failure.exception.returncode, 65)
+        self.assertIn("Gateway.swift:42: error: test fixture", output.getvalue())
+        self.assertLess(len(output.getvalue()), 650)
+
+    def test_guard_terminates_silent_build_when_disk_falls(self):
+        with patch.object(smoke, "disk_guard", side_effect=[None, smoke.LowDisk("low")]):
+            with self.assertRaisesRegex(smoke.LowDisk, "stopped unsigned build"):
+                smoke.compile_command([sys.executable, "-c", "import time; time.sleep(30)"],
+                                      self.work, self.work)
+
+
+if __name__ == "__main__":
+    unittest.main()

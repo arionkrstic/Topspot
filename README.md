@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · N1.1 — The inherited TopspotMac app builds unsigned on Xcode 27.2; added a repeatable Apple smoke runner.
+
 - 2026-12-19 · Q1.2 — Added a proxy-only W1 transfer check with loopback fixtures; no Apple or cellular trial is claimed.
 
 - 2026-12-19 · N1.1 — Continued from the verified foundation branch and prioritized the first unsigned Apple builds and foreground relay demo. Apple and device gates remain open.

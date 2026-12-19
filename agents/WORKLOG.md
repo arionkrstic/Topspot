@@ -685,3 +685,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Four independent Python fixture cases passed: matching SOCKS-hostname transfer, digest/redirect rejection, unavailable proxy, and invalid input. No actual radios or carrier were used.
 - Blockers: Physical demo and Apple build remain open; GitHub App write authorization is unavailable.
 - Next: After unsigned builds and explicit device authorization, run the W1 procedure and require independent path and carrier proof. Revert this evidence-only commit to roll back.
+
+## 2026-12-19 · N1.1 · Apple packaging · feature/topspot-continuation · active
+- Work: Generate the inherited project with checksum-verified XcodeGen 2.49.1 and build the Mac scheme without signing. Add a disposable two-job smoke runner with shared dependencies, separate build outputs and a low-disk guard.
+- Evidence: Xcode 27.2: xcodegen generate and TopspotMac build passed at 7e29f63. USBLink sendability warnings remained. Python smoke-tool fixtures passed 8 of 8. iPhone simulator build not yet verified for this record.
+- Blockers: No physical connection, signature or entitlements-on-device proof. GitHub App write authorization is unavailable.
+- Next: On an authorized Mac, run python3 tools/apple-smoke.py at committed HEAD and independently verify the widget embed. Revert this tools-only commit to remove the helper.
