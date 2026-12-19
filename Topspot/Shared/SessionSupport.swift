@@ -55,6 +55,13 @@ final class LiveValue<Value: Equatable>: ObservableObject {
     func set(_ newValue: Value) {
         if newValue != value { value = newValue }
     }
+
+    /// Changes a copy and publishes it once, if it differs.
+    func update(_ change: (inout Value) -> Void) {
+        var copy = value
+        change(&copy)
+        set(copy)
+    }
 }
 
 /// Sealed BLE data waiting for room in the BLE flow controller. Dropping it would corrupt the

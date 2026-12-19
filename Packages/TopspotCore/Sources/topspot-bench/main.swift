@@ -2,7 +2,7 @@ import Foundation
 import TopspotCore
 import TopspotSecurity
 
-// topspot-bench: data-path throughput (P2.1, docs/PERFORMANCE.md). Not a test: it never runs in
+// topspot-bench: data-path throughput (P2.1, docs/EFFICIENCY.md). Not a test: it never runs in
 // `swift test`, asserts nothing about speed and needs no device. Run it optimised:
 //
 //     swift run -c release --package-path Packages/TopspotCore topspot-bench [seconds-per-case]
@@ -10,7 +10,8 @@ import TopspotSecurity
 // Payloads are a fixed byte pattern, so every run moves the same bytes; only the keys are fresh
 // (`DeviceIdentity()`), which does not change the work per record. Each case runs for at least
 // `seconds-per-case` (default 0.25) after one untimed warm-up pass, checks that every byte
-// arrived, and prints one row. Numbers from a debug build are not meaningful.
+// arrived, and prints one row. Numbers from a debug build are not meaningful. To compare two
+// commits, use tools/bench-ab.sh, which parses this table: keep its columns as they are.
 
 struct BenchFailure: Error, CustomStringConvertible {
     let description: String

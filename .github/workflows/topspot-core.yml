@@ -4,25 +4,40 @@ name: TopspotCore tests
 on:
   push:
     branches: [main, 'claude/**', 'feature/**']
-    paths: ['Packages/TopspotCore/**', '.github/workflows/topspot-core.yml']
+    paths: ['Packages/TopspotCore/**', '.github/workflows/topspot-core.yml', 'tools/bench-*']
   pull_request:
     branches: [main]
-    paths: ['Packages/TopspotCore/**', '.github/workflows/topspot-core.yml']
+    paths: ['Packages/TopspotCore/**', '.github/workflows/topspot-core.yml', 'tools/bench-*']
 permissions:
   contents: read
 jobs:
   linux:
     runs-on: ubuntu-latest
     container: swift:6.2-noble
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          fetch-depth: 0  # the A/B step builds the push's base commit (history is about 13 MB)
           persist-credentials: false
       - name: Toolchain
         run: swift --version
       - name: Test
         run: swift test --package-path Packages/TopspotCore
-      # P2.1: data-path throughput on the CI runner (shared hardware, so compare runs only
-      # against each other on the same runner type; see docs/PERFORMANCE.md).
+      # P2.1: data-path throughput on this runner. Shared runners differ by about 30% between
+      # runs, so a single run is a smoke test (every byte must arrive), not a comparison.
       - name: Benchmark
+        if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/claude/')) }}
         run: swift run -c release --package-path Packages/TopspotCore topspot-bench 0.5
+      # P2.6: on claude/** pushes, benchmark HEAD against the push's base (HEAD^ for a new
+      # branch) on the same runner, interleaved, and print the change per case
+      # (docs/EFFICIENCY.md#measurements). Fails only if HEAD's benchmark fails.
+      - name: Benchmark A/B
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/claude/') }}
+        timeout-minutes: 12
+        env:
+          BASE: ${{ github.event.before }}
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          command -v python3 >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 >/dev/null; }
+          bash tools/bench-ab.sh "$BASE"

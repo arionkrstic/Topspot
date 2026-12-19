@@ -44,30 +44,20 @@ final class LifecycleTracer {
     private let report: Report
     private let tokens = ObserverTokens()
 
-    init(report: @escaping Report) {
-        self.report = report
-    }
-
-    var isRunning: Bool { !tokens.isEmpty }
+    init(report: @escaping Report) { self.report = report }
 
     /// Begins observing and reports the current state once: "foreground" or
     /// "background", then "locked" if protected data is unavailable now.
     func start() {
-        guard !isRunning else { return }
+        guard tokens.isEmpty else { return }
         for (name, lifecycle) in Self.mapping {
             tokens.add(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.emit(lifecycle)
-                }
+                MainActor.assumeIsolated { self?.emit(lifecycle) }
             })
         }
         let application = UIApplication.shared
         emit(application.applicationState == .background ? "background" : "foreground")
         if !application.isProtectedDataAvailable { emit("locked") }
-    }
-
-    func stop() {
-        tokens.removeAll()
     }
 
     private func emit(_ name: String) {
@@ -84,16 +74,12 @@ final class ObserverTokens {
 
     var isEmpty: Bool { tokens.isEmpty }
 
-    func add(_ token: NSObjectProtocol) {
-        tokens.append(token)
-    }
+    func add(_ token: NSObjectProtocol) { tokens.append(token) }
 
     func removeAll() {
         tokens.forEach { NotificationCenter.default.removeObserver($0) }
         tokens.removeAll()
     }
 
-    deinit {
-        tokens.forEach { NotificationCenter.default.removeObserver($0) }
-    }
+    deinit { removeAll() }
 }

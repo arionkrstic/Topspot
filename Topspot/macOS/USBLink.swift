@@ -56,14 +56,7 @@ final class USBLink {
     }
 
     enum Failure: LocalizedError {
-        case notWatching
-        case noiPhone
-        case severaliPhones(Int)
-        case alreadyOpen
-        case detached
-        case refused
-        case usbmuxUnavailable
-        case sandboxDenied
+        case notWatching, noiPhone, severaliPhones(Int), alreadyOpen, detached, refused, usbmuxUnavailable, sandboxDenied
         case usbmux(Error)
 
         var errorDescription: String? {
@@ -183,16 +176,8 @@ final class USBLink {
     }
 
     private func refreshAttachment() {
-        let next: Attachment
-        if !usbmuxReachable {
-            next = .unavailable
-        } else {
-            switch iPhones.count {
-            case 0: next = .none
-            case 1: next = .one
-            default: next = .several(iPhones.count)
-            }
-        }
+        let count = iPhones.count
+        let next: Attachment = !usbmuxReachable ? .unavailable : count == 0 ? .none : count == 1 ? .one : .several(count)
         guard next != attachment else { return }
         attachment = next
         onAttachmentChanged?(next)
@@ -220,11 +205,8 @@ final class USBLink {
         guard watching else { return fail(Failure.notWatching) }
         guard link == nil, !opening else { return fail(Failure.alreadyOpen) }
         guard usbmuxReachable else { return fail(Failure.usbmuxUnavailable) }
-        switch iPhones.count {
-        case 0: return fail(Failure.noiPhone)
-        case 1: break
-        default: return fail(Failure.severaliPhones(iPhones.count))
-        }
+        guard !iPhones.isEmpty else { return fail(Failure.noiPhone) }
+        guard iPhones.count == 1 else { return fail(Failure.severaliPhones(iPhones.count)) }
         let session: SecureStreamSession
         do {
             session = try SecureStreamSession(initiator: identity, gatewayKey: gatewayKey,

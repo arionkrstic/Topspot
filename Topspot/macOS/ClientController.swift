@@ -127,11 +127,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private func makeDriver(pairedPeers: Set<PeerID>) -> SessionDriver<SystemRandomSource> {
         var configuration = SessionConfiguration()
         configuration.recovery = Self.recovery  // heartbeat, BLE trigger and the trace label
-        let machine: SessionMachine<SystemRandomSource> = SessionMachine(pairedPeers: pairedPeers,
-                                                                          localTransports: [.bluetooth, .peerWiFi, .usb],
-                                                                          configuration: configuration)
-        let driver = SessionDriver(machine: machine, policy: TransportPolicy(), random: SystemRandomSource(),
-                                   control: self, data: self, scheduler: self,
+        let machine = SessionMachine<SystemRandomSource>(pairedPeers: pairedPeers, localTransports: [.bluetooth, .peerWiFi, .usb],
+                                                         configuration: configuration)
+        let driver = SessionDriver(machine: machine, random: SystemRandomSource(), control: self, data: self, scheduler: self,
                                    clock: { ProcessInfo.processInfo.systemUptime })
         driver.onStatus = { [weak self] in self?.statusChanged($0) }
         driver.onTrace = { [weak self] event in
@@ -183,9 +181,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         trace.record(status: newStatus, now: now)
         if newStatus.hasInternet, sampler != nil, onlineSince == nil {
             onlineSince = now
-            var shown = traffic.value
-            shown.connectedFor = 0
-            traffic.set(shown)
+            traffic.update { $0.connectedFor = 0 }
         }
         applyKeepAwake()
     }
@@ -228,21 +224,19 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     private func sampleDemand() {
         guard sampler != nil else { return }
-        guard driver.machine.isStarted else {
-            stopSampling()
-            return
-        }
+        guard driver.machine.isStarted else { return stopSampling() }
         defer { scheduleNextSample() }
         let now = self.now
-        // T1.4: cumulative BLE flow counters, only when they changed (BLEFlowTraceGate).
-        let flowSample = BLEFlowSample(central.flowMetrics)
+        // T1.4: cumulative BLE flow counters, only when they changed (BLEFlowTraceGate). One
+        // read of the flow serves the trace and the queue below.
+        let flow = central.flowMetrics
+        let flowSample = BLEFlowSample(flow)
         if bleFlowGate.shouldRecord(flowSample, now: now) { trace.record(.bleFlow(flowSample), now: now) }
         let counters = proxy.counters
         var queued = 0
         var oldest: TimeInterval = 0
         var bluetoothHealthy = driver.machine.controlUp
         if bleData != nil {
-            let flow = central.flowMetrics
             queued = flow.queuedDataBytes + bluetoothBacklog.byteCount
             oldest = flow.oldestQueuedAge
             if flow.isCreditStalled && flow.oldestQueuedAge >= Self.bluetoothStallLimit { bluetoothHealthy = false }
@@ -312,10 +306,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     /// Removes a paired iPhone (the menu's Remove…, after the user confirms).
     func revoke(_ phone: PeerID) {
-        do {
-            try store.revoke(phone)
-        } catch {
-            // N1.5: nothing was removed, so say so rather than hide a pairing that still works.
+        // N1.5: nothing was removed, so say so rather than hide a pairing that still works.
+        guard (try? store.revoke(phone)) != nil else {
             pairingMessage = "Topspot couldn't remove that iPhone. Try again."
             return
         }
@@ -385,14 +377,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     }
 
     private func received(_ bytes: Data, on channel: BLEChannel) {
-        if channel == .data {
-            receivedBluetoothData(bytes)
-            return
-        }
-        if PairingMessage.isPairing(bytes) {
-            receivedPairing(bytes)
-            return
-        }
+        if channel == .data { return receivedBluetoothData(bytes) }
+        if PairingMessage.isPairing(bytes) { return receivedPairing(bytes) }
         guard var link = secure, let phone = sessionPhone else { return }
         let wasEstablished = link.isEstablished
         do {
@@ -435,9 +421,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 // be someone else's Topspot iPhone, so skip it and look again within the
                 // session's bounded recovery instead of ending the session.
                 deny(device)
-                disconnectControl()
-                driver.post(.controlLost)
-                return
+                return loseControl()
             }
             // `central.disconnect()` is quiet (B2.4), so an established session's failure is
             // reported here, with its BLE data, as any other control protocol failure.
@@ -457,13 +441,15 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// pairing, otherwise after `disconnectControl()` (with or without a session yet).
     private func controlProtocolFailed() {
         let hadBluetoothData = bleData != nil
-        if pairingMode {
-            endPairing("Pairing failed.")
-        } else {
-            disconnectControl()
-        }
+        if pairingMode { endPairing("Pairing failed.") } else { disconnectControl() }
         driver.post(.controlLost)
         if hadBluetoothData { failBluetoothData() }
+    }
+
+    /// Ends the control link and reports the loss, which the quiet disconnect does not (B2.4).
+    private func loseControl() {
+        disconnectControl()
+        driver.post(.controlLost)
     }
 
     // MARK: Discovery (N1.5)
@@ -545,18 +531,11 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     func authenticate(_ peer: PeerID) {
         guard let key = try? store.publicKey(for: peer),
               var link = try? SecureControlInitiator(identity: identity, peerPublicKey: key),
-              let first = try? link.start() else {
-            driver.post(.peerAuthenticationFailed(peer))
-            return
-        }
+              let first = try? link.start() else { return driver.post(.peerAuthenticationFailed(peer)) }
         secure = link
         // N1.5: a handshake message that cannot be queued would leave the handshake waiting
         // with nothing sent, so treat it as control loss now; recovery stays bounded.
-        guard (try? central.send(first, on: .control)) == true else {
-            disconnectControl()
-            driver.post(.controlLost)
-            return
-        }
+        if (try? central.send(first, on: .control)) != true { loseControl() }
     }
 
     func disconnectControl() {
@@ -605,10 +584,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     func openData(_ kind: TransportKind) {
         guard let sessionHash = secure?.sessionHash, let phone = sessionPhone,
-              let key = try? store.publicKey(for: phone) else {
-            driver.post(.dataFailed(kind))
-            return
-        }
+              let key = try? store.publicKey(for: phone) else { return driver.post(.dataFailed(kind)) }
         switch kind {
         case .peerWiFi:
             // The listener holds a few pending handshakes and hands over the first link whose
@@ -626,10 +602,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 link.onEvent = { [weak self] event in self?.dataEvent(event, kind: .peerWiFi) }
                 self.dataEvent(.ready, kind: .peerWiFi)
             }
-            listener.onAttemptFailed = { [weak self] _, observed in
-                guard let self, let observed else { return }
-                self.record(.pathObserved(observed, for: .peerWiFi))
-            }
+            listener.onAttemptFailed = { [weak self] _, observed in if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) } }
             listener.onFailure = { [weak self] _ in
                 self?.stopListener()  // a confirmed failure: the next open starts a new listener
                 self?.driver.post(.dataFailed(.peerWiFi))
@@ -656,8 +629,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             bluetoothBacklog.removeAll()
             guard var session = try? SecureStreamSession(initiator: identity, gatewayKey: key,
                                                          sessionHash: sessionHash, transport: .bluetooth) else {
-                driver.post(.dataFailed(.bluetooth))
-                return
+                return driver.post(.dataFailed(.bluetooth))
             }
             queueBluetooth(session.takeOutput())
             bleData = session
@@ -746,10 +718,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// The first record of a link that continues the mux: the iPhone's stream positions.
     private func resume(_ kind: TransportKind, with record: Data) {
         awaitingResume = nil
-        guard let mux, let stream = streams[kind], let positions = try? ResumeRecord.decode(record) else {
-            retireMux()
-            return
-        }
+        guard let mux, let stream = streams[kind], let positions = try? ResumeRecord.decode(record) else { return retireMux() }
         let link = dataLinks[kind]
         mux.resume(on: stream, peerStreams: positions.map(\.muxState)) { [weak self] mine in
             guard let reply = try? ResumeRecord.encode(mine.map(StreamPosition.init)) else { return }
@@ -770,13 +739,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     private func sendBluetoothData(_ bytes: Data) {
         guard var session = bleData else { return }
-        do {
-            try session.send(bytes)
-            bleData = session
-            queueBluetooth(session.takeOutput())
-        } catch {
-            failBluetoothData()
-        }
+        guard (try? session.send(bytes)) != nil else { return failBluetoothData() }
+        bleData = session
+        queueBluetooth(session.takeOutput())
     }
 
     /// Closes BLE data and reports it failed to the driver.
@@ -806,21 +771,19 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     private func receivedBluetoothData(_ bytes: Data) {
         guard var session = bleData else { return }
-        do {
-            let wasEstablished = session.isEstablished
-            let records = try session.receive(bytes)
-            let output = session.takeOutput()
-            // Store the session first: a backlog overflow in queueBluetooth closes the BLE
-            // path, and that close must not be undone by writing the old session back.
-            bleData = session
-            queueBluetooth(output)
-            guard bleData != nil else { return }
-            if !wasEstablished && session.isEstablished { dataEvent(.ready, kind: .bluetooth) }
-            for record in records { deliver(record, on: .bluetooth) }
-        } catch {
+        let wasEstablished = session.isEstablished
+        guard let records = try? session.receive(bytes) else {
             bleData = nil
-            driver.post(.dataFailed(.bluetooth))
+            return driver.post(.dataFailed(.bluetooth))
         }
+        // Store the session first: a backlog overflow in queueBluetooth closes the BLE
+        // path, and that close must not be undone by writing the old session back.
+        let output = session.takeOutput()
+        bleData = session
+        queueBluetooth(output)
+        guard bleData != nil else { return }
+        if !wasEstablished && session.isEstablished { dataEvent(.ready, kind: .bluetooth) }
+        for record in records { deliver(record, on: .bluetooth) }
     }
 
     // MARK: BLE data backpressure

@@ -63,7 +63,7 @@ struct GatewayView: View {
     private var statusSection: some View {
         Section {
             LabeledContent("Status", value: describe(gateway.status))
-            LabeledContent("Mac", value: clientText)
+            LabeledContent("Mac", value: gateway.activeClient.map(Self.label) ?? "None")
             LabeledContent("Data link", value: gateway.activeTransport.map(GatewayActivity.title) ?? "None")
             LabeledContent("Bluetooth control", value: bluetoothText)
             LabeledContent("Cellular", value: gateway.cellularAvailable ? "Available" : "Unavailable")
@@ -155,11 +155,6 @@ struct GatewayView: View {
 
     private var removalPresented: Binding<Bool> {
         Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })
-    }
-
-    private var clientText: String {
-        guard let client = gateway.activeClient else { return "None" }
-        return Self.label(client)
     }
 
     private var bluetoothText: String {

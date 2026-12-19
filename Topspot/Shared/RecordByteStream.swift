@@ -22,8 +22,8 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
     private let closeLink: () -> Void
 
     var onTerminated: (@Sendable (Error?) -> Void)? {
-        get { lock.lock(); defer { lock.unlock() }; return _onTerminated }
-        set { lock.lock(); _onTerminated = newValue; lock.unlock() }
+        get { lock.withLock { _onTerminated } }
+        set { lock.withLock { _onTerminated = newValue } }
     }
 
     /// - Parameters:
@@ -54,18 +54,12 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
     }
 
     func send(_ data: Data?, isComplete: Bool, completion: @escaping @Sendable (Error?) -> Void) {
-        if let data, !data.isEmpty, !sendRecord(data) {
-            completion(DataLinkClosed())
-            return
-        }
-        completion(nil)
+        let refused = data.map { !$0.isEmpty && !sendRecord($0) } ?? false
+        completion(refused ? DataLinkClosed() : nil)
     }
 
     func cancel() {
-        update {
-            cancelled = true
-            finished = true
-        }
+        update { (cancelled, finished) = (true, true) }
         closeLink()
     }
 

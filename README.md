@@ -87,6 +87,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **P2.1** Remove avoidable copies and allocations on the data path (records, fragments, reassembly) and benchmark throughput with `topspot-bench` on a Mac and in Linux CI, before and after.
 - [ ] **P2.2** One wake per event for the earliest deadline, idle demand sampling, one shared control ping; apply the one-timer schedulers in both apps and measure idle wakeups and energy on devices.
 - [ ] **P2.3** Simplify and shrink the code without losing behaviour or protective checks; report line counts before and after.
+- [ ] **P2.6** Compare benchmarks of a change and its parent in one CI job, interleaved on the same runner ([docs/EFFICIENCY.md](docs/EFFICIENCY.md#measurements)).
 
 ### B1 · Bluetooth control and data trials
 
@@ -139,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · P2 — App code shrank from 3670 to 3566 lines with behaviour kept, and the Mac's demand sample reads the Bluetooth counters once instead of twice. CI now benchmarks each new commit against the previous one on the same runner, alternating runs, so the roughly 30% difference between runners no longer hides or fakes a gain (P2.6). The four efficiency documents are merged into docs/EFFICIENCY.md, and the old files point to it. Not compiled; the comparison runs for the first time on this push.
 
 - 2026-12-19 · D1 — A Bluetooth connection attempt that finds no iPhone within 30 s now stops (the scan ends) and counts against the bounded recovery budget, so a Mac whose iPhone is gone goes offline instead of scanning until Disconnect; Connect restarts a session that gave up (D29). SessionMachine and BLEFlow shrank (−22 and −15 lines) and shared test fixtures cut 61 test lines with all 503 tests kept, plus new deadline and soak tests. Not yet compiled; CI next.
 

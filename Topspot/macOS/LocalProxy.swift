@@ -25,8 +25,6 @@ final class LocalProxy {
         var bytesDown: UInt64 = 0
         /// Application connections currently spliced to mux streams.
         var openConnections = 0
-        /// Application connections accepted since launch.
-        var acceptedConnections: UInt64 = 0
     }
 
     let port: UInt16
@@ -40,26 +38,17 @@ final class LocalProxy {
     /// Set on the main queue when a data link is attached or retired, read on the proxy
     /// queue for each new connection, so the reference is lock-protected.
     var mux: Mux? {
-        get { muxLock.lock(); defer { muxLock.unlock() }; return currentMux }
-        set { muxLock.lock(); currentMux = newValue; muxLock.unlock() }
+        get { muxLock.withLock { currentMux } }
+        set { muxLock.withLock { currentMux = newValue } }
     }
 
     init(port: UInt16 = LocalProxy.defaultPort) { self.port = port }
 
     /// Read from the main queue by the demand sampler; written on the proxy queue.
-    var counters: Counters {
-        countersLock.lock()
-        defer { countersLock.unlock() }
-        return current
-    }
-
-    var bytesUp: UInt64 { counters.bytesUp }
-    var bytesDown: UInt64 { counters.bytesDown }
+    var counters: Counters { countersLock.withLock { current } }
 
     private func updateCounters(_ change: (inout Counters) -> Void) {
-        countersLock.lock()
-        change(&current)
-        countersLock.unlock()
+        countersLock.withLock { change(&current) }
     }
 
     func start() throws {
@@ -101,10 +90,7 @@ final class LocalProxy {
         })
         key = ObjectIdentifier(splice)
         splices[key!] = splice
-        updateCounters {
-            $0.openConnections += 1
-            $0.acceptedConnections &+= 1
-        }
+        updateCounters { $0.openConnections += 1 }
         splice.start()
     }
 }

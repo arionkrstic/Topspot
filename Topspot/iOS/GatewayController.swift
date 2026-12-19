@@ -223,8 +223,7 @@ final class GatewayController: ObservableObject {
     }
 
     private func refreshPairingLock() {
-        let locked = window.isLocked(now: wallClock)
-        if locked != pairingLocked { pairingLocked = locked }
+        assignIfChanged(\.pairingLocked, window.isLocked(now: wallClock))
     }
 
     func answerPairingCode(matches: Bool) {
@@ -235,9 +234,8 @@ final class GatewayController: ObservableObject {
     func revoke(_ client: PeerID) {
         record(.lifecycle("pairingRevoked"))  // T1.4: live access ends even if the Keychain refuses
         let keyRemoved = (try? store.revoke(client)) != nil
-        // Live access ends even if the Keychain refused, and the machine no longer
-        // accepts this Mac for the rest of this run.
-        // Replacing the responder's keys ends a live session with this Mac at once (gap 7).
+        // The machine no longer accepts this Mac for the rest of this run, and replacing the
+        // responder's keys ends a live session with it at once (gap 7).
         let wasControlPeer = secure?.replaceAllowedKeys(allowedKeys(excluding: client)) == .ended(client)
         let wasCurrentClient = gateway.client == client
         apply(gateway.handle(.clientRevoked(client), now: now))
@@ -612,10 +610,7 @@ final class GatewayController: ObservableObject {
     private func followClient() {
         guard sampler != nil, (gateway.client == nil) != (samplerInterval == Self.unattendedSampleInterval) else { return }
         if gateway.client == nil {
-            var shown = traffic.value
-            shown.downloadRate = 0
-            shown.uploadRate = 0
-            traffic.set(shown)
+            traffic.update { $0.downloadRate = 0; $0.uploadRate = 0 }
             startSampler(every: Self.unattendedSampleInterval)
         } else {
             meter.record(socks.counter.snapshot())
@@ -742,20 +737,18 @@ final class GatewayController: ObservableObject {
         streams[kind] = RecordByteStream(link: link)
         link.onEvent = { [weak self, weak link] event in
             guard let self else { return }
+            if case .data(let bytes) = event { return self.deliver(bytes, on: kind) }
+            // Only the current link counts: our own `close` removes it first, so a `.closed`
+            // here is an unexpected end.
+            guard let link, self.dataLinks[kind] === link else { return }
             switch event {
-            case .ready:
-                guard let link, self.dataLinks[kind] === link else { return }
-                self.linkReady(kind, path: link.acceptedPath)
+            case .ready: self.linkReady(kind, path: link.acceptedPath)
             case .pathRejected(let observed):
                 // Wrong interface (for example infrastructure Wi-Fi instead of AWDL).
-                guard let link, self.dataLinks[kind] === link else { return }
                 self.record(.pathObserved(observed, for: kind))
                 self.linkFailed(kind)
-            case .closed:
-                // Our own `close` removes the link first, so only an unexpected end counts.
-                if let link, self.dataLinks[kind] === link { self.linkFailed(kind) }
-            case .data(let bytes):
-                self.deliver(bytes, on: kind)
+            case .closed: self.linkFailed(kind)
+            case .data: break
             }
         }
     }
@@ -871,32 +864,24 @@ final class GatewayController: ObservableObject {
 
     private func receivedBluetoothData(_ bytes: Data) {
         guard var session = bleData else { return }
-        do {
-            let wasEstablished = session.isEstablished
-            let records = try session.receive(bytes, now: now)
-            let output = session.takeOutput()
-            bleData = session
-            queueBluetooth(output)
-            if !wasEstablished && session.isEstablished { linkReady(.bluetooth) }
-            for record in records {
-                guard bleData != nil else { return }
-                deliver(record, on: .bluetooth)
-            }
-        } catch {
-            // Failed handshake, tampering or replay on the BLE data path.
-            linkFailed(.bluetooth)
+        let wasEstablished = session.isEstablished
+        // Failed handshake, tampering or replay on the BLE data path.
+        guard let records = try? session.receive(bytes, now: now) else { return linkFailed(.bluetooth) }
+        let output = session.takeOutput()
+        bleData = session
+        queueBluetooth(output)
+        if !wasEstablished && session.isEstablished { linkReady(.bluetooth) }
+        for record in records {
+            guard bleData != nil else { return }
+            deliver(record, on: .bluetooth)
         }
     }
 
     private func sendBluetoothData(_ bytes: Data) {
         guard var session = bleData else { return }
-        do {
-            try session.send(bytes)
-            bleData = session
-            queueBluetooth(session.takeOutput())
-        } catch {
-            linkFailed(.bluetooth)
-        }
+        guard (try? session.send(bytes)) != nil else { return linkFailed(.bluetooth) }
+        bleData = session
+        queueBluetooth(session.takeOutput())
     }
 
     // MARK: BLE data backpressure
@@ -960,9 +945,7 @@ final class GatewayController: ObservableObject {
             sendPairing(.offer(offer))
         case .reveal(let reveal):
             guard var current = pairing, current.confirmation == nil else { return }
-            guard let outcome = try? current.responder.finish(reveal: reveal) else {
-                return endPairing("Pairing failed.", failed: true)
-            }
+            guard let outcome = try? current.responder.finish(reveal: reveal) else { return endPairing("Pairing failed.", failed: true) }
             current.confirmation = PairingConfirmation(outcome: outcome, now: now, timeout: Self.pairingTimeout)
             pairing = current
             // The confirmation's own deadline runs from here; nothing else calls its tick.
