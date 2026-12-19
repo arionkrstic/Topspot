@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — Added a seeded soak test that runs hundreds of simulated two-device sessions with random faults and checks the safety rules after every event. It found six defects in the session and gateway logic, now fixed: reconnects that never authenticated could stretch the 30-second grace period or the recovery budget, a path the user's mode no longer allows could stay open, a second proposal could open the same link twice, and the iPhone could keep USB armed after the Mac left USB only. Written by a parallel worker; CI result in the next record.
+
 - 2026-12-19 · W1 — Hardened the peer Wi-Fi link in source: the iPhone keeps trying every advertisement for the session until one passes the encrypted handshake, both ends keep VPN tunnels, cables, cellular and shared Wi-Fi out of the link, the Mac's listener can no longer be held by a stranger, and the Mac treats a reset Bluetooth service as lost control. Both apps now also use the round-3 security, pairing-record and demand work. Linux CI: 338 tests, 1 failure (a test that checked for the wrong text, fixed here). Apple code not yet compiled.
 
 - 2026-12-19 · T1 — Added topspot-trace, a small command-line tool that turns the two devices' exported traces into a Markdown report and CSV for the locked-screen trials and pools trials per variant, refusing any line that looks like an address or identifier. Written by a parallel worker; CI result in the next record.

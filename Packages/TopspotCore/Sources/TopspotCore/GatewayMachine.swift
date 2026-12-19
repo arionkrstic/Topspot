@@ -123,8 +123,11 @@ public struct GatewayMachine: Sendable {
             if let armed { effects.append(.closeData(armed)) }
             armed = nil
             if active != nil {
-                controlLostAt = now
-                effects.append(.wake(at: now + controlLossGrace))
+                // The window runs from the first loss: a control link that connects and drops
+                // again without authenticating does not extend it (D1.4).
+                let lost = controlLostAt ?? now
+                controlLostAt = lost
+                effects.append(.wake(at: lost + controlLossGrace))
             } else {
                 client = nil
             }
@@ -222,6 +225,12 @@ public struct GatewayMachine: Sendable {
             return [.send(.pong(ping))]
         case .settings(let settings):
             acceptedMode = settings.mode
+            // A path armed for an earlier mode is no longer wanted; the client closes its side
+            // too. Without this a USB arm outlived USB only until another proposal (D1.4).
+            if let armed, !settings.mode.allowedTransports.contains(armed) {
+                self.armed = nil
+                return [.closeData(armed)]
+            }
             return []
         case .proposeMode(let proposal):
             let reason = refusal(for: proposal)

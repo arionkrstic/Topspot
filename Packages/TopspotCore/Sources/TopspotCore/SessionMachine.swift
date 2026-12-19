@@ -108,7 +108,10 @@ public struct SessionConfiguration: Equatable, Sendable {
 /// - No data path opens or becomes active without BLE control, peer authentication
 ///   and a mode the gateway accepted. A cable or Wi-Fi link alone authorizes nothing.
 /// - Mode changes are proposed over control and applied only after acceptance.
-/// - A failed candidate path never tears down a working active path.
+/// - A failed candidate path never tears down a working active path the mode allows; a path the
+///   mode no longer allows stays only while its replacement is negotiated.
+/// - Live data without authenticated control stops after `controlLossGrace`, measured from the
+///   first loss until the peer authenticates again; a bare reconnection does not extend it.
 /// - USB is used only under `.usbOnly`, never because a cable is attached.
 /// - `userDisconnect` ends the session; nothing reconnects until `userConnect`.
 public struct SessionMachine<Random: RandomSource> {
@@ -176,7 +179,9 @@ public struct SessionMachine<Random: RandomSource> {
             return .bluetoothUnavailable(bluetooth)
         }
         if let reason = offline { return .offline(reason) }
-        if controlLostAt != nil {
+        // The grace window runs until re-authentication; a reconnected link that is still
+        // authenticating reports as authenticating.
+        if controlLostAt != nil && !controlUp {
             return .controlRecovering(dataStillFlowing: cellularAvailable == false ? nil : active,
                                       attempt: recoveryBackoff.attempts)
         }
@@ -206,18 +211,20 @@ public struct SessionMachine<Random: RandomSource> {
             guard peer == target, controlConnecting || !controlUp else { return [] }
             controlUp = true
             controlConnecting = false
-            if controlLostAt != nil {
-                controlLostAt = nil
-                nextRecoveryAt = nil
-            }
+            // A BLE connection is not yet a session. The control-loss grace window and the
+            // recovery budget keep running until the peer authenticates again, so a link that
+            // connects and drops, or never finishes authenticating, cannot extend either (D1.4).
+            nextRecoveryAt = nil
             if offline == .controlLost { offline = nil }
-            recoveryBackoff.reset()
             return [.authenticate(peer)]
         case .controlLost:
             return controlLost(now: now)
         case .peerAuthenticated(let peer):
             guard peer == target, controlUp, pairedPeers.contains(peer) else { return [] }
             authorized = true
+            controlLostAt = nil
+            nextRecoveryAt = nil
+            recoveryBackoff.reset()
             return [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
                     .send(.settings(SessionSettings(mode: mode)))]
         case .peerAuthenticationFailed(let peer):
@@ -343,6 +350,9 @@ public struct SessionMachine<Random: RandomSource> {
         if let active = active, mode.allowedTransports.contains(active) {
             return effects  // keep using the agreed path
         }
+        // A path the new mode allows is already coming up: it replaces the active one when
+        // ready. Proposing again would open the same transport twice (D1.4).
+        if candidate != nil { return effects }
         effects += proposeBest()
         effects += retireDisallowedActive()
         return effects
@@ -428,6 +438,14 @@ public struct SessionMachine<Random: RandomSource> {
                 if next.isEmpty { offline = .peerRejectedMode(decision.reason) }
                 return next
             }
+            if let active = active, !mode.allowedTransports.contains(active) {
+                // The working path stays only while a replacement the mode allows is negotiated.
+                let next = proposeBest()
+                if !next.isEmpty { return next }
+                let retired = retireDisallowedActive()
+                offline = .peerRejectedMode(decision.reason)
+                return retired
+            }
             return []
         case .gatewayStatus(let gateway):
             cellularAvailable = gateway.cellularAvailable
@@ -502,7 +520,14 @@ public struct SessionMachine<Random: RandomSource> {
         if candidate == kind {
             candidate = nil
             failedInMode.insert(kind)
-            if active != nil { return [] }  // keep the working path
+            if let active = active {
+                if mode.allowedTransports.contains(active) { return [] }  // keep the working path
+                // The working path is one the mode no longer allows (D1.4): it stays only while a
+                // replacement is negotiated, otherwise it stops with a reason, as with no path.
+                let next = proposeBest()
+                if !next.isEmpty { return next }
+                return retireDisallowedActive() + retryIfNeeded(kind, now: now)
+            }
             return proposeBest() + retryIfNeeded(kind, now: now)
         }
         guard active == kind else { return [] }
@@ -514,6 +539,9 @@ public struct SessionMachine<Random: RandomSource> {
             offline = .cableDetached
             return []
         }
+        // A path already being negotiated takes over when ready; a second proposal would
+        // replace it or open the same transport twice (D1.4).
+        if pendingProposal != nil || candidate != nil { return [] }
         // Hard failure: try the next allowed transport at once (Auto: peer Wi-Fi → BLE).
         let next = proposeBest()
         if !next.isEmpty { return next }

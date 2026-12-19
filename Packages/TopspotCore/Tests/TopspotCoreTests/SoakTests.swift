@@ -1,0 +1,1272 @@
+import Foundation
+import XCTest
+import TopspotCore
+
+// MARK: - Model-based soak testing (D1.4)
+//
+// A simulated two-ended world: a Mac-side `TransportCoordinator` (real `SessionMachine`,
+// `TransportPolicy`, `DemandMeter` and probe) and an iPhone-side `GatewayMachine`, joined by an
+// in-memory BLE control link that carries every message through `ControlCodec`, and by data links
+// with setup delays and injectable failures. The clock is fake and a scheduler fires wakes, link
+// setups and message deliveries in time order. A seeded generator drives hundreds of random
+// scenarios: user mode changes, connect and disconnect, Bluetooth power and range, control loss
+// at any moment, slow authentication, cables, cellular loss, data-link setup failures and
+// failures mid-transfer, light, heavy and bursty demand with gateway demand reports and BLE
+// control pings, gateway stop and start, and revocation. After every handled event the world
+// checks the invariants of docs/DESIGN.md D03, D13, D16 and D18 on each end, and after every step
+// it checks that the two ends and the links agree.
+//
+// Everything is deterministic: scenario `n` of a family always uses the same seed, and a failure
+// names the seed, the step and the recent events. To replay one, run
+// `SoakWorld(seed:family:).run(steps:)` with the reported values (see `SoakTests.replay`).
+// Simulated only: no radio, timing or lifecycle behaviour of real devices is exercised.
+
+/// SplitMix64: the same seed gives the same scenario on every platform and run.
+struct SoakRandom: RandomSource {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    /// A value in `0..<bound`, or 0 when the bound is not positive.
+    mutating func below(_ bound: Int) -> Int {
+        guard bound > 0 else { return 0 }
+        return Int(next() % UInt64(bound))
+    }
+
+    mutating func chance(_ percent: Int) -> Bool { below(100) < percent }
+
+    /// A value in `0..<1` with 53 random bits.
+    mutating func unit() -> Double { Double(next() >> 11) * 0x1p-53 }
+
+    mutating func nextUnit() -> Double { unit() }
+
+    mutating func pick<T>(_ items: [T]) -> T { items[below(items.count)] }
+}
+
+enum SoakFamily: String {
+    /// Every kind of fault and user action, in every mode.
+    case faults
+    /// Auto only, no faults: demand alone flaps between light, heavy and bursty.
+    case demand
+}
+
+struct SoakViolation: Error, CustomStringConvertible {
+    let description: String
+}
+
+/// What one scenario exercised, so a run that silently stops reaching interesting states fails.
+struct SoakStats {
+    var messages = 0
+    var proposals = 0
+    var transitions = 0
+    var onlineSteps = 0
+    var usbOnlineSteps = 0
+    var recoveringWithDataSteps = 0
+    var policyPromotions = 0
+    var policyDemotions = 0
+    var graceCloses = 0
+    var switches = 0
+    var rejections = 0
+
+    mutating func add(_ other: SoakStats) {
+        messages += other.messages
+        proposals += other.proposals
+        transitions += other.transitions
+        onlineSteps += other.onlineSteps
+        usbOnlineSteps += other.usbOnlineSteps
+        recoveringWithDataSteps += other.recoveringWithDataSteps
+        policyPromotions += other.policyPromotions
+        policyDemotions += other.policyDemotions
+        graceCloses += other.graceCloses
+        switches += other.switches
+        rejections += other.rejections
+    }
+}
+
+private let soakMac = PeerID("soak-mac")
+private let soakPhone = PeerID("soak-phone")
+/// `SessionConfiguration` and `GatewayMachine` default: 30 s of live data without control.
+private let soakGrace: TimeInterval = 30
+private let soakModes: [DataMode] = [.auto, .bluetoothOnly, .peerWiFiOnly, .usbOnly]
+private let soakEpsilon: TimeInterval = 1e-9
+
+private enum SoakProfile: CaseIterable {
+    case idle, light, heavy, backlog, bursty, gatewayDownload
+}
+
+/// Offered load for one second: the Mac's counters and queue, and the gateway's.
+private struct SoakLoad {
+    var up: UInt64
+    var down: UInt64
+    var queued: Int
+    var age: TimeInterval
+    var internet: UInt64
+    var gatewayQueued: Int
+    var gatewayAge: TimeInterval
+}
+
+private enum SoakAction {
+    case client(SessionEvent)
+    case gateway(GatewayEvent)
+    case connectDone(Int)
+    case authDone(Int)
+    case deliver(generation: Int, toGateway: Bool, bytes: Data)
+    case linkClose(generation: Int, byGateway: Bool)
+    case setupDone(TransportKind, Int)
+    case reading
+    case gatewaySample
+}
+
+private struct SoakTimer {
+    let time: TimeInterval
+    let order: Int
+    let action: SoakAction
+}
+
+private enum SoakControlLink {
+    case down, connecting, up
+}
+
+private struct SoakDataLink {
+    var up: Bool
+    let id: Int
+}
+
+private enum SoakLogEntry {
+    case client(TimeInterval, SessionEvent)
+    case gateway(TimeInterval, GatewayEvent)
+    case reading(TimeInterval)
+    case world(TimeInterval, String)
+}
+
+private enum SoakCause {
+    case event(SessionEvent)
+    case reading
+}
+
+private struct SoakClientSnapshot {
+    let active: TransportKind?
+    let candidate: TransportKind?
+    let pending: ModeProposal?
+    let mode: DataMode
+    let authorized: Bool
+    let target: PeerID?
+    let negotiating: Bool
+
+    init(_ machine: SessionMachine<SoakRandom>) {
+        active = machine.active
+        candidate = machine.candidate
+        pending = machine.pendingProposal
+        mode = machine.mode
+        authorized = machine.authorized
+        target = machine.target
+        negotiating = machine.peerMessagesAccepted
+    }
+}
+
+final class SoakWorld {
+    let seed: UInt64
+    let family: SoakFamily
+    private(set) var coordinator: TransportCoordinator<SoakRandom>
+    private(set) var gateway: GatewayMachine
+    private(set) var now: TimeInterval = 0
+    private(set) var step = -1
+    private(set) var stats = SoakStats()
+
+    private var rng: SoakRandom
+    private let latency: TimeInterval
+    private let connectDelay: TimeInterval
+    private let authDelay: TimeInterval
+    private let setupFailPercent: Int
+
+    private var timers: [SoakTimer] = []
+    private var order = 0
+
+    // Environment.
+    private var bleOn = true
+    private var inRange = true
+    private var slowAuth = false
+    private var wifiWorks = true
+    private var cable: Bool
+    private var gatewaySeesCable = false
+    private var gatewayPaired = true
+    private var profile: SoakProfile = .light
+    private var bytesFromApps: UInt64 = 0
+    private var bytesForApps: UInt64 = 0
+    private var bytesFromInternet: UInt64 = 0
+
+    // The BLE control link. Messages carry the generation they were sent on and are dropped
+    // if that link has ended; a requested disconnect lets queued messages through first.
+    private var generation = 0
+    private var link: SoakControlLink = .down
+    private var closing = false
+    private var gatewaySeesLink = false
+    private var tailToGateway: TimeInterval = 0
+    private var tailToClient: TimeInterval = 0
+
+    private var links: [TransportKind: SoakDataLink] = [:]
+    private var linkIDs = 0
+
+    // Invariant bookkeeping.
+    private var lastNegotiatingAt = -Double.infinity
+    /// Mirror of the gateway's private "client authenticated on this control link" flag.
+    private var gatewayAuthenticated = false
+    private var gatewayLastAuthenticatedAt = -Double.infinity
+    /// Mirror of the mode the gateway last learned from settings or an accepted proposal.
+    private var gatewayKnownMode: DataMode?
+    private var capabilitiesSinceAuthentication = false
+    private var recoveryConnects = 0
+    private var dataRetryProposals = 0
+    private var lastBusySampleAt = -Double.infinity
+    private var lastPeerWiFiActivation = -Double.infinity
+    private var previousActive: TransportKind?
+    private var lastNonNilActive: TransportKind?
+    private var transitionTimes: [TimeInterval] = []
+    private var disconnectDeadlines: [TimeInterval] = []
+    private var recent: [SoakLogEntry] = []
+
+    init(seed: UInt64, family: SoakFamily) {
+        self.seed = seed
+        self.family = family
+        var rng = SoakRandom(seed: seed)
+        latency = rng.pick([0, 0.02, 0.15])
+        connectDelay = rng.pick([0.05, 0.3, 1.0])
+        authDelay = rng.pick([0.05, 0.4, 2.0])
+        setupFailPercent = family == .demand ? 0 : rng.pick([0, 5, 20])
+        let transportChoices: [Set<TransportKind>] = [everything, everything, [.bluetooth, .peerWiFi], [.bluetooth, .usb]]
+        let gatewayTransports: Set<TransportKind> = family == .demand ? everything : rng.pick(transportChoices)
+        let mode: DataMode = family == .demand ? .auto : rng.pick(soakModes)
+        cable = family != .demand && rng.chance(30)
+        self.rng = rng
+        let machine = SessionMachine(pairedPeers: [soakPhone], localTransports: everything, mode: mode,
+                                     configuration: SessionConfiguration(), random: SoakRandom(seed: seed ^ 0x5E55))
+        coordinator = TransportCoordinator(machine: machine, policy: TransportPolicy(),
+                                           random: SoakRandom(seed: seed ^ 0xC0DE))
+        gateway = GatewayMachine(pairedClients: [soakMac], localTransports: gatewayTransports)
+    }
+
+    private var machine: SessionMachine<SoakRandom> { coordinator.machine }
+
+    // MARK: Running
+
+    /// Runs `steps` random steps, checking every invariant; throws the first violation.
+    func run(steps: Int) throws {
+        try start()
+        for index in 0..<steps {
+            step = index
+            try advance(to: now + nextStepLength())
+            let what = try external()
+            try settle()
+            try checkAfterStep(what)
+            try crossChecks()
+        }
+    }
+
+    private func start() throws {
+        if cable {
+            gatewaySeesCable = true
+            try gatewayEvent(.usbAttachment(true))
+            try clientEvent(.usbAttachment(true))
+        }
+        try gatewayEvent(.userStart)
+        try gatewayEvent(.cellularChanged(true))
+        try clientEvent(.bluetoothChanged(.poweredOn))
+        try clientEvent(.userConnect(soakPhone))
+        schedule(at: 0.25, .reading)
+        schedule(at: 0.75, .gatewaySample)
+        try settle()
+        try crossChecks()
+    }
+
+    private func nextStepLength() -> TimeInterval {
+        if rng.chance(6) { return 5 + 40 * rng.unit() }
+        return 0.05 + 2.0 * rng.unit()
+    }
+
+    // MARK: Failure reporting
+
+    private func violation(_ what: String) -> SoakViolation {
+        let history = recent.map { entry -> String in
+            switch entry {
+            case .client(let time, let event): return String(format: "%.3f", time) + " Mac    \(event)"
+            case .gateway(let time, let event): return String(format: "%.3f", time) + " iPhone \(event)"
+            case .reading(let time): return String(format: "%.3f", time) + " Mac    demand reading"
+            case .world(let time, let note): return String(format: "%.3f", time) + " world  \(note)"
+            }
+        }.joined(separator: "\n    ")
+        let seedText = "0x" + String(seed, radix: 16)
+        return SoakViolation(description: """
+            \(family.rawValue) seed \(seedText) step \(step) t=\(String(format: "%.3f", now)): \(what)
+              replay: SoakWorld(seed: \(seedText), family: .\(family.rawValue)).run(steps: \(step + 1))
+              recent events:
+                \(history)
+            """)
+    }
+
+    private func check(_ condition: Bool, _ what: @autoclosure () -> String) throws {
+        if !condition { throw violation(what()) }
+    }
+
+    private func log(_ entry: SoakLogEntry) {
+        if recent.count == 16 { recent.removeFirst() }
+        recent.append(entry)
+    }
+
+    // MARK: Scheduler
+
+    private func schedule(at time: TimeInterval, _ action: SoakAction) {
+        order += 1
+        timers.append(SoakTimer(time: time, order: order, action: action))
+    }
+
+    private func soon(_ action: SoakAction) {
+        schedule(at: now, action)
+    }
+
+    private func advance(to time: TimeInterval) throws {
+        while let index = nextTimer(notAfter: time) {
+            let timer = timers.remove(at: index)
+            now = max(now, timer.time)
+            try perform(timer.action)
+        }
+        now = time
+    }
+
+    private func settle() throws {
+        try advance(to: now)
+    }
+
+    private func nextTimer(notAfter limit: TimeInterval) -> Int? {
+        var best: Int?
+        for (index, timer) in timers.enumerated() where timer.time <= limit {
+            guard let current = best else {
+                best = index
+                continue
+            }
+            let other = timers[current]
+            if timer.time < other.time || (timer.time == other.time && timer.order < other.order) {
+                best = index
+            }
+        }
+        return best
+    }
+
+    private func perform(_ action: SoakAction) throws {
+        switch action {
+        case .client(let event):
+            try clientEvent(event)
+        case .gateway(let event):
+            try gatewayEvent(event)
+        case .connectDone(let linkGeneration):
+            try connectDone(linkGeneration)
+        case .authDone(let linkGeneration):
+            try authDone(linkGeneration)
+        case .deliver(let linkGeneration, let toGateway, let bytes):
+            guard generation == linkGeneration, link == .up else { return }
+            let message: ControlMessage
+            do {
+                message = try ControlCodec.decode(bytes)
+            } catch {
+                throw violation("a control message did not decode: \(error)")
+            }
+            stats.messages += 1
+            if toGateway {
+                try gatewayEvent(.received(message))
+            } else {
+                try clientEvent(.received(message))
+            }
+        case .linkClose(let linkGeneration, let byGateway):
+            try linkClose(linkGeneration, byGateway: byGateway)
+        case .setupDone(let kind, let id):
+            try setupDone(kind, id: id)
+        case .reading:
+            try reading()
+            schedule(at: now + 1, .reading)
+        case .gatewaySample:
+            try gatewaySample()
+            schedule(at: now + 1, .gatewaySample)
+        }
+    }
+
+    // MARK: Mac side
+
+    private func clientEvent(_ event: SessionEvent) throws {
+        log(.client(now, event))
+        let before = SoakClientSnapshot(machine)
+        let effects = coordinator.handle(event, now: now)
+        try afterClient(.event(event), effects, before, fromTick: event == .tick, policy: false)
+        try carryClient(effects)
+    }
+
+    private func afterClient(_ cause: SoakCause, _ effects: [SessionEffect], _ before: SoakClientSnapshot,
+                             fromTick: Bool, policy: Bool) throws {
+        let machine = self.machine
+        let negotiating = machine.peerMessagesAccepted
+        if before.negotiating || negotiating { lastNegotiatingAt = now }
+        if machine.authorized && !before.authorized {
+            capabilitiesSinceAuthentication = false
+            recoveryConnects = 0
+        }
+        if before.negotiating, case .event(.received(.capabilities)) = cause {
+            capabilitiesSinceAuthentication = true
+        }
+        if case .event(.userConnect) = cause, before.target == nil, machine.target != nil {
+            recoveryConnects = 0
+            dataRetryProposals = 0
+        }
+        switch cause {
+        case .event(.userSelectMode):
+            if before.mode != machine.mode { dataRetryProposals = 0 }
+        case .event(.dataReady(let kind)):
+            if before.candidate == kind && machine.active == kind { dataRetryProposals = 0 }
+        default:
+            break
+        }
+
+        // No data path is negotiated or opened without authenticated BLE control.
+        try check(machine.candidate == nil || negotiating,
+                  "candidate \(String(describing: machine.candidate)) without authenticated control after \(cause)")
+        try check(machine.pendingProposal == nil || negotiating, "proposal pending without authenticated control after \(cause)")
+        // Live data without control only inside the bounded grace window.
+        if let active = machine.active, !negotiating {
+            try check(now <= lastNegotiatingAt + soakGrace + soakEpsilon,
+                      "\(active) still active \(now - lastNegotiatingAt) s after authenticated control ended (grace \(soakGrace) s) after \(cause)")
+        }
+
+        if case .event(.received(.modeDecision(let decision))) = cause, !decision.accepted,
+           before.pending?.id == decision.proposalID {
+            stats.rejections += 1
+        }
+        let proposed = proposals(effects)
+        try check(proposed.count <= 1, "\(proposed.count) proposals from one event \(cause)")
+        for proposal in proposed {
+            stats.proposals += 1
+            try check(proposal.mode == machine.mode, "proposal for \(proposal.mode) while in \(machine.mode)")
+            try check(machine.mode.allowedTransports.contains(proposal.transport),
+                      "proposed \(proposal.transport), which \(machine.mode) does not allow")
+            try check(machine.pendingProposal == proposal, "proposal \(proposal) is not the pending one after \(cause)")
+            try check(machine.candidate == nil,
+                      "proposed \(proposal.transport) while candidate \(String(describing: machine.candidate)) is being established after \(cause)")
+            if let pending = before.pending {
+                let replaces: Bool
+                switch cause {
+                case .event(.userSelectMode):
+                    replaces = before.mode != machine.mode
+                case .event(.received(.modeDecision(let decision))):
+                    replaces = decision.proposalID == pending.id
+                default:
+                    replaces = false
+                }
+                try check(replaces, "proposed \(proposal.transport) while proposal \(pending) was still pending, on \(cause)")
+            }
+            if fromTick {
+                dataRetryProposals += 1
+                try check(dataRetryProposals <= SessionConfiguration().dataRetryAttempts,
+                          "\(dataRetryProposals) data retries since the last success or user action")
+            }
+            if policy {
+                if proposal.transport == .bluetooth {
+                    stats.policyDemotions += 1
+                    try check(now - lastPeerWiFiActivation >= 30 - soakEpsilon,
+                              "demotion \(now - lastPeerWiFiActivation) s after peer Wi-Fi became active")
+                    try check(now - lastBusySampleAt >= 60 - soakEpsilon,
+                              "demotion \(now - lastBusySampleAt) s after the last sample that was not low")
+                } else {
+                    stats.policyPromotions += 1
+                }
+                try check(machine.mode == .auto && before.active != nil && proposal.transport != before.active,
+                          "demand proposed \(proposal.transport) outside Auto or without an active path")
+            }
+        }
+        for effect in effects {
+            switch effect {
+            case .openData(let kind):
+                try check(machine.mode.allowedTransports.contains(kind), "opened \(kind), which \(machine.mode) does not allow")
+                try check(machine.candidate == kind, "opened \(kind), which is not the agreed candidate")
+            case .connectControl:
+                if fromTick {
+                    recoveryConnects += 1
+                    try check(recoveryConnects <= SessionConfiguration().controlRecoveryAttempts,
+                              "\(recoveryConnects) control recovery attempts since control was last authenticated")
+                }
+            default:
+                break
+            }
+        }
+
+        // Make before break: a working path closes only once its replacement is ready, unless
+        // it failed itself or nothing replaces it.
+        if let previous = before.active, effects.contains(.closeData(previous)) {
+            let failed: Bool
+            switch cause {
+            case .event(.dataFailed(let kind)): failed = kind == previous
+            case .event(.usbAttachment(false)): failed = previous == .usb
+            default: failed = false
+            }
+            try check(machine.active != previous, "closed \(previous) but it is still active")
+            if fromTick && machine.active == nil { stats.graceCloses += 1 }
+            if !failed && machine.active != nil { stats.switches += 1 }
+            if !failed {
+                try check(machine.active != nil || (machine.pendingProposal == nil && machine.candidate == nil),
+                          "closed working \(previous) before its replacement was ready on \(cause)")
+            }
+        }
+
+        // Manual modes and USB: a path the mode does not allow stays only while its
+        // replacement is negotiated, or while control is down (bounded above).
+        if let active = machine.active, !machine.mode.allowedTransports.contains(active) {
+            try check(machine.pendingProposal != nil || machine.candidate != nil || !negotiating
+                        || !capabilitiesSinceAuthentication,
+                      "\(active) active in \(machine.mode) with no replacement being negotiated after \(cause)")
+        }
+
+        // Status never claims Internet without a data path and gateway cellular.
+        let status = machine.status
+        if status.hasInternet {
+            try check(machine.active != nil, "status \(status) claims Internet with no data path")
+            try check(machine.cellularAvailable == true, "status \(status) claims Internet without gateway cellular")
+        }
+        if case .online(let kind) = status {
+            try check(kind == machine.active && negotiating, "status \(status) without authenticated control")
+        }
+        if case .controlRecovering(let flowing, _) = status {
+            try check(flowing == nil || flowing == machine.active, "status \(status) while \(String(describing: machine.active)) is active")
+        }
+
+        if machine.active != previousActive {
+            if machine.active == .peerWiFi { lastPeerWiFiActivation = now }
+            if let active = machine.active, let last = lastNonNilActive, active != last {
+                transitionTimes.append(now)
+                if transitionTimes.count > 3 { transitionTimes.removeFirst() }
+                stats.transitions += 1
+            }
+            if let active = machine.active { lastNonNilActive = active }
+            previousActive = machine.active
+        }
+    }
+
+    private func carryClient(_ effects: [SessionEffect]) throws {
+        for effect in effects {
+            switch effect {
+            case .connectControl:
+                endLink(notifyClient: false)
+                generation += 1
+                link = .connecting
+                closing = false
+                schedule(at: now + connectDelay, .connectDone(generation))
+            case .authenticate:
+                if link == .up && !closing {
+                    let delay = authDelay + (slowAuth ? 20 + 25 * rng.unit() : 0)
+                    schedule(at: now + delay, .authDone(generation))
+                }
+            case .send(let message):
+                if link == .up && !closing { try send(message, toGateway: true) }
+            case .openData(let kind):
+                try check(links[kind] == nil, "opened \(kind) again while it is already open or opening")
+                linkIDs += 1
+                links[kind] = SoakDataLink(up: false, id: linkIDs)
+                let base: TimeInterval
+                let span: TimeInterval
+                switch kind {
+                case .bluetooth: base = 0.3; span = 0.7
+                case .peerWiFi: base = 0.4; span = 2.0
+                case .usb: base = 0.2; span = 0.3
+                }
+                schedule(at: now + base + span * rng.unit(), .setupDone(kind, linkIDs))
+            case .closeData(let kind):
+                if let removed = links.removeValue(forKey: kind), removed.up {
+                    soon(.gateway(.dataLinkClosed(kind)))
+                }
+            case .disconnectControl:
+                if link != .down {
+                    closing = true
+                    schedule(at: max(now, tailToGateway), .linkClose(generation: generation, byGateway: false))
+                }
+            case .wake(let time):
+                schedule(at: time, .client(.tick))
+            }
+        }
+    }
+
+    private func send(_ message: ControlMessage, toGateway: Bool) throws {
+        let bytes: Data
+        do {
+            bytes = try ControlCodec.encode(message)
+        } catch {
+            throw violation("\(message) did not encode: \(error)")
+        }
+        let time: TimeInterval
+        if toGateway {
+            tailToGateway = max(tailToGateway, now + latency)
+            time = tailToGateway
+        } else {
+            tailToClient = max(tailToClient, now + latency)
+            time = tailToClient
+        }
+        schedule(at: time, .deliver(generation: generation, toGateway: toGateway, bytes: bytes))
+    }
+
+    // MARK: Control link
+
+    /// Ends the current control link at once, as a radio loss or a new connection does.
+    private func endLink(notifyClient: Bool) {
+        guard link != .down else { return }
+        link = .down
+        closing = false
+        if gatewaySeesLink {
+            gatewaySeesLink = false
+            soon(.gateway(.controlLost))
+        }
+        if notifyClient { soon(.client(.controlLost)) }
+    }
+
+    private func connectDone(_ linkGeneration: Int) throws {
+        guard linkGeneration == generation, link == .connecting else { return }
+        guard bleOn && inRange && gateway.running else {
+            link = .down
+            try clientEvent(.controlLost)
+            return
+        }
+        link = .up
+        gatewaySeesLink = true
+        try gatewayEvent(.controlConnected)
+        if link == .up && generation == linkGeneration {
+            try clientEvent(.controlConnected(soakPhone))
+        }
+    }
+
+    private func authDone(_ linkGeneration: Int) throws {
+        guard linkGeneration == generation, link == .up, !closing else { return }
+        if gatewayPaired {
+            try gatewayEvent(.clientAuthenticated(soakMac))
+            if generation == linkGeneration && link == .up {
+                try clientEvent(.peerAuthenticated(soakPhone))
+            }
+        } else {
+            try clientEvent(.peerAuthenticationFailed(soakPhone))
+        }
+    }
+
+    private func linkClose(_ linkGeneration: Int, byGateway: Bool) throws {
+        guard linkGeneration == generation, link != .down else { return }
+        link = .down
+        closing = false
+        if byGateway {
+            try clientEvent(.controlLost)
+        } else if gatewaySeesLink {
+            gatewaySeesLink = false
+            try gatewayEvent(.controlLost)
+        }
+    }
+
+    // MARK: Data links
+
+    private func usable(_ kind: TransportKind) -> Bool {
+        switch kind {
+        case .peerWiFi: return wifiWorks
+        case .usb: return cable
+        case .bluetooth: return bleOn && inRange
+        }
+    }
+
+    private func setupDone(_ kind: TransportKind, id: Int) throws {
+        guard let entry = links[kind], entry.id == id else { return }
+        if !usable(kind) || rng.chance(setupFailPercent) {
+            links.removeValue(forKey: kind)
+            try clientEvent(.dataFailed(kind))
+            return
+        }
+        links[kind] = SoakDataLink(up: true, id: id)
+        if rng.chance(50) {
+            soon(.client(.dataReady(kind)))
+            soon(.gateway(.dataLinkBound(kind)))
+        } else {
+            soon(.gateway(.dataLinkBound(kind)))
+            soon(.client(.dataReady(kind)))
+        }
+    }
+
+    /// A data link drops under both ends.
+    private func dropLink(_ kind: TransportKind) {
+        guard let entry = links.removeValue(forKey: kind) else { return }
+        soon(.client(.dataFailed(kind)))
+        if entry.up { soon(.gateway(.dataLinkClosed(kind))) }
+    }
+
+    // MARK: iPhone side
+
+    private func gatewayEvent(_ event: GatewayEvent) throws {
+        log(.gateway(now, event))
+        let preAccepting = gateway.running && gateway.controlUp && gatewayAuthenticated && gateway.client != nil
+        let preArmed = gateway.armed
+        let preAuthenticated = gateway.controlUp && gatewayAuthenticated
+        let effects = gateway.handle(event, now: now)
+
+        let sentCapabilities = effects.contains { effect in
+            if case .send(.capabilities) = effect { return true }
+            return false
+        }
+        if case .clientAuthenticated = event, sentCapabilities {
+            gatewayAuthenticated = true
+        } else if event == .controlConnected || event == .controlLost || event == .userStop {
+            gatewayAuthenticated = false
+        } else {
+            gatewayAuthenticated = gatewayAuthenticated && gateway.controlUp && gateway.client != nil && gateway.running
+        }
+        if preAccepting, case .received(.settings(let settings)) = event {
+            gatewayKnownMode = settings.mode
+        }
+        let armed = effects.compactMap { effect -> TransportKind? in
+            if case .armData(let kind) = effect { return kind }
+            return nil
+        }
+        if !armed.isEmpty {
+            guard case .received(.proposeMode(let proposal)) = event else {
+                throw violation("the iPhone armed \(armed) on \(event)")
+            }
+            try check(armed == [proposal.transport], "the iPhone armed \(armed) for a proposal of \(proposal.transport)")
+            try check(effects.contains(.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true)))),
+                      "the iPhone armed \(armed) without accepting proposal \(proposal.id)")
+            try check(proposal.mode.allowedTransports.contains(proposal.transport),
+                      "the iPhone armed \(proposal.transport) for mode \(proposal.mode)")
+            gatewayKnownMode = proposal.mode
+        }
+
+        let authenticated = gateway.controlUp && gatewayAuthenticated
+        if preAuthenticated || authenticated { gatewayLastAuthenticatedAt = now }
+        if !gateway.running {
+            try check(gateway.armed == nil && gateway.active == nil && !gateway.controlUp,
+                      "the stopped iPhone holds data or control after \(event)")
+        }
+        if let armedKind = gateway.armed {
+            try check(gateway.running && gateway.controlUp && gatewayAuthenticated && gateway.client != nil,
+                      "the iPhone armed \(armedKind) without an authenticated client after \(event)")
+            try check(gatewayKnownMode.map { $0.allowedTransports.contains(armedKind) } == true,
+                      "the iPhone armed \(armedKind) while the Mac's mode is \(String(describing: gatewayKnownMode)) after \(event)")
+        }
+        if let active = gateway.active {
+            try check(gateway.running && gateway.client != nil, "the iPhone serves \(active) without a client")
+            if !authenticated {
+                try check(now <= gatewayLastAuthenticatedAt + soakGrace + soakEpsilon,
+                          "the iPhone still serves \(active) \(now - gatewayLastAuthenticatedAt) s after authenticated control ended")
+            }
+        }
+        if case .dataLinkBound(let kind) = event, gateway.active == kind {
+            try check(preArmed == kind, "the iPhone bound \(kind), which it had not armed")
+        }
+        try carryGateway(effects)
+    }
+
+    private func carryGateway(_ effects: [GatewayEffect]) throws {
+        for effect in effects {
+            switch effect {
+            case .send(let message):
+                if link == .up && gatewaySeesLink && !closing { try send(message, toGateway: false) }
+            case .closeData(let kind):
+                if links.removeValue(forKey: kind) != nil { soon(.client(.dataFailed(kind))) }
+            case .disconnectControl:
+                if link != .down && gatewaySeesLink {
+                    gatewaySeesLink = false
+                    closing = true
+                    schedule(at: max(now, tailToClient), .linkClose(generation: generation, byGateway: true))
+                }
+            case .wake(let time):
+                schedule(at: time, .gateway(.tick))
+            case .startAdvertising, .stopAdvertising, .armData:
+                break
+            }
+        }
+    }
+
+    // MARK: Demand
+
+    private func load() -> SoakLoad {
+        switch profile {
+        case .idle:
+            return SoakLoad(up: 0, down: 0, queued: 0, age: 0, internet: 0, gatewayQueued: 0, gatewayAge: 0)
+        case .light:
+            return SoakLoad(up: 500, down: 1_500, queued: 0, age: 0, internet: 1_500, gatewayQueued: 0, gatewayAge: 0)
+        case .heavy:
+            return SoakLoad(up: 5_000, down: 75_000, queued: 0, age: 0, internet: 75_000, gatewayQueued: 20_000, gatewayAge: 0.2)
+        case .backlog:
+            return SoakLoad(up: 1_000, down: 1_000, queued: 100_000, age: 0.8, internet: 1_000, gatewayQueued: 0, gatewayAge: 0)
+        case .bursty:
+            if Int(now) % 4 < 2 {
+                return SoakLoad(up: 5_000, down: 60_000, queued: 0, age: 0, internet: 60_000, gatewayQueued: 0, gatewayAge: 0)
+            }
+            return SoakLoad(up: 300, down: 700, queued: 0, age: 0, internet: 700, gatewayQueued: 0, gatewayAge: 0)
+        case .gatewayDownload:
+            // The Mac sees little; the gateway sees the download and its queue.
+            return SoakLoad(up: 500, down: 4_000, queued: 0, age: 0, internet: 60_000, gatewayQueued: 30_000, gatewayAge: 0.3)
+        }
+    }
+
+    private func reading() throws {
+        log(.reading(now))
+        let current = load()
+        bytesFromApps += current.up
+        bytesForApps += current.down
+        let before = SoakClientSnapshot(machine)
+        let step = coordinator.record(DemandReading(time: now, bytesFromApps: bytesFromApps, bytesForApps: bytesForApps,
+                                                    queuedBytes: current.queued, oldestQueuedAge: current.age),
+                                      bluetoothDataHealthy: bleOn && inRange)
+        if let sample = step.measurement?.sample, sample.offeredBytesPerSecond >= 10_000 || sample.queuedBytes != 0 {
+            lastBusySampleAt = sample.time
+        }
+        try afterClient(.reading, step.effects, before, fromTick: false, policy: true)
+        try carryClient(step.effects)
+    }
+
+    private func gatewaySample() throws {
+        let current = load()
+        bytesFromInternet += current.internet
+        try gatewayEvent(.demandSampled(GatewayDemandReading(time: now, bytesFromInternet: bytesFromInternet,
+                                                             queuedBytes: current.gatewayQueued,
+                                                             oldestQueuedAge: current.gatewayAge)))
+    }
+
+    // MARK: Cross-end checks
+
+    private func crossChecks() throws {
+        let machine = self.machine
+        let upLinks = Set(links.filter { $0.value.up }.map(\.key))
+        let openingLinks = Set(links.filter { !$0.value.up }.map(\.key))
+        let macActive: Set<TransportKind> = machine.active.map { [$0] } ?? []
+        let phoneActive: Set<TransportKind> = gateway.active.map { [$0] } ?? []
+        try check(upLinks == macActive && macActive == phoneActive,
+                  "data links up \(upLinks), Mac active \(String(describing: machine.active)), iPhone active \(String(describing: gateway.active))")
+        let macCandidate: Set<TransportKind> = machine.candidate.map { [$0] } ?? []
+        try check(openingLinks == macCandidate,
+                  "data links opening \(openingLinks), Mac candidate \(String(describing: machine.candidate))")
+        let status = machine.status
+        if case .online(let kind) = status {
+            stats.onlineSteps += 1
+            if kind == .usb { stats.usbOnlineSteps += 1 }
+        }
+        if case .controlRecovering(let flowing, _) = status, flowing != nil {
+            stats.recoveringWithDataSteps += 1
+        }
+        var remaining: [TimeInterval] = []
+        for deadline in disconnectDeadlines {
+            guard now + soakEpsilon >= deadline else {
+                remaining.append(deadline)
+                continue
+            }
+            if machine.target == nil {
+                try check(gateway.armed == nil && gateway.active == nil && !gatewayAuthenticated,
+                          "the iPhone still armed \(String(describing: gateway.armed)), active \(String(describing: gateway.active)) or authenticated after the Mac disconnected")
+            }
+        }
+        disconnectDeadlines = remaining
+        if family == .demand {
+            let lastMinute = transitionTimes.filter { $0 > now - 60 }
+            try check(lastMinute.count <= 2, "\(lastMinute.count) transitions within 60 s under demand alone: \(lastMinute)")
+        }
+    }
+
+    private func checkAfterStep(_ what: String) throws {
+        let machine = self.machine
+        if what == "disconnect" && machine.target == nil {
+            try check(machine.active == nil && machine.candidate == nil && machine.pendingProposal == nil
+                        && !machine.controlUp && !machine.controlConnecting && links.isEmpty && gateway.active == nil,
+                      "something is still open after the user disconnected")
+            disconnectDeadlines.append(now + latency)
+        }
+        if what == "revoke" && !gatewayPaired {
+            try check(links.isEmpty && machine.active == nil && gateway.active == nil && gateway.armed == nil,
+                      "data is still open after the iPhone revoked the Mac")
+        }
+        if what == "gatewayStop" && !gateway.running {
+            try check(links.isEmpty && machine.active == nil, "data is still open after the gateway stopped")
+        }
+    }
+
+    // MARK: Generator
+
+    /// One external event: user, environment or demand. Returns its name for step checks.
+    private func external() throws -> String {
+        if family == .demand {
+            if rng.chance(30) { profile = rng.pick(SoakProfile.allCases) }
+            return "demand"
+        }
+        // The environment and the user tend to put things right again.
+        if !bleOn && rng.chance(25) {
+            bleOn = true
+            log(.world(now, "Bluetooth on"))
+            try clientEvent(.bluetoothChanged(.poweredOn))
+            return "bleOn"
+        }
+        if !inRange && rng.chance(25) {
+            inRange = true
+            log(.world(now, "back in range"))
+            return "inRange"
+        }
+        if !gateway.running && rng.chance(25) {
+            soon(.gateway(.userStart))
+            return "gatewayStart"
+        }
+        if !gatewayPaired && rng.chance(20) {
+            gatewayPaired = true
+            soon(.gateway(.clientPaired(soakMac)))
+            return "repair"
+        }
+        if !wifiWorks && rng.chance(15) {
+            wifiWorks = true
+            log(.world(now, "peer Wi-Fi works"))
+            return "wifiOn"
+        }
+        if !gateway.cellularAvailable && rng.chance(20) {
+            soon(.gateway(.cellularChanged(true)))
+            return "cellularOn"
+        }
+        let status = machine.status
+        let stuck: Bool
+        switch status {
+        case .stopped, .authenticationRequired, .offline(.controlLost), .offline(.gatewayStopped): stuck = true
+        default: stuck = false
+        }
+        if stuck && rng.chance(20) {
+            if machine.target != nil { soon(.client(.userDisconnect)) }
+            soon(.client(.userConnect(soakPhone)))
+            disconnectDeadlines = []
+            return "reconnect"
+        }
+        let roll = rng.below(1000)
+        switch roll {
+        case ..<200:
+            profile = rng.pick(SoakProfile.allCases)
+            return "profile"
+        case ..<260:
+            soon(.client(.userSelectMode(rng.pick(soakModes))))
+            return "mode"
+        case ..<272:
+            soon(.client(.userDisconnect))
+            return "disconnect"
+        case ..<285:
+            if bleOn {
+                bleOn = false
+                let availability: BluetoothAvailability = rng.pick([.poweredOff, .poweredOff, .unauthorized])
+                try clientEvent(.bluetoothChanged(availability))
+                endLink(notifyClient: false)
+                if links[.bluetooth] != nil { dropLink(.bluetooth) }
+            }
+            return "bleOff"
+        case ..<335:
+            log(.world(now, "control lost"))
+            endLink(notifyClient: true)
+            return "controlLoss"
+        case ..<350:
+            if inRange {
+                inRange = false
+                log(.world(now, "out of range"))
+                endLink(notifyClient: true)
+                if links[.bluetooth] != nil { dropLink(.bluetooth) }
+            }
+            return "outOfRange"
+        case ..<400:
+            if cable {
+                cable = false
+                links.removeValue(forKey: .usb)
+                soon(.client(.usbAttachment(false)))
+                if gatewaySeesCable {
+                    gatewaySeesCable = false
+                    soon(.gateway(.usbAttachment(false)))
+                }
+            } else {
+                cable = true
+                if rng.chance(85) {
+                    gatewaySeesCable = true
+                    soon(.gateway(.usbAttachment(true)))
+                }
+                soon(.client(.usbAttachment(true)))
+            }
+            return "cable"
+        case ..<415:
+            if gateway.cellularAvailable { soon(.gateway(.cellularChanged(false))) }
+            return "cellularOff"
+        case ..<435:
+            if wifiWorks {
+                wifiWorks = false
+                log(.world(now, "peer Wi-Fi stops working"))
+                if links[.peerWiFi]?.up == true { dropLink(.peerWiFi) }
+            }
+            return "wifiOff"
+        case ..<485:
+            let up = links.filter { $0.value.up }.map(\.key).sorted { $0.rawValue < $1.rawValue }
+            if !up.isEmpty {
+                let kind = rng.pick(up)
+                log(.world(now, "\(kind) link fails"))
+                dropLink(kind)
+            }
+            return "linkFail"
+        case ..<493:
+            if gateway.running { soon(.gateway(.userStop)) }
+            return "gatewayStop"
+        case ..<499:
+            if gatewayPaired {
+                gatewayPaired = false
+                soon(.gateway(.clientRevoked(soakMac)))
+            }
+            return "revoke"
+        case ..<500:
+            soon(.client(.peerRevoked(soakPhone)))
+            return "clientRevoke"
+        case ..<515:
+            slowAuth.toggle()
+            log(.world(now, slowAuth ? "authentication slow" : "authentication normal"))
+            return "slowAuth"
+        default:
+            return "none"
+        }
+    }
+}
+
+// MARK: - Soak runs
+
+final class SoakTests: XCTestCase {
+    /// Runs `count` scenarios from consecutive seeds; reports at most a few violations.
+    private func soak(_ family: SoakFamily, count: Int, steps: Int, firstSeed: UInt64) -> SoakStats {
+        var total = SoakStats()
+        var failures = 0
+        for index in 0..<count {
+            let world = SoakWorld(seed: firstSeed + UInt64(index), family: family)
+            do {
+                try world.run(steps: steps)
+            } catch {
+                failures += 1
+                if failures <= 3 { XCTFail("\(error)") }
+            }
+            total.add(world.stats)
+        }
+        if failures > 3 { XCTFail("\(failures) of \(count) \(family.rawValue) scenarios failed; the first three are shown") }
+        return total
+    }
+
+    /// 256 scenarios of 200 steps with every kind of fault and user action.
+    func testFaultSoakKeepsEveryInvariant() {
+        let stats = soak(.faults, count: 256, steps: 200, firstSeed: 0x70F5_0000)
+        // The run must reach the states the invariants are about, or it proves nothing.
+        XCTAssertGreaterThan(stats.messages, 20_000, "control messages crossed the codec")
+        XCTAssertGreaterThan(stats.onlineSteps, 2_500)
+        XCTAssertGreaterThan(stats.usbOnlineSteps, 200, "USB only was used")
+        XCTAssertGreaterThan(stats.recoveringWithDataSteps, 300, "data flowed inside the grace window")
+        XCTAssertGreaterThan(stats.graceCloses, 10, "the grace window closed live data")
+        XCTAssertGreaterThan(stats.switches, 80, "make-before-break switches")
+        XCTAssertGreaterThan(stats.rejections, 5, "the gateway rejected proposals")
+        XCTAssertGreaterThan(stats.policyPromotions, 40, "demand promoted to peer Wi-Fi")
+    }
+
+    /// 48 scenarios of 200 steps in Auto with no faults: flapping demand alone never moves data
+    /// more than twice a minute, and every demotion waits for 60 s of low demand.
+    func testFlappingDemandSoakBoundsTransitions() {
+        let stats = soak(.demand, count: 48, steps: 200, firstSeed: 0x70F5_D000)
+        XCTAssertGreaterThan(stats.onlineSteps, 4_000)
+        XCTAssertGreaterThan(stats.policyPromotions, 4)
+        XCTAssertGreaterThan(stats.policyDemotions, 4)
+    }
+
+    /// Replays one scenario. Point it at a reported seed and step count while debugging.
+    func testReplayOneScenario() {
+        XCTAssertNoThrow(try replay(seed: 0x70F5_0000, family: .faults, steps: 200))
+    }
+
+    func replay(seed: UInt64, family: SoakFamily, steps: Int) throws {
+        try SoakWorld(seed: seed, family: family).run(steps: steps)
+    }
+}
+
+// MARK: - Regressions for defects the soak found (D1.4)
+
+final class SoakRegressionTests: XCTestCase {
+    private let mac = PeerID("mac-A")
+
+    private func connectedGateway() -> GatewayMachine {
+        var gateway = GatewayMachine(pairedClients: [mac], localTransports: everything)
+        _ = gateway.handle(.userStart, now: 0)
+        _ = gateway.handle(.controlConnected, now: 0)
+        _ = gateway.handle(.clientAuthenticated(mac), now: 0)
+        return gateway
+    }
+
+    /// Defect 1: a BLE control link that reconnected but never authenticated cleared the grace
+    /// timer, so live data flowed without authenticated control for as long as authentication
+    /// took, and a further drop restarted the window.
+    func testReconnectingWithoutAuthenticationDoesNotExtendTheGraceWindow() {
+        var machine = makeMachine()
+        machine.establishControl()
+        machine.acceptPendingAndReady()
+        XCTAssertEqual(machine.active, .peerWiFi)
+        XCTAssertTrue(machine.handle(.controlLost, now: 10).contains(.wake(at: 40)))
+        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 11), [.authenticate(phone)])
+        XCTAssertEqual(machine.status, .authenticating, "a connection alone is not a session")
+        XCTAssertTrue(machine.handle(.controlLost, now: 12).contains(.wake(at: 40)), "the window runs from the first loss")
+        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 13), [.authenticate(phone)])
+        XCTAssertEqual(machine.handle(.tick, now: 39.9), [])
+        XCTAssertEqual(machine.handle(.tick, now: 40), [.closeData(.peerWiFi)])
+        XCTAssertNil(machine.active)
+        XCTAssertFalse(machine.status.hasInternet)
+
+        // Authentication ends the window: the session continues on a newly agreed path.
+        let resumed = machine.handle(.peerAuthenticated(phone), now: 41)
+        XCTAssertEqual(resumed.count, 2, "capabilities and settings")
+        XCTAssertTrue(machine.peerMessagesAccepted)
+        _ = machine.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything))), now: 41)
+        machine.acceptPendingAndReady(now: 41.5)
+        XCTAssertEqual(machine.status, .online(.peerWiFi))
+        XCTAssertEqual(machine.handle(.tick, now: 100), [])
+    }
+
+    func testAuthenticationWithinTheGraceWindowKeepsTheLivePath() {
+        var machine = makeMachine()
+        machine.establishControl()
+        machine.acceptPendingAndReady()
+        _ = machine.handle(.controlLost, now: 10)
+        _ = machine.handle(.controlConnected(phone), now: 11)
+        _ = machine.handle(.peerAuthenticated(phone), now: 20)
+        XCTAssertEqual(machine.handle(.tick, now: 40), [], "re-authenticated in time")
+        XCTAssertEqual(machine.status, .online(.peerWiFi))
+    }
+
+    /// Defect 2: the recovery budget reset on every BLE connection, so a link that connected
+    /// and dropped before authenticating was retried without limit.
+    func testRecoveryBudgetIsNotResetByAConnectionThatNeverAuthenticates() {
+        var config = SessionConfiguration()
+        config.controlRecoveryAttempts = 2
+        config.controlLossGrace = 1000
+        var machine = makeMachine(configuration: config)
+        machine.establishControl()
+        machine.acceptPendingAndReady()
+        var effects = machine.handle(.controlLost, now: 0)
+        var connects = 0
+        for _ in 0..<10 {
+            guard let wake = effects.compactMap({ effect -> TimeInterval? in
+                if case .wake(let at) = effect, at < 1000 { return at }
+                return nil
+            }).min() else { break }
+            effects = machine.handle(.tick, now: wake)
+            if effects.contains(.connectControl(phone)) {
+                connects += 1
+                _ = machine.handle(.controlConnected(phone), now: wake)   // connects...
+                effects = machine.handle(.controlLost, now: wake + 0.1)   // ...and drops before authenticating
+            }
+        }
+        XCTAssertEqual(connects, 2)
+        XCTAssertEqual(machine.status, .offline(.controlLost))
+        XCTAssertNil(machine.active)
+    }
+
+    /// Defect 3: the gateway restarted its grace window on every control loss, so any central that
+    /// connected and dropped (it need not authenticate) kept the old client's data link alive.
+    func testGatewayGraceRunsFromTheFirstLoss() {
+        var gateway = connectedGateway()
+        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
+        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+        XCTAssertEqual(gateway.handle(.controlLost, now: 5), [.wake(at: 35)])
+        _ = gateway.handle(.controlConnected, now: 6)
+        XCTAssertEqual(gateway.handle(.controlLost, now: 20), [.wake(at: 35)])
+        XCTAssertEqual(gateway.handle(.tick, now: 35), [.closeData(.peerWiFi)])
+        XCTAssertNil(gateway.active)
+    }
+
+    /// Defect 4: when the user left a mode and the replacement path failed or was rejected, the
+    /// old path kept carrying data in a mode that does not allow it, indefinitely.
+    func testDisallowedPathStopsWhenItsReplacementFails() {
+        var machine = makeMachine(mode: .peerWiFiOnly)
+        machine.establishControl()
+        machine.acceptPendingAndReady()
+        XCTAssertEqual(machine.active, .peerWiFi)
+        let switched = machine.handle(.userSelectMode(.bluetoothOnly), now: 1)
+        XCTAssertEqual(proposals(switched).map(\.transport), [.bluetooth])
+        let proposal = machine.pendingProposal!
+        XCTAssertEqual(machine.handle(.received(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))), now: 1),
+                       [.openData(.bluetooth)])
+        XCTAssertEqual(machine.active, .peerWiFi, "make before break while BLE comes up")
+
+        let failed = machine.handle(.dataFailed(.bluetooth), now: 2)
+        XCTAssertTrue(failed.contains(.closeData(.peerWiFi)), "Bluetooth only never keeps peer Wi-Fi")
+        XCTAssertNil(machine.active)
+        XCTAssertEqual(machine.status, .offline(.dataPathFailed(.bluetooth)))
+        XCTAssertTrue(failed.contains { if case .wake = $0 { return true }; return false }, "bounded retry, as with no path")
+    }
+
+    func testUSBStopsInAutoWhenEveryWirelessProposalIsRejected() {
+        var machine = makeMachine(mode: .usbOnly)
+        _ = machine.handle(.usbAttachment(true), now: 0)
+        machine.establishControl()
+        machine.acceptPendingAndReady()
+        XCTAssertEqual(machine.active, .usb)
+        _ = machine.handle(.userSelectMode(.auto), now: 1)
+        let wifi = machine.pendingProposal!
+        XCTAssertEqual(wifi.transport, .peerWiFi)
+        let next = machine.handle(.received(.modeDecision(ModeDecision(proposalID: wifi.id, accepted: false, reason: "no"))), now: 1)
+        XCTAssertEqual(proposals(next).map(\.transport), [.bluetooth], "the next allowed transport is tried")
+        XCTAssertEqual(machine.active, .usb, "still make before break")
+        let bluetooth = machine.pendingProposal!
+        let last = machine.handle(.received(.modeDecision(ModeDecision(proposalID: bluetooth.id, accepted: false, reason: "no"))), now: 1)
+        XCTAssertEqual(last, [.closeData(.usb)], "Auto never keeps USB")
+        XCTAssertEqual(machine.status, .offline(.peerRejectedMode("no")))
+    }
+
+    /// Defect 5: a hard failure of the active path, or a mode change, while a candidate was
+    /// already coming up proposed again, so the same transport was opened twice.
+    func testActiveFailureDuringAPromotionDoesNotProposeAgain() {
+        var machine = makeMachine(mode: .bluetoothOnly)
+        machine.establishControl()
+        machine.acceptPendingAndReady()
+        _ = machine.handle(.userSelectMode(.auto), now: 1)
+        XCTAssertEqual(proposals(machine.handle(.policyRecommends(.peerWiFi), now: 2)).map(\.transport), [.peerWiFi])
+        let promotion = machine.pendingProposal!
+        _ = machine.handle(.received(.modeDecision(ModeDecision(proposalID: promotion.id, accepted: true))), now: 2)
+        XCTAssertEqual(machine.candidate, .peerWiFi)
+
+        XCTAssertEqual(machine.handle(.dataFailed(.bluetooth), now: 3), [], "peer Wi-Fi is already coming up")
+        XCTAssertNil(machine.pendingProposal)
+        XCTAssertEqual(machine.status, .establishingData(.peerWiFi))
+        XCTAssertEqual(machine.handle(.dataReady(.peerWiFi), now: 3.5), [])
+        XCTAssertEqual(machine.status, .online(.peerWiFi))
+    }
+
+    func testModeChangeKeepsAnAllowedCandidateWithoutProposingAgain() {
+        var machine = makeMachine(mode: .usbOnly)
+        _ = machine.handle(.usbAttachment(true), now: 0)
+        machine.establishControl()
+        machine.acceptPendingAndReady()
+        _ = machine.handle(.userSelectMode(.peerWiFiOnly), now: 1)
+        let wifi = machine.pendingProposal!
+        _ = machine.handle(.received(.modeDecision(ModeDecision(proposalID: wifi.id, accepted: true))), now: 1)
+        XCTAssertEqual(machine.candidate, .peerWiFi)
+
+        let effects = machine.handle(.userSelectMode(.auto), now: 2)
+        XCTAssertEqual(effects, [.send(.settings(SessionSettings(mode: .auto)))], "no second proposal for peer Wi-Fi")
+        XCTAssertEqual(machine.candidate, .peerWiFi)
+        XCTAssertEqual(machine.handle(.dataReady(.peerWiFi), now: 3), [.closeData(.usb)])
+        XCTAssertEqual(machine.status, .online(.peerWiFi))
+    }
+
+    /// Defect 6: the gateway kept a path armed for a mode the client had left, for example USB
+    /// after the Mac switched from USB only to Auto, until another proposal was accepted; a link
+    /// of that kind arriving meanwhile was bound.
+    func testGatewayDisarmsWhenSettingsLeaveTheArmedTransportsMode() {
+        var gateway = connectedGateway()
+        _ = gateway.handle(.usbAttachment(true), now: 0)
+        let armed = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .usbOnly, transport: .usb))), now: 1)
+        XCTAssertTrue(armed.contains(.armData(.usb)))
+        XCTAssertEqual(gateway.handle(.received(.settings(SessionSettings(mode: .auto))), now: 2), [.closeData(.usb)])
+        XCTAssertNil(gateway.armed)
+        XCTAssertEqual(gateway.handle(.dataLinkBound(.usb), now: 3), [.closeData(.usb)])
+        XCTAssertNil(gateway.active)
+
+        // Settings that still allow the armed path leave it alone.
+        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 2, mode: .auto, transport: .peerWiFi))), now: 4)
+        XCTAssertEqual(gateway.handle(.received(.settings(SessionSettings(mode: .peerWiFiOnly))), now: 5), [])
+        XCTAssertEqual(gateway.armed, .peerWiFi)
+    }
+}
