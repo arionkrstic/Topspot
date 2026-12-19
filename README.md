@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 533 tests on round 13, first time, including the 10 new idle-traffic tests whose counts were worked out by hand. The same-runner benchmark shows no change beyond 10%, as expected for a round with no data-path changes.
+
 - 2026-12-19 · Q1 — Project documents trimmed by about a tenth (22 KB), with outdated status notes and repeated text removed and the architecture overview and file map brought up to date; no decision, number, procedure or privacy promise was dropped. A hand read of all the Apple-only app code found nothing certain to fail; the 16 places that might need a small fix at the first Mac build, and how to run it, are in docs/BUILD-RISKS.md. Nothing built yet.
 
 - 2026-12-19 · P2 — Measured what an idle connection sends over Bluetooth in an hour: with normal settings nothing after setup, and a new test fails if that ever changes (D30). In the optional heartbeat trial mode the Mac checks the link half as often while idle (360 instead of 720 times an hour at 5 s) and still notices a dead link as quickly. The diagnostic trace no longer reshuffles its whole history on every event once full, and the trial report adds up results in one pass. Not yet compiled; CI next.

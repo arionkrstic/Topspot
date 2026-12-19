@@ -463,3 +463,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Docs 215,634 to 193,551 bytes and 1,759 to 1,489 lines; a link and anchor checker over the docs plus README, DESIGN, EFFICIENCY, SIMPLIFY, UPSTREAM and templates found 0 bad links. Each stale claim was checked by grep against source (file:line in BH's report). Nothing compiled (no Apple SDK).
 - Blockers: First Xcode build.
 - Next: Build on a Mac with docs/APPSTORE.md, looking up each error in docs/BUILD-RISKS.md.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 13 and recorded its A/B table in docs/EFFICIENCY.md#measurements.
+- Evidence: Run 50463224044 on c214ac0: Executed 533 tests, with 0 failures (523 + 10 IdleTrafficTests), first compile of round 13's package changes. A/B base 3eec113: no case beyond ±10%; stream 65536/1448 −6.3%, codec 1024 B +3.1%.
+- Blockers: None.
+- Next: Round 14 (dead-code sweep, stream receive path, condense SIMPLIFY and EFFICIENCY).

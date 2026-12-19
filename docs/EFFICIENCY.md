@@ -312,6 +312,8 @@ First same-runner comparison (P2.6), run 50459617645: base 59ba374 against HEAD 
 
 Round 12, run 50460842294: base 24be9b6 against HEAD 242ac15 (core pass four, data-path pass two with #16 and #17). No case changed beyond ±10%; the largest moves were codec 1024 B +7.0%, codec 64 B +5.3% and stream 1024/all +5.8%, with stream 65536/all and 65536/1448 at −4.6% where the base side's spread was 52% and 35%. #16 stays: no codec or stream row was flagged slower. This runner was about 30% slower in absolute MB/s than the previous one (noise seal 64 B 28 against 42 MB/s), which the same-runner comparison cancels. New rows (HEAD): noise open 64 B 26.89, 16384 B 1441.77, 65519 B 1060.96 MB/s; noise seal 16384 B 1330.73; control seal+receive 16 B 3.26, 1024 B 160.16 MB/s.
 
+Round 13, run 50463224044: base 3eec113 against HEAD c214ac0 (trace third pass and heartbeat change; no data-path code changed). No case beyond ±10%; the large stream rows read −3.6% to −6.3% and codec 65519 B −3.7% while codec 1024 B was +3.1%, which is within the noise seen on the no-change run above. This runner was the fastest so far (noise seal 64 B 48.9 MB/s).
+
 To fill from real runs, with commit, machine and toolchain per column. "Before" is the P2.1 parent with the same benchmark source; Linux CI "after" is the dfc89ae column above.
 
 | Case | Parameter | Mac before MB/s | Mac after MB/s | Linux CI before MB/s |
