@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · S1 — Data-link binding passed CI: 109 tests, 0 failures across the Topspot packages. Recorded the decision to extend the inherited mux for session continuity. Paused with resume steps on the board.
+
 - 2026-12-19 · S1 — Data paths now authenticate with their own Noise handshake bound to the control session and agreed transport; sealed record codec for stream links. Control channel and simulation passed CI (102 tests, 0 failures, before this change).
 
 - 2026-12-19 · S1 — Encrypted BLE control channel on Noise KK with a simulated end-to-end negotiation through real framing. Noise and pairing suites passed on Linux CI (93 tests total, 0 failures, before this change). Simulated transport only.

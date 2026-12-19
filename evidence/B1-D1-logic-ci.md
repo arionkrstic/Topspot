@@ -13,8 +13,13 @@
 | ee6855b | 50430021463 | 62 tests, 0 failures (adds BLE framing). |
 | 36af2bb | see Actions | 77 tests, 0 failures (adds gateway machine). |
 | 5e870fd | 50430452595 | 81 tests, 0 failures (adds session driver). |
+| b6bed3e | 50432738617 | 93 tests, 0 failures (adds swift-crypto 3.15.1, Noise KK vectors, pairing). |
+| ddb805d | 50433110586 | 102 tests, 0 failures (adds encrypted control channel and control-plane simulation). |
+| 0d946e4 | 50433358910 | 109 tests, 0 failures (adds data-link binding and sealed records). |
 
 What this shows: the session, gateway, policy, backoff, codec and framing logic compile with Swift 6.2.4 and behave as the tests assert, using deterministic clocks and jitter. Tests were written alongside the code without a local compiler, not run red first; no mutation check yet.
+
+The control-plane simulation runs the real driver, gateway, Noise channel and BLE framing in one process; it is a simulated transport test, not radio evidence.
 
 What it does not show: `TopspotBluetooth` (CoreBluetooth) is excluded on Linux by `canImport` and has never been compiled. No radio, AWDL, USB, lifecycle, energy or lock behavior was exercised.
 

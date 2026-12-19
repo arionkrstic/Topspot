@@ -1,14 +1,11 @@
 # Topspot · work board · 2026-12-19
 
-**Active:**
-- `S1.1 | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/Sources/TopspotSecurity/, Package.swift | Noise KK and pairing pass CI (93 tests at b6bed3e); swift-crypto pinned to 3.15.1; encrypted control channel added | SecureControl and simulation green (102 at ddb805d); data-link binding added, CI pending | Keychain and UI not built`
+**Active:** No live session. Paused claims on `claude/topspot-foundation-yctv24` (last pushed work verified at 0d946e4, 109/109 Linux tests):
+- `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | Keychain store and pairing confirmation state machine | no Apple SDK`
+- `B1.1 + D1.1 (logic) | Claude | same branch | Packages/TopspotCore/ | session, gateway, policy, framing, driver pass CI | compile TopspotBluetooth on a Mac, wire ControlCentral to SessionDriver | macOS runner declined for now`
+- `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
-**Paused claims**, resume in this order:
-- `B1.1 + D1.1 (logic) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/, .github/workflows/topspot-core.yml | 81/81 logic tests pass on Linux CI at 5e870fd | wrap BLE control in the Noise transport | TopspotBluetooth never compiled: no Apple SDK, macOS runner declined for now`
-- `A1.1 | Claude | same branch | docs/UPSTREAM.md | minimal graph recorded | N1 target isolation on a Mac | Mac toolchain`
-- `L1.1 | Claude | same branch | docs/UPSTREAM.md | capability table recorded | L1.2 foreground echo on Personal Team | Mac and devices`
-
-**Next:** S1.1 authenticated session keys for the BLE link (decide on swift-crypto for Linux tests first). N1 Topspot app targets linking TopspotCore and TopspotBluetooth without Vendor/VPNEngines.
+**Next:** N1 Topspot app targets linking the Topspot packages without Vendor/VPNEngines (Mac needed). Linux-only fallback: pairing attempt limits and confirmation state machine. M1 per D09.
 
 **Then:** N1 isolate the no-hotspot scheme. T1 add instrumentation. S1 + B1.1 implement authenticated BLE control before W1 traffic. Begin with a deterministic Swift session test after the scoped graph review. [Execution order](../ROADMAP.md) · [Live checks](../README.md#roadmap).
 

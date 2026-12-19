@@ -90,3 +90,11 @@ Track original routes, DNS, proxies and exclusions before mutation. Exclude the 
 **Alternatives considered.** Reusing the inherited 6-digit code plus random token (`Pairing.swift`, `ControlAuth.swift`): it authenticates with an HMAC over a shared secret but carries no encryption over BLE and relies on the USB session for the link key. Using the code as a Noise PSK: rejected, because a six-digit secret is open to offline guessing. A PAKE (SPAKE2 or CPace): sound, but not in swift-crypto, which would mean a further dependency.
 
 **Validation.** `NoiseTests` match vectors from an independent implementation ([evidence](../evidence/S1-noise-vectors.md)) and cover wrong peers, prologue mismatch, tampering, replay, reordering, malformed input and size limits. `PairingTests` cover equal codes, role-bound confirmations, commitment mismatch and a simulated relay attack that yields different codes. Keychain storage, rate limiting of pairing attempts and the UI confirmation flow are not built yet. A security review is still required before release (Q1.2).
+
+## D09 · Session continuity reuses the inherited mux · 2026-12-19
+
+**Decision.** M1 extends `Mux` (`Packages/PassthroughCore/Sources/PassthroughCore/Mux.swift`) rather than replacing it. `Mux.resume(on:peerStreams:)` already moves every stream to a new `ByteStream`, exchanges per-stream received-byte counts and FIN state, resends only unconfirmed bytes (bounded to one 128 KiB window per stream) and resets streams the peer lost. That is the make-before-break primitive D02 needs, independent of the physical link.
+
+**What Topspot adds around it.** A `ByteStream` adapter over `SealedRecordCodec` so the mux runs inside the data-link Noise transport (D08); resume allowed only on a link bound to the same control session; the resume exchange triggered by an accepted proposal over BLE control; and a version bump for any wire change. UDP datagrams are not retained across a switch.
+
+**Open questions for M1.** The mux uses no per-frame sequence numbers, so duplicate suppression relies on the byte counts; resend memory larger than one window ends the mux; and `Mux` depends on `os` logging and Network types, so its tests need an Apple toolchain. Validate with the byte-exact transfer tests in ROADMAP section 4 before claiming continuity.
