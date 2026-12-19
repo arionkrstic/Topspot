@@ -66,7 +66,11 @@ final class GatewayController: ObservableObject {
     private let dialer = PeerWiFiDialer(queue: .main)
     private let usbListener = USBDataListener(queue: .main)
     private let cellularMonitor = NWPathMonitor(requiredInterfaceType: .cellular)
-    private var gateway: GatewayMachine
+    /// R7: runs every gateway event to completion and owns the machine's single wake (P2.2):
+    /// an event posted while it handles one is queued (docs/GATEWAY-DRIVER.md).
+    private let driver: GatewayDriver
+    /// The gateway's state, read only: every event goes through `driver.post`.
+    private var gateway: GatewayMachine { driver.machine }
     private var secure: SecureControlResponder?
     private var dataLinks: [TransportKind: SecureConnection] = [:]
     /// The BLE data session and its sealed backlog (docs/BLE-DATA-CHANNEL.md).
@@ -117,8 +121,7 @@ final class GatewayController: ObservableObject {
     private var lifecycle: LifecycleTracer?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    /// The single pending machine wake (P2.2) and the current sampler period.
-    private let wake = WakeTimer()
+    /// The current sampler period (P2.2). The machine's wake is the driver's.
     private var samplerInterval: TimeInterval = 1
     /// Wall-clock seconds for the pairing window and its persisted ledger (gap 4): uptime
     /// restarts at boot, so a lockout measured in uptime would end early after a restart.
@@ -136,7 +139,13 @@ final class GatewayController: ObservableObject {
         try? store.save(window.ledger)
         let peers = (try? store.pairedPeers()) ?? []
         // Every stored property must be set before a @Published setter (which reads self) runs.
-        gateway = GatewayMachine(pairedClients: peers, localTransports: [.bluetooth, .peerWiFi, .usb])
+        driver = GatewayDriver(machine: GatewayMachine(pairedClients: peers, localTransports: [.bluetooth, .peerWiFi, .usb]),
+                               scheduler: GatewayWakeScheduler(), clock: { ProcessInfo.processInfo.systemUptime })
+        // Every stored property is now set, so the callbacks may capture self (weakly: the
+        // controller owns the driver).
+        driver.onEffects = { [weak self] effects in self?.apply(effects) }
+        // Traces posted with an event, and the tick's deadline traces (D1.5, D1.6).
+        driver.onTrace = { [weak self] event in self?.record(event) }
         pairedClients = Array(peers).sorted { $0.raw < $1.raw }
         refreshPairingLock()
         record(.lifecycle("launch"))
@@ -154,7 +163,7 @@ final class GatewayController: ObservableObject {
                 guard available != self.cellularAvailable else { return }
                 self.record(.cellular(available))
                 self.cellularAvailable = available
-                self.apply(self.gateway.handle(.cellularChanged(available), now: self.now))
+                self.driver.post(.cellularChanged(available))
             }
         }
         cellularMonitor.start(queue: .main)
@@ -166,14 +175,14 @@ final class GatewayController: ObservableObject {
         guard !running else { return }
         // iOS exposes no public signal for a cable to a Mac; the Mac detects it through
         // usbmuxd and USB is used only when the user selects it there.
-        apply(gateway.handle(.usbAttachment(true), now: now))
+        driver.post(.usbAttachment(true))
         socks.counter.reset()
         meter.reset()
         traffic.set(GatewayTraffic())
         try? socks.start()
         running = true
         record(.recovery(Self.recovery))
-        apply(gateway.handle(.userStart, now: now))
+        driver.post(.userStart)
         activity.start()
         startSampling()
         // A Mac that subscribed while stopped (for pairing) now gets a control session.
@@ -184,7 +193,7 @@ final class GatewayController: ObservableObject {
     /// Activity, whatever state the session was in.
     func stop() {
         guard running else { return }
-        apply(gateway.handle(.userStop, now: now))
+        driver.post(.userStop)
         running = false
         for kind in TransportKind.allCases { close(kind) }
         secure = nil
@@ -245,7 +254,7 @@ final class GatewayController: ObservableObject {
         // responder's keys ends a live session with it at once (gap 7).
         let wasControlPeer = secure?.replaceAllowedKeys(allowedKeys(excluding: client)) == .ended(client)
         let wasCurrentClient = gateway.client == client
-        apply(gateway.handle(.clientRevoked(client), now: now))
+        driver.post(.clientRevoked(client))
         if muxOwner == client { endMux() }
         if wasControlPeer { dropControl() }
         if wasCurrentClient {
@@ -310,7 +319,7 @@ final class GatewayController: ObservableObject {
             // BLE active and nothing else, the machine ends the session at once.
             if self.hasPath(.bluetooth) { self.closeAndReport(.bluetooth) }
             // A radio loss keeps the machine's bounded grace for live data.
-            self.apply(self.gateway.handle(.controlLost, now: self.now))
+            self.driver.post(.controlLost)
         }
         peripheral.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
         peripheral.onDataSpace = { [weak self] in self?.bleData?.drain() }
@@ -342,7 +351,7 @@ final class GatewayController: ObservableObject {
     private func beginControlSession() {
         secure = SecureControlResponder(identity: identity, pairedPublicKeys: allowedKeys())
         controlProven = false
-        apply(gateway.handle(.controlConnected, now: now))
+        driver.post(.controlConnected)
     }
 
     private func received(_ bytes: Data, on channel: BLEChannel) {
@@ -362,34 +371,43 @@ final class GatewayController: ObservableObject {
             case .control(let plaintext):
                 secure = link
                 guard let peer = link.peer else { return endClientSession() }
-                if !controlProven {
-                    controlProven = true
-                    apply(gateway.handle(.clientAuthenticated(peer), now: now))
-                }
-                // Not running, revoked, or another Mac while a session is held: the
-                // machine did not take this peer, so it gets no control at all.
-                guard peer == gateway.client else { return endClientSession() }
-                // B2.3 (not yet compiled): sealed BLE credit grants go to the flow, and the Mac's
-                // advert decides whether grants travel sealed or, for an older Mac, in plaintext.
-                if BLECreditGrant.isGrant(plaintext) { return peripheral.receiveSealedCredit(plaintext) }
-                let message = try ControlCodec.decode(plaintext)
-                if case .capabilities(let advert) = message {
-                    peripheral.negotiateCredit(sealed: advert.features.contains(.sealedCredit))
-                    record(.creditMode(peripheral.creditMode))
-                }
-                if case .proposeMode(let proposal) = message {
-                    record(.proposal(proposal.mode, proposal.transport))
-                    // B2.4: a BLE proposal marks the Mac's data boundary (it cut its unsent BLE data
-                    // before queuing it), so a partly received or unread message of the abandoned
-                    // session is dropped before any later data fragment is read.
-                    if proposal.transport == .bluetooth { peripheral.discardInboundData() }
-                }
-                apply(gateway.handle(.received(message), now: now))
+                guard !controlProven else { return receivedControl(plaintext, from: peer) }
+                controlProven = true
+                // R7: read on once the machine has handled the authentication, even if this
+                // message arrived inside a driver pass.
+                driver.post(.clientAuthenticated(peer)) { [weak self] in self?.receivedControl(plaintext, from: peer) }
             }
         } catch {
-            // Unknown Mac, tampering, replay or malformed control: end the session.
+            // Unknown Mac, tampering or replay: end the session.
             endClientSession()
         }
+    }
+
+    /// Opened control from the Mac, once the machine has heard of its authentication.
+    private func receivedControl(_ plaintext: Data, from peer: PeerID) {
+        // The authentication's own pass may have ended the session (a control queue too full
+        // for the capability advert); `then` runs before the loss that pass queued is handled.
+        guard !quarantined else { return }
+        // Not running, revoked, or another Mac while a session is held: the
+        // machine did not take this peer, so it gets no control at all.
+        guard peer == gateway.client else { return endClientSession() }
+        // B2.3 (not yet compiled): sealed BLE credit grants go to the flow, and the Mac's
+        // advert decides whether grants travel sealed or, for an older Mac, in plaintext.
+        if BLECreditGrant.isGrant(plaintext) { return peripheral.receiveSealedCredit(plaintext) }
+        // Malformed control ends the session, as the `catch` in `received` did.
+        guard let message = try? ControlCodec.decode(plaintext) else { return endClientSession() }
+        if case .capabilities(let advert) = message {
+            peripheral.negotiateCredit(sealed: advert.features.contains(.sealedCredit))
+            record(.creditMode(peripheral.creditMode))
+        }
+        if case .proposeMode(let proposal) = message {
+            record(.proposal(proposal.mode, proposal.transport))
+            // B2.4: a BLE proposal marks the Mac's data boundary (it cut its unsent BLE data
+            // before queuing it), so a partly received or unread message of the abandoned
+            // session is dropped before any later data fragment is read.
+            if proposal.transport == .bluetooth { peripheral.discardInboundData() }
+        }
+        driver.post(.received(message))
     }
 
     /// Ends the current client's session after a protocol failure: every data path is
@@ -403,8 +421,10 @@ final class GatewayController: ObservableObject {
         if pairing != nil { endPairing("Pairing failed.", failed: true) }
         record(.status(.offline(.controlLost)))
         // The control failure is the cause; the links are not recorded as failed.
+        // Inside a driver pass (a control message that could not be queued) these are queued
+        // behind it, in this order (R7).
         for kind in TransportKind.allCases where hasPath(kind) { closeAndReport(kind) }
-        apply(gateway.handle(.controlLost, now: now))
+        driver.post(.controlLost)
         endMux()
         // B2.4: the loss is reported above, so the peripheral must not report it again.
         peripheral.markClientLossReported()
@@ -506,22 +526,10 @@ final class GatewayController: ObservableObject {
                 close(kind)
             case .disconnectControl:
                 dropControl()
-            case .wake(let time):
-                // P2.2: the gateway's latest request is always its earliest deadline, so a new
-                // wake replaces the pending one.
-                wake.schedule(at: time, now: now) { [weak self] in
-                    guard let self else { return }
-                    let missed = self.gateway.dataSetupTimeouts
-                    let unauthenticated = self.gateway.authenticationTimeouts
-                    let effects = self.gateway.handle(.tick, now: self.now)
-                    if self.gateway.dataSetupTimeouts != missed, let kind = self.gateway.lastDataSetupTimeout {
-                        self.record(.dataLinkFailed(kind))  // D1.5: armed but never bound
-                    }
-                    if self.gateway.authenticationTimeouts != unauthenticated {
-                        self.record(.controlTimeout(.authentication))  // D1.6: connected, never authenticated
-                    }
-                    self.apply(effects)
-                }
+            case .wake:
+                // Never passed: GatewayDriver schedules the wake after this pass, posts the tick
+                // and traces its missed deadlines (P2.2, D1.5, D1.6).
+                break
             }
         }
         // A mux carries one client's streams; any change of client, or the end of the
@@ -599,14 +607,22 @@ final class GatewayController: ObservableObject {
         let attended = gateway.client != nil
         traffic.set(GatewayTraffic(downloadRate: attended ? meter.downRate : 0, uploadRate: attended ? meter.upRate : 0,
                                    downloaded: snapshot.rx, uploaded: snapshot.tx, openConnections: snapshot.active))
-        // A demand reading runs the effects pass, which updates the Live Activity (P2.5: once).
-        if !sampleGatewayDemand(internetBytes: snapshot.rx) { activity.update(summary()) }
+        // Reports what only the gateway sees (D18): cumulative bytes from the Internet and the
+        // queue toward the Mac, read only while BLE carries data (peer Wi-Fi and USB socket
+        // buffers are not visible here). The machine reports only to the authenticated client
+        // that advertised the feature, at most once a second. A reading runs the effects pass,
+        // which updates the Live Activity (P2.5: once); with no client there is no reading.
+        let sampled = driver.sampleDemand(bytesFromInternet: snapshot.rx) {
+            let flow = peripheral.flowMetrics
+            return (bytes: flow.queuedDataBytes + (bleData?.backlogBytes ?? 0), oldestAge: flow.oldestQueuedAge)
+        }
+        if !sampled { activity.update(summary()) }
         // T1.4: cumulative BLE flow counters, only when they changed (BLEFlowTraceGate).
         let flowSample = BLEFlowSample(peripheral.flowMetrics)
         if bleFlowGate.shouldRecord(flowSample, now: now) { record(.bleFlow(flowSample)) }
         // P2.2: read every 4 s while the gateway is idle or sends no reports; P2.5: every 30 s
         // with no client.
-        let next = gateway.client == nil ? Self.unattendedSampleInterval : gateway.recommendedSampleInterval
+        let next = driver.sampleInterval(unattended: Self.unattendedSampleInterval)
         if next != samplerInterval, sampler != nil { startSampler(every: next) }
     }
 
@@ -625,34 +641,14 @@ final class GatewayController: ObservableObject {
         }
     }
 
-    /// Reports what only the gateway sees (D18): cumulative bytes from the Internet and the
-    /// queue toward the Mac on the active link. The machine sends a report only to the
-    /// authenticated client that advertised the feature, at most once a second. False when
-    /// there is no client, so nothing was reported or applied.
-    private func sampleGatewayDemand(internetBytes: Int64) -> Bool {
-        guard running, gateway.client != nil else { return false }
-        var queued = 0
-        var oldest: TimeInterval = 0
-        if gateway.active == .bluetooth {
-            let flow = peripheral.flowMetrics
-            queued = flow.queuedDataBytes + (bleData?.backlogBytes ?? 0)
-            oldest = flow.oldestQueuedAge
-        }
-        // Peer Wi-Fi and USB socket buffers are not visible here, so their queue reads as empty.
-        let reading = GatewayDemandReading(time: now, bytesFromInternet: UInt64(max(0, internetBytes)),
-                                           queuedBytes: queued, oldestQueuedAge: oldest)
-        apply(gateway.handle(.demandSampled(reading), now: now))
-        return true
-    }
-
     // MARK: Data links
 
     private func arm(_ kind: TransportKind) {
         guard let control = secure, let sessionHash = control.sessionHash, let client = gateway.client,
               control.peer == client, let clientKey = try? store.publicKey(for: client) else {
             // Nothing can be bound without the client's session and stored key; release the arm.
-            record(.dataLinkFailed(kind))
-            return apply(gateway.handle(.dataLinkClosed(kind), now: now))
+            // R7: queued behind the rest of the pass that armed it, with its trace.
+            return driver.post(.dataLinkClosed(kind), tracing: [.dataLinkFailed(kind)])
         }
         switch kind {
         case .peerWiFi:
@@ -698,8 +694,8 @@ final class GatewayController: ObservableObject {
             peripheral.cutPendingData()
             guard var session = try? SecureStreamSession(responder: identity, clientKey: clientKey,
                                                          sessionHash: sessionHash, armed: .bluetooth) else {
-                record(.dataLinkFailed(.bluetooth))
-                return apply(gateway.handle(.dataLinkClosed(.bluetooth), now: now))
+                // R7: queued behind the rest of the pass that armed it, with its trace.
+                return driver.post(.dataLinkClosed(.bluetooth), tracing: [.dataLinkFailed(.bluetooth)])
             }
             // Bounded like the other links (D20): not ready by the deadline, the arm fails.
             session.readyDeadline = now + Self.bluetoothReadyTimeout
@@ -736,10 +732,14 @@ final class GatewayController: ObservableObject {
     /// A data link finished its bound handshake: trace it, tell the machine, and run the mux
     /// on it if it is the active link.
     private func linkReady(_ kind: TransportKind, path: ObservedPath? = nil) {
-        if let path { record(.pathAccepted(path, for: kind)) }  // T1.4
-        record(.dataLinkReady(kind))
-        apply(gateway.handle(.dataLinkBound(kind), now: now))
-        if gateway.active == kind { startMux(on: kind) }
+        var traces: [TraceEvent] = []
+        if let path { traces.append(.pathAccepted(path, for: kind)) }  // T1.4
+        traces.append(.dataLinkReady(kind))
+        // R7: the mux starts once the machine has bound the link, even inside a driver pass.
+        driver.post(.dataLinkBound(kind), tracing: traces) { [weak self] in
+            guard let self, self.gateway.active == kind else { return }
+            self.startMux(on: kind)
+        }
     }
 
     private func wire(_ link: SecureConnection, kind: TransportKind) {
@@ -771,14 +771,14 @@ final class GatewayController: ObservableObject {
     /// A data link failed or broke protocol: close it, tell the machine, and leave the
     /// mux suspended for a resume on the next agreed link.
     private func linkFailed(_ kind: TransportKind) {
-        record(.dataLinkFailed(kind))
-        closeAndReport(kind)
+        closeAndReport(kind, tracing: [.dataLinkFailed(kind)])
     }
 
-    /// Closes a data path and tells the machine it is gone.
-    private func closeAndReport(_ kind: TransportKind) {
+    /// Closes a data path at once and tells the machine it is gone; `traces` are recorded just
+    /// before the machine hears it. Inside a driver pass the report is queued behind it (R7).
+    private func closeAndReport(_ kind: TransportKind, tracing traces: [TraceEvent] = []) {
         close(kind)
-        apply(gateway.handle(.dataLinkClosed(kind), now: now))
+        driver.post(.dataLinkClosed(kind), tracing: traces)
     }
 
     /// Starts the mux on a newly bound link, or continues the existing one: detach the
@@ -901,25 +901,9 @@ final class GatewayController: ObservableObject {
         trace.record(event, now: time ?? now)
     }
 
-    /// The gateway writes its state in the client's `SessionStatus` vocabulary, the only
-    /// status `TraceEvent` holds, so `TraceAnalysis` can read both traces the same way:
-    /// waiting → connectingControl, verifying → authenticating, connected without data →
-    /// controlConnected or establishingData(armed), serving → online(link) or
-    /// offline(noCellular), holding a session without control → controlRecovering(data
-    /// still flowing, attempt 0; the Mac makes the attempts).
-    static func traceStatus(of machine: GatewayMachine, cellular: Bool) -> SessionStatus {
-        switch machine.status {
-        case .stopped: return .stopped
-        case .waitingForClient: return .connectingControl
-        case .authenticating: return .authenticating
-        case .clientConnected: return machine.armed.map { .establishingData($0) } ?? .controlConnected
-        case .serving(_, let kind): return cellular ? .online(kind) : .offline(.noCellular)
-        case .controlRecovering: return .controlRecovering(dataStillFlowing: machine.active, attempt: 0)
-        }
-    }
-
     private func recordStatusIfChanged() {
-        let current = Self.traceStatus(of: gateway, cellular: cellularAvailable)
+        // The client's `SessionStatus` vocabulary, so `TraceAnalysis` reads both traces the same way.
+        let current = GatewayDriver.traceStatus(of: gateway, cellular: cellularAvailable)
         guard current != tracedStatus else { return }
         tracedStatus = current
         trace.record(status: current, now: now)
@@ -938,7 +922,7 @@ final class GatewayController: ObservableObject {
             pairing = (responder, nil)
             // D1.6: the exchange holds this link, so its authentication deadline is suspended
             // until the pairing ends; without this the gateway drops the link after 10 s.
-            apply(gateway.handle(.pairingInProgress(true), now: now))
+            driver.post(.pairingInProgress(true))
             pairingAttempt &+= 1
             schedulePairingTimeout()
             sendPairing(.offer(offer))
@@ -1005,7 +989,7 @@ final class GatewayController: ObservableObject {
                 }
                 let client = DeviceIdentity.peerID(for: remoteStatic)
                 if !pairedClients.contains(client) { pairedClients.append(client) }
-                apply(gateway.handle(.clientPaired(client), now: now))
+                driver.post(.clientPaired(client))
                 window.recordSuccess()
                 saveLedger()
                 endPairing("Paired.", failed: false)
@@ -1023,11 +1007,22 @@ final class GatewayController: ObservableObject {
         }
         pairing = nil
         // D1.6: a link still up and unauthenticated gets a full authentication deadline again.
-        apply(gateway.handle(.pairingInProgress(false), now: now))
+        driver.post(.pairingInProgress(false))
         pairingCode = nil
         pairingMessage = message
         refreshPairingLock()
         if !running { peripheral.stopAdvertising() }
+    }
+}
+
+/// P2.2: the gateway driver's single wake on the shared `WakeTimer`; a new request replaces the
+/// pending one. A separate object, so the driver does not retain the controller. Its clock is
+/// the controller's `now`.
+private final class GatewayWakeScheduler: WakeScheduler {
+    private let timer = WakeTimer()
+
+    func schedule(at time: TimeInterval, _ fire: @escaping () -> Void) {
+        timer.schedule(at: time, now: ProcessInfo.processInfo.systemUptime, fire)
     }
 }
 

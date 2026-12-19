@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — The iPhone app now handles each event fully before starting the next, through the tested driver, so a dropped Mac can no longer keep a session open past its 30-second grace. Not yet built or tried on a device.
+
 - 2026-12-19 · P2 — Reverting the tiny sealing change made large-record speed steady again (CI passed, 625 tests). A check of which ways of copying data are fast found the reverted method was not itself slow, so new benchmark rows now time each copy method directly. Bluetooth fragment headers and small control messages are now built in one step instead of byte by byte, and the security tests are 275 lines shorter with every test kept. Not yet compiled; CI next.
 
 - 2026-12-19 · P2 — CI passed with 625 tests on round 17. The benchmark showed large encrypted records slowing by about a third, and swinging widely between runs, after a tiny change to how sealed data is copied, so that change is reverted; it was only ever worth a few billionths of a second per record. The new tests that pin the exact encrypted bytes stay.

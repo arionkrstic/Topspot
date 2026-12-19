@@ -1,8 +1,14 @@
 # GatewayDriver: run the iPhone gateway to completion (R7)
 
 2026-12-19, D1, Claude worker BT. **Nothing here was compiled.** `GatewayDriver` and its tests are
-Linux package code, written by hand on a host with no Swift toolchain; CI runs them. The app edits
-below are a plan for the integrator, not applied: `Topspot/` was not touched.
+Linux package code, written by hand on a host with no Swift toolchain; CI runs them.
+
+**Adopted, 2026-12-19, D1, Claude worker BV (not compiled).** `Topspot/iOS/GatewayController.swift`
+now posts every machine event through `GatewayDriver`; `grep -n "gateway.handle" Topspot/iOS` finds
+nothing. The plan below was applied as written, reconciled with the file as it stood (its line
+numbers were stale; its code was not). What the adoption added or found is under
+"Adoption record" at the end. No Swift toolchain or Apple SDK was available, so the app edit is a
+reading, not a build result (docs/BUILD-RISKS.md spot 18).
 
 ## Why
 
@@ -55,7 +61,7 @@ If nothing posts from inside a callback, this is exactly what the app does now. 
 driver with the bare machine and the app's old tick tracing: three scripts and four seeded random
 runs of 400 events.
 
-## Adoption (GatewayController.swift; line numbers as of this round)
+## Adoption (GatewayController.swift; line numbers as of the plan, before adoption)
 
 Every edit below is mechanical. After it, `grep -n "gateway.handle" Topspot/iOS` must find nothing.
 `gateway` becomes a get-only computed property, so the compiler rejects any call site that was missed.
@@ -347,3 +353,75 @@ The `controlBroken` handling, the effect order inside a pass, `refreshPublished`
 - Device check: hold a session on peer Wi-Fi, end control during a BLE proposal, and confirm that
   the trace shows the grace ending at 30 s. Before this change the session could outlive its grace.
 - Rollback: revert the GatewayController edit. The driver is additive and nothing else uses it.
+
+## Adoption record (worker BV, 2026-12-19, not compiled)
+
+`GatewayController.swift`: 1042 lines before, 1037 after. Removed: the `wake` property, the tick
+closure, `sampleGatewayDemand(internetBytes:)` and `static traceStatus(of:cellular:)`. Added:
+`driver`, the computed `gateway`, `receivedControl(_:from:)` and the file-scope
+`GatewayWakeScheduler`. `docs/BUILD-RISKS.md`: R7 now covers the iPhone; spot 18 lists the new glue
+that may not compile; spots 6, 9 and 17 have their new line numbers.
+
+Every call site in the plan's table was present and changed as planned; there were no others.
+Kept as they were: the security checks (`quarantined`, `controlProven`, `peer == gateway.client`,
+`allowedKeys` against `gateway.pairedClients`, the mux owner check), every trace event and every
+user-visible string, and the intent of the day's earlier fixes: `BluetoothDataChannel` (B2.6), the
+`streams[kind] === stream` identity check on resume positions and the BLE stream's `whileCurrent`
+check (Q1.5), the `bleData === channel` guard after the channel writes its reply, the stop of BLE
+advertising when an unused pairing window lapses, and the `dataLinks[.usb] == nil` guard on a USB
+listener failure.
+
+Sites that now post from inside a pass, beyond the plan's first table:
+
+| Site | Runs inside | Event it hands the machine |
+|---|---|---|
+| `receivedControl` for the first sealed message | the `then` of `.clientAuthenticated` | `.received` |
+| `receivedControl` → `endClientSession()` (not the client, malformed control) | the same `then` | `.dataLinkClosed`, `.controlLost` |
+| `linkReady`'s `then` | its own `.dataLinkBound` pass | none: it only starts the mux |
+
+Each event path, walked once against the old code (outcome and the order in which the machine
+hears events are the same unless noted):
+
+- **Authenticate.** First sealed message: `.clientAuthenticated` is handled (capability advert and
+  status sent), then `receivedControl` checks the client, decodes, negotiates credit and posts
+  `.received`. If the authentication replaced another client, the machine's `.disconnectControl`
+  runs `dropControl` in the pass; `receivedControl` then finds no client and ends the session, as
+  before. Later messages go straight to `receivedControl`.
+- **Quarantine** (`endClientSession`). Top level (failed open, flow violation, resume failure):
+  unchanged. Inside a pass (control queue full or a sealed send that threw): the paths close at
+  once, `.dataLinkClosed` for each and `.controlLost` are queued in that order behind the pass, the
+  mux ends and the BLE reset is deferred as before.
+- **Propose.** The proposal is traced, a BLE proposal discards inbound BLE data, then `.received`
+  is posted. Its `.armData` and decision run in one pass, as before.
+- **Arm, bind, close, per link.** Peer Wi-Fi and USB: an arm with no session or key, or a USB
+  listener that fails to start, queues `.dataLinkClosed` with its `dataLinkFailed` trace behind the
+  arming pass (the acceptance is still sent first). A dialer or listener that binds later calls
+  `linkReady` at top level: traces, `.dataLinkBound`, then the mux starts if the link is active.
+  `pathRejected`, `.closed`, an exhausted dialer and a listener failure call `linkFailed`: the link
+  closes at once and `.dataLinkClosed` is posted with its trace (stricter: the trace now follows
+  `close(kind)`, which records nothing). BLE: a session that cannot be built queues the same way;
+  `becameEstablished` calls `linkReady` before any record is delivered, as before.
+- **BLE data ready deadline.** Its `asyncAfter` checks the arm generation and calls `linkFailed`
+  at top level: unchanged.
+- **Pairing window.** `.pairingInProgress(true)` on a commit, `.clientPaired` and
+  `.pairingInProgress(false)` on success, all at top level. `endPairing` from `dropControl` or
+  `endClientSession` inside a pass queues `.pairingInProgress(false)`; the message, ledger and
+  advertising stop run at once, as before.
+- **Revoke.** `.clientRevoked` at top level, then the mux and `dropControl` for a live control
+  peer: unchanged.
+- **Stop.** `.userStop`; its `.disconnectControl` queues `.pairingInProgress(false)` and
+  `.dataLinkClosed(.bluetooth)` behind it; all are handled before `post` returns, so `running`
+  is cleared and every link closed after them, as before.
+- **Wake ticks.** The driver schedules the wake after `apply` returns and posts `.tick`; the D1.5
+  and D1.6 traces come before the tick's effects, as the old closure recorded them. A tick that
+  ends the grace and runs `dropControl` now queues that work (the R7 fix).
+- **Client loss** (`onClientGone`). BLE closes and reports, then `.controlLost`, both at top
+  level: unchanged.
+- **Sampling.** `driver.sampleDemand` reads the BLE queue only while BLE is active and returns
+  false with no client, when the Live Activity is updated directly, as before.
+  `driver.sampleInterval` replaces the inline rule.
+
+Behaviour differences found beyond the list above: none. Difference 4 applies to `linkFailed`
+as described. The `catch` in `received` now covers only a failed open (unknown Mac, tampering,
+replay); malformed control ends the session from `receivedControl` through the same
+`endClientSession`.

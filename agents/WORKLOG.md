@@ -547,3 +547,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled locally. Run 50474287411 on f016b9f (the revert): 625 tests passed; large-record rows steady on the head (spreads 1-3%) and erratic on the base this time (31-37%), medians within −5%. BW's source read via raw.githubusercontent.com at 7242fa9.
 - Blockers: CI. Revert #31 on a BLE slower flag, #30 on a codec or stream one.
 - Next: CI and A/B, including the data append rows (rawseq/65519 against slice/65519 settles the #28 question); fix RecordByteStream's per-read copy of the remainder and BluetoothDataChannel's O(n) removeFirst.
+
+## 2026-12-19 · D1 · Claude worker BV · claude/topspot-foundation-yctv24 · active
+- Work: Adopted GatewayDriver in GatewayController per docs/GATEWAY-DRIVER.md: `gateway` reads `driver.machine`, all 11 call sites post through the driver (tracing:/then: where planned), `.wake` in apply is now scheduled by the driver, sampling and trace status come from the driver, and a file-scope GatewayWakeScheduler wraps WakeTimer. Authenticated control after `.clientAuthenticated` runs in a new receivedControl, which checks quarantine first. Every recent fix's intent kept (BluetoothDataChannel, identity checks, pairing-window advertising stop, USB listener guard). Behaviour differences are the plan's: posts from inside a pass are queued, the wake is scheduled after apply, linkFailed's trace now follows close(kind), sampling checks the machine's running flag.
+- Evidence: No `gateway.handle` remains under Topspot/. GatewayController 1042 to 1037 lines. Nothing compiled (Apple SDK).
+- Blockers: Xcode build (BUILD-RISKS spot 18) and the device check: end control during a BLE proposal and confirm grace ends at 30 s.
+- Next: First Xcode build; device check.
