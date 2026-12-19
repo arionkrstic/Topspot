@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · R1.1 — Start an off-by-default Mac routing helper; no Wi-Fi proxy writes.
+
 - 2026-12-19 · B2.1 — Close a peer Wi-Fi connection when its active route becomes unacceptable, without flushing held records onto that route.
 
 - 2026-12-19 · Q1.2 — Strict cellular forwarding no longer consults the inherited diagnostic interface override.

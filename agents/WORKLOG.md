@@ -793,3 +793,8 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Eleven synthetic production-adapter cases passed. The exact integrated Linux core suite passed 745 tests with zero failures. Xcode 27.2 compiled final macOS, Simulator and generic iPhoneOS unsigned; all three packaged bundles passed product checks and loopback fixture passed again. No radio trial.
 - Blockers: Physical W1 and R10 timing are open. Signed-device installation and test settings need the owner.
 - Next: Resume from the checked continuation tip: follow evidence/W1-first-demo-procedure.md after signing and permission, record independently matched peer route and carrier egress, then measure R10. Revert this transport commit to roll back.
+## 2026-12-19 · R1.1 · Miško · feature/topspot-safe-routing · active
+- Work: Start an off-by-default Mac routing helper; no Wi-Fi proxy writes.
+- Evidence: Two explicit proxy transfers succeeded before a service proxy change disrupted normal browsing. Owner reports removal. No root service registered.
+- Blockers: Mac disconnected. Owner approval for code only, not a live routing test.
+- Next: Reproduce misleading status; verify lease termination without network mutations.
