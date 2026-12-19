@@ -52,7 +52,12 @@ public final class BluetoothDataChannel {
     private var session: SecureStreamSession
     private var state = State.open
     private let write: (Data) -> Bool
+    /// Sealed chunks waiting for the radio, oldest at `head`. Slots before `head` were written
+    /// and hold empty `Data`; they are cut off when the queue empties or once they are at least
+    /// half of it, so taking a chunk is O(1) amortised, where `removeFirst()` moved the whole
+    /// backlog each time (O(n²) to drain a full backlog of small chunks).
     private var chunks: [Data] = []
+    private var head = 0
     private var draining = false
 
     /// Sealed bytes waiting for room in the radio's flow controller; 0 once failed or closed.
@@ -121,11 +126,27 @@ public final class BluetoothDataChannel {
         guard isOpen, !draining else { return }
         draining = true
         defer { draining = false }
-        while isOpen, let next = chunks.first, write(next) {
-            // `write` may have closed the channel, which already emptied the backlog.
+        while isOpen, head < chunks.count {
+            let next = chunks[head]
+            guard write(next) else { return }
+            // `write` may have closed the channel, which already emptied the backlog. A send
+            // from inside `write` only appends behind `next`, so `head` still points at it.
             guard isOpen else { return }
-            chunks.removeFirst()
+            removeHead()
             backlogBytes -= next.count
+        }
+    }
+
+    /// Drops the oldest chunk, which was just written.
+    private func removeHead() {
+        chunks[head] = Data()  // free the written bytes now, not at the next cut
+        head += 1
+        if head == chunks.count {
+            chunks.removeAll(keepingCapacity: true)
+            head = 0
+        } else if head >= 32, head * 2 >= chunks.count {
+            chunks.removeFirst(head)
+            head = 0
         }
     }
 
@@ -156,6 +177,7 @@ public final class BluetoothDataChannel {
 
     private func dropBacklog() {
         chunks.removeAll()
+        head = 0
         backlogBytes = 0
     }
 }

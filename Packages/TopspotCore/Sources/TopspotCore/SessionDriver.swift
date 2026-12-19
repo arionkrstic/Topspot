@@ -35,8 +35,8 @@ public protocol WakeScheduler: AnyObject {
 /// arrival order. So no effect computed for an older state runs after a newer event, and the
 /// last wake requested is always the machine's latest (P2.2, D26). The only exception is the
 /// driver's own: a control message the link refuses is control loss at once (the rest of that
-/// pass is dropped, its wake kept), as before. A caller that posts from inside a callback must
-/// not expect the event to be handled when `post` returns.
+/// pass is dropped but for its closes and its wake), as before. A caller that posts from inside
+/// a callback must not expect the event to be handled when `post` returns.
 ///
 /// Every event, demand reading and sample goes through a `TransportCoordinator` (D13, D16),
 /// so the Auto policy hears the same session the machine runs. Events produce exactly the
@@ -221,8 +221,18 @@ public final class SessionDriver<Random: RandomSource> {
                     // A control message that cannot be sent leaves the peer out of step: treat as loss.
                     // The wake this event requested is still scheduled: the machine counts on it (P2.2).
                     // The driver's own loss is handled here, ahead of anything queued (R7): the rest
-                    // of this pass is dropped, so no effect computed before the loss runs after it.
-                    for case .wake(let time) in effects[(index + 1)...] { schedule(time) }
+                    // of this pass is dropped, so no effect computed before the loss runs after it,
+                    // except its closes. The machine has already forgotten those paths, and the loss
+                    // below cannot close them again: skipped, a path stayed open in the app with no
+                    // owner (Disconnect whose goodbye was refused; a path a mode change retired,
+                    // which then kept carrying data after re-authentication). Closing is always safe.
+                    for later in effects[(index + 1)...] {
+                        switch later {
+                        case .wake(let time): schedule(time)
+                        case .closeData(let kind): data.closeData(kind)
+                        default: break
+                        }
+                    }
                     control.disconnectControl()
                     perform(coordinator.handle(.controlLost, now: clock()))
                     return

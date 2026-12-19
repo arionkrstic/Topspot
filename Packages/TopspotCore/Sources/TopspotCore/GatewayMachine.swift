@@ -273,17 +273,14 @@ public struct GatewayMachine: Sendable {
         case .settings(let settings):
             // A path armed for an earlier mode is no longer wanted; the client closes its side
             // too. Without this a USB arm outlived USB only until another proposal (D1.4).
-            if let armed, !settings.mode.allowedTransports.contains(armed) {
-                self.armed = nil
-                return [.closeData(armed)]
-            }
+            if let armed, !settings.mode.allowedTransports.contains(armed) { return disarm() }
             return []
         case .proposeMode(let proposal):
             if let reason = refusal(for: proposal) {
                 return [.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: false, reason: reason)))]
             }
             var effects: [GatewayEffect] = []
-            if let previous = armed, previous != proposal.transport { effects.append(.closeData(previous)) }
+            if let previous = armed, previous != proposal.transport { effects += disarm() }
             armed = proposal.transport
             // Each accepted proposal starts its own deadline, so a re-armed path gets a fresh one.
             armedDeadline = now + dataSetupDeadlines.seconds(for: proposal.transport)
@@ -308,13 +305,22 @@ public struct GatewayMachine: Sendable {
         return kind == active ? [] : [.closeData(kind)]
     }
 
+    /// Drops the arm. Its dialer or listener closes, unless the armed transport is the active
+    /// link (a client that proposed the active transport again, which happens when the ends
+    /// disagree on the active path): closing it ended the working link in the app while the
+    /// machine kept serving it, with nothing left to report it closed. `expireArm` already kept
+    /// it; a mode change, a later proposal and a control loss now do too (DriverPairSoakTests).
+    private mutating func disarm() -> [GatewayEffect] {
+        guard let kind = armed else { return [] }
+        armed = nil
+        return kind == active ? [] : [.closeData(kind)]
+    }
+
     /// The control link is gone, or given up on: an armed path closes, and live data keeps the
     /// bounded grace window, which runs from the first loss.
     private mutating func loseControl(now: TimeInterval) -> [GatewayEffect] {
         controlUp = false
-        var effects: [GatewayEffect] = []
-        if let armed { effects.append(.closeData(armed)) }
-        armed = nil
+        let effects = disarm()
         if active != nil {
             // The window runs from the first loss: a control link that connects and drops
             // again without authenticating does not extend it (D1.4).

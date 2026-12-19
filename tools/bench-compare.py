@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Compare topspot-bench runs of a base and a head build (P2.6, docs/EFFICIENCY.md#measurements).
 
-    tools/bench-compare.py --base base-*.txt --head head-*.txt [--threshold 10] [--markdown FILE]
+    tools/bench-compare.py --base base-*.txt --head head-*.txt [--threshold 10] [--noisy 25] [--markdown FILE]
 
 Each file is the plain-text table that topspot-bench prints. Rows are matched by case and size.
 The rate compared is records/s (proportional to MB/s for every case, and non-zero for the timer
 row). For each case the script takes the median over the runs of each side and prints
 head/base - 1. A change beyond the threshold is flagged `faster` or `slower` when every head run
-lies beyond every base run, and `faster?` or `slower?` when the runs overlap. Spread is
-(max - min) / median of one side. Exit status: 0 after a comparison (flags never fail), 2 when a
-side has no rows.
+lies beyond every base run, and `faster? k/n overlap` or `slower? k/n overlap` when k of the n head
+runs do not (they reach into the base's range). Spread is (max - min) / median of one side; a side
+whose spread is above --noisy adds `noisy base`, `noisy head` or `noisy both` to the flag, since a
+median from such a side can move by that much without a code change. Exit status: 0 after a
+comparison (flags never fail), 2 when a side has no rows.
 """
 import argparse
 import re
@@ -58,7 +60,12 @@ def spread(values):
     return (max(values) - min(values)) / middle * 100 if middle and len(values) > 1 else 0.0
 
 
-def compare(base_paths, head_paths, threshold):
+def noisy(base_spread, head_spread, limit):
+    sides = [name for name, value in (("base", base_spread), ("head", head_spread)) if value > limit]
+    return "" if not sides else "noisy " + ("both" if len(sides) == 2 else sides[0])
+
+
+def compare(base_paths, head_paths, threshold, noisy_limit=25.0):
     base, base_mb, base_order = collect(base_paths)
     head, head_mb, head_order = collect(head_paths)
     if not base or not head:
@@ -76,11 +83,15 @@ def compare(base_paths, head_paths, threshold):
         change = (h / b - 1) * 100 if b else 0.0
         flag = ""
         if change >= threshold:
-            flag = "faster" if min(head[key]) > max(base[key]) else "faster?"
+            overlap = sum(1 for h in head[key] if h <= max(base[key]))
+            flag = "faster" if not overlap else f"faster? {overlap}/{len(head[key])} overlap"
         elif change <= -threshold:
-            flag = "slower" if max(head[key]) < min(base[key]) else "slower?"
+            overlap = sum(1 for h in head[key] if h >= min(base[key]))
+            flag = "slower" if not overlap else f"slower? {overlap}/{len(head[key])} overlap"
+        base_spread, head_spread = spread(base[key]), spread(head[key])
+        flag = "; ".join(part for part in (flag, noisy(base_spread, head_spread, noisy_limit)) if part)
         rows.append((case, size, f"{statistics.median(base_mb[key]):.2f}", f"{statistics.median(head_mb[key]):.2f}",
-                     f"{change:+.1f}%", f"{spread(base[key]):.0f}%", f"{spread(head[key]):.0f}%", flag))
+                     f"{change:+.1f}%", f"{base_spread:.0f}%", f"{head_spread:.0f}%", flag))
     return rows
 
 
@@ -107,16 +118,22 @@ def main(argv=None):
     parser.add_argument("--base", nargs="+", required=True, help="topspot-bench outputs of the base build")
     parser.add_argument("--head", nargs="+", required=True, help="topspot-bench outputs of the head build")
     parser.add_argument("--threshold", type=float, default=10.0, help="noise threshold in percent (default 10)")
+    parser.add_argument("--noisy", type=float, default=25.0,
+                        help="mark a row noisy when a side's spread is above this, in percent (default 25)")
     parser.add_argument("--markdown", help="append a Markdown table to this file (e.g. $GITHUB_STEP_SUMMARY)")
     parser.add_argument("--title", default="topspot-bench A/B", help="heading for the Markdown table")
     args = parser.parse_args(argv)
-    rows = compare(args.base, args.head, args.threshold)
+    rows = compare(args.base, args.head, args.threshold, args.noisy)
     if rows is None:
         print("bench-compare: no benchmark rows in the base or the head runs", file=sys.stderr)
         return 2
-    flagged = sum(1 for r in rows if r[7] in ("faster", "slower"))
+    flags = [r[7].split("; ") for r in rows]
+    flagged = sum(1 for parts in flags if parts[0] in ("faster", "slower"))
+    unsure = sum(1 for parts in flags if parts[0].startswith(("faster?", "slower?")))
+    noisy_rows = sum(1 for parts in flags if parts[-1].startswith("noisy"))
     note = (f"{len(args.base)} base and {len(args.head)} head runs, interleaved; medians of records/s; "
-            f"threshold ±{args.threshold:g}%; {flagged} case(s) changed beyond the threshold in every run.")
+            f"threshold ±{args.threshold:g}%; {flagged} case(s) changed beyond the threshold in every run, "
+            f"{unsure} in the median only; {noisy_rows} case(s) with a side's spread above {args.noisy:g}%.")
     print(text_table(rows))
     print(note)
     if args.markdown:

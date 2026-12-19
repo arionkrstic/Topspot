@@ -131,16 +131,18 @@ public struct BLECreditGrant: Equatable, Sendable {
         return data
     }
 
-    /// Size is checked before anything else is read.
+    /// Size is checked before anything else is read. Bytes are read in place from `data`, which
+    /// may be a slice not starting at index 0, with no array copy per grant (EFFICIENCY.md, Data
+    /// copy forms, follow-ups).
     public static func decode(_ data: Data) throws -> BLECreditGrant {
         guard data.count <= encodedLength else { throw BLEFlowError.creditMessageTooLarge(data.count) }
-        let bytes = [UInt8](data)
-        guard bytes.count == encodedLength, bytes[0] == BLEControlKind.credit else {
+        let start = data.startIndex
+        guard data.count == encodedLength, data[start] == BLEControlKind.credit else {
             throw BLEFlowError.malformedCreditMessage
         }
-        guard bytes[1] == version else { throw BLEFlowError.unsupportedCreditVersion(bytes[1]) }
+        guard data[start + 1] == version else { throw BLEFlowError.unsupportedCreditVersion(data[start + 1]) }
         var limit: UInt64 = 0
-        for byte in bytes[2...] { limit = limit << 8 | UInt64(byte) }
+        for index in (start + 2)..<(start + encodedLength) { limit = limit << 8 | UInt64(data[index]) }
         return BLECreditGrant(limit: limit)
     }
 

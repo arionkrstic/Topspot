@@ -13,6 +13,13 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
 
     private let lock = NSLock()
     private var pending = Data()
+    /// Bytes taken from the front of `pending` since it last had fresh storage. A partial read
+    /// leaves `pending` as a slice of the same storage, so the rest is not copied on every read;
+    /// once this reaches `compactAfter` and what is left, the rest is copied once to fresh
+    /// storage so the read part is freed. That copy is never larger than the bytes read since
+    /// the last one, so a record costs linear time however small the reads.
+    private var pendingRead = 0
+    private static let compactAfter = 64 * 1024
     private var waiting: [(maximum: Int, completion: Receiver)] = []
     private var finished = false
     private var failure: Error?
@@ -35,7 +42,16 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
     }
 
     /// Plaintext from the link. Into an empty buffer it is kept as is, not copied.
-    func deliver(_ data: Data) { update { if pending.isEmpty { pending = data } else { pending.append(data) } } }
+    func deliver(_ data: Data) {
+        update {
+            if pending.isEmpty {
+                pending = data
+                pendingRead = 0
+            } else {
+                pending.append(data)
+            }
+        }
+    }
 
     /// The link ended underneath (not after `cancel`).
     func terminate(_ error: Error?) {
@@ -78,14 +94,24 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
         var ready: [() -> Void] = []
         while let next = waiting.first {
             if !pending.isEmpty {
-                // A read that takes everything gets the buffer itself; only a part is copied out.
+                // A read that takes everything gets the buffer itself, which may be a slice that
+                // does not start at index 0: the only reader, PassthroughCore's `Mux`, appends it
+                // to its own buffer and never indexes from 0. A part is copied out, to fresh
+                // storage starting at 0 as before, so no later `deliver` has to copy `pending`
+                // because a reader still holds a slice of it. The rest stays a slice (no copy).
                 let chunk: Data
                 if next.maximum >= pending.count {
                     chunk = pending
                     pending = Data()
+                    pendingRead = 0
                 } else {
                     chunk = Data(pending.prefix(next.maximum))
-                    pending = Data(pending.dropFirst(next.maximum))
+                    pending = pending.dropFirst(next.maximum)
+                    pendingRead += next.maximum
+                    if pendingRead >= Self.compactAfter, pendingRead >= pending.count {
+                        pending = Data(pending)
+                        pendingRead = 0
+                    }
                 }
                 waiting.removeFirst()
                 ready.append { next.completion(chunk, false, nil) }

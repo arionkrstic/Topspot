@@ -246,8 +246,13 @@ public enum ControlCodec {
     public static let maximumEncodedLength = 4096
 
     public static func encode(_ message: ControlMessage) throws -> Data {
-        var data = Data([UInt8(version)])
-        data.append(try TopspotJSON.encoder.encode(message))
+        // One storage of the final size: the version byte, then the JSON (no array literal, and
+        // no growth from a one-byte inline value; EFFICIENCY.md, Data copy forms, follow-ups).
+        var versionByte = UInt8(version)
+        let json = try TopspotJSON.encoder.encode(message)
+        var data = Data(capacity: 1 + json.count)
+        data.append(&versionByte, count: 1)
+        data.append(json)
         guard data.count <= maximumEncodedLength else { throw ControlCodecError.tooLarge(data.count) }
         return data
     }
