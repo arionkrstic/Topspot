@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 740 tests on round 27. The new end-to-end Bluetooth data rows show where the time goes: the encrypted "send more" permission each device returns after every piece it reads takes about 40% of the time for small sends, and a send just over a message size pays about 24% for its small leftover piece. Reducing those permission messages is the next step.
+
 - 2026-12-19 · P2 — Added a speed test that times encrypted Bluetooth data from one device to the other through every step, plus tests that every message arrives intact and in order; it should show whether the encrypted "send more" permission each device returns after every piece it reads is the largest remaining cost. The Bluetooth message code lost 58 leftover lines from the speed work. Not yet compiled; CI and the benchmark next.
 
 - 2026-12-19 · P2 — CI passed with 736 tests on round 26, first time. The same-runner benchmark confirmed the Bluetooth sender is 32 to 55% faster on its own and the whole Bluetooth send-and-receive path 15 to 27% faster again. Over rounds 18 to 26 the Bluetooth data path went from about 18 to 165 MB/s at the smallest packet size on the CI machine.

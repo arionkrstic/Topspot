@@ -667,3 +667,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled locally. Expected 740 tests; new bench rows appear new on both sides of the A/B.
 - Blockers: CI and A/B.
 - Next: Read the ble data rows; if sealed grants dominate, coalesce grants in BLEFlow with the rows as the measure.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 27 and recorded the first end-to-end BLE data rows in docs/EFFICIENCY.md#results-linux-ci.
+- Evidence: Run 50494060035 on a01e036: Executed 740 tests, with 0 failures. A/B base 62d414a: no change beyond ±5% (CU's tidy pass). New rows (HEAD): ble data send+receive 1024/w=185 93.43 MB/s against plaintext credit 152.74 (sealed grants about 39% of the time), 16384/w=185 232.70 against 346.46 (33%); 4096/w=185 168.99 against 4078/w=185 221.25 (the 18-byte tail message about 24%).
+- Blockers: None.
+- Next: Round 28: coalesce BLE credit grants without any stall (new design entry), measured by these rows.

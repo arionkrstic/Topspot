@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-19
 
-**Active:** Live session resumed 2026-12-19 by Claude, working until the Duet credit is spent. Claims on `claude/topspot-foundation-yctv24` (last recorded CI: be9b98b passed, 736 tests, BLE send gains in A/B, run 50492230945; later commits recorded in agents/WORKLOG.md):
+**Active:** Live session resumed 2026-12-19 by Claude, working until the Duet credit is spent. Claims on `claude/topspot-foundation-yctv24` (last recorded CI: a01e036 passed, 740 tests, end-to-end BLE data rows, run 50494060035; later commits recorded in agents/WORKLOG.md):
 - `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | pairing flow and ledger pass Linux CI; next compile KeychainDeviceStore on a Mac | no Apple SDK`
 - `B1.1 + D1.1 (logic) | Claude | same branch | Packages/TopspotCore/ | session, gateway, policy, framing, driver pass CI | compile TopspotBluetooth on a Mac (ControlCentral already wired to SessionDriver in ClientController, uncompiled) | macOS runner declined for now`
 - `W1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotNetwork/, TopspotSecurity/SecureStreamSession.swift | stream protocol tested on Linux (127 tests at ee0851e); adapters, proxy and SOCKS wired into both apps, uncompiled | compile on a Mac, then run evidence/W1-first-demo-procedure.md | devices for AWDL path proof`
