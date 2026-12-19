@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — Added TransportCoordinator and fake-clock workload replays against a real gateway machine: demotion, promotion, bursts, backlog, failed-promotion backoff, flapping bounds, fallback, charging, USB only and control loss. Written by a parallel worker; CI result in the next record.
+
 - 2026-12-19 · B2 — Added BLE flow control: control-first pacing on write readiness, cumulative byte-credit grants, bounded buffers, cancellation and metrics, wired into the CoreBluetooth adapters. Written by a parallel worker; CI result in the next record.
 
 - 2026-12-19 · I1 — Added a throttled, non-sensitive iPhone Live Activity and Dynamic Island that ends when the gateway stops. Throttle tested on Linux (141 tests, 0 failures before this change); widget code not yet compiled.

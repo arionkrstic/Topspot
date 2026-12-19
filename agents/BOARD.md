@@ -10,6 +10,7 @@
 - `R1.2 (keep-awake) | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/KeepAwakePolicy.swift, Topspot/macOS/KeepAwake.swift | idle-sleep assertion only, uncompiled | decide on closed-lid helper | needs authorization for privileged helper`
 - `I1.2 | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/ActivityThrottle.swift, Topspot/Activity/, Topspot/Widgets/, Topspot/iOS/GatewayActivity.swift | throttle tested; widget uncompiled | device check of updates and stale state | Apple toolchain`
 - `B2.1 | Claude worker A (integrated by Claude) | same branch | Packages/TopspotCore/Sources/TopspotCore/BLEFlow.swift, Sources/TopspotBluetooth/ | flow control written | CI, then app backpressure handling | Apple toolchain for adapters`
+- `D1.2 + U1.1 (logic) | Claude worker B (integrated by Claude) | same branch | Packages/TopspotCore/Sources/TopspotCore/TransportCoordinator.swift and replay tests | written | CI, SessionMachine fallback fix, wire into SessionDriver | none`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
 **Next:** N1 Topspot app targets linking the Topspot packages without Vendor/VPNEngines (Mac needed). Linux-only fallback: pairing attempt limits and confirmation state machine. M1 per D09.
