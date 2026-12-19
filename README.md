@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · Q1.2 — Strict cellular forwarding no longer consults the inherited diagnostic interface override.
+
 - 2026-12-19 · I1.1 — The iPhone persists pairing attempt state before offering a code and discards a removed peer’s in-flight confirmation.
 
 - 2026-12-19 · W1.1 — Canceled Mac discovery no longer reconnects late; removal stops local access even if secure storage is unavailable.

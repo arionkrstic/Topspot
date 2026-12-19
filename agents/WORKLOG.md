@@ -781,3 +781,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Portable Swift 6.2 fixtures exercised ledger write failure, both user confirmations, a late valid confirmation after removal, and intentional retry. Final iOS Simulator and generic iPhoneOS built unsigned on Xcode 27.2. Neither single local confirmation is proof of the peer’s durable save.
 - Blockers: No device ActivityKit, BLE restoration or physical revocation test.
 - Next: In the signed W1 trial, require both saved-device lists and reauthenticate before treating the pairing as usable. Revert this app commit to roll back.
+
+## 2026-12-19 · Q1.2 · Trust and evidence · feature/topspot-continuation · active
+- Work: In strict cellular-only mode, keep Network.framework cellular requirements authoritative for the TCP and UDP parameter factory. Preserve inherited behavior for non-strict callers.
+- Evidence: Four Xcode Swift XCTest cases using Network.framework passed on macOS, including strict TCP/UDP parameters, inherited policy, DNS fallback opt-out and REFUSED encoding. Final Apple app builds passed; no live carrier policy claim.
+- Blockers: No device carrier observation, DNS server identity or provider-billing evidence.
+- Next: Run swift test --package-path Packages/PassthroughCore --filter TopspotEgressPolicyTests on Mac. Then collect independent W1 observations only with authorization. Revert this policy commit to roll back.

@@ -1,5 +1,6 @@
 // Modified for Topspot (2026-12-19): adds the `listens` and `strictCellular`
-// configuration options. Defaults keep the upstream Passthrough behavior.
+// configuration options. Strict cellular sockets ignore the diagnostics-only named
+// interface override. Defaults keep the upstream Passthrough behavior.
 // Modified for Topspot (2026-12-19): adds `logsDestinations` (keep every
 // destination, port and DNS server out of the log) and `localDNSFallback`
 // (never send a local DNS query to a public resolver). Defaults keep the
@@ -509,7 +510,13 @@ public final class SOCKS5Server: @unchecked Sendable {
         return .hostPort(host: NWEndpoint.Host(server), port: NWEndpoint.Port(rawValue: DNSRedirect.port)!)
     }
 
-    fileprivate func remoteParameters(tcp: Bool) -> NWParameters {
+    // Internal so the exact TCP and UDP parameters can be inspected in offline tests.
+    func remoteParameters(
+        tcp: Bool,
+        diagnosticInterface: () -> NWInterface? = {
+            SOCKS5Server.egressInterface.flatMap(SOCKS5Server.resolveInterface)
+        }
+    ) -> NWParameters {
         let params: NWParameters
         if tcp {
             let options = NWProtocolTCP.Options()
@@ -528,7 +535,9 @@ public final class SOCKS5Server: @unchecked Sendable {
         }
         params.preferNoProxies = true
         params.allowFastOpen = false
-        if let name = Self.egressInterface, let iface = Self.resolveInterface(name) {
+        // A diagnostic pin is for the inherited dev server only. Do not even
+        // resolve it in strict mode: the only allowable constraint is cellular.
+        if !configuration.strictCellular, let iface = diagnosticInterface() {
             params.requiredInterface = iface
         }
         return params
