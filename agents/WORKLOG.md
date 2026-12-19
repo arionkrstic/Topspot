@@ -613,3 +613,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled locally (CG's code is Apple-only). CH grepped every new name and per-file test counts.
 - Blockers: CI; Apple build; device check whether iOS sends a repeated subscription without an unsubscribe first.
 - Next: CI.
+
+## 2026-12-19 · S1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 22 and refreshed the board's Next and Then lines as the standing handoff: the first Apple build command, BUILD-RISKS (19 spots), the device checks owed from rounds 11-22, and the open owner decision R10.
+- Evidence: Run 50483728271 on 7fca59c: Executed 663 tests, with 0 failures (first compile of CH's test merge); A/B base 921b2e7: 0 cases changed, 0 in the median only, 0 noisy.
+- Blockers: Apple toolchain and devices for everything left on the board; owner decision on R10.
+- Next: `xcodegen generate --spec Topspot.yml`, then build both apps with `CODE_SIGNING_ALLOWED=NO` on a Mac. Risk: the Apple-only code (apps, TopspotBluetooth, TopspotNetwork) has never been compiled; 19 uncertain spots are listed. Rollback: revert any round's commits.

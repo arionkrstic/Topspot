@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-19
 
-**Active:** Live session resumed 2026-12-19 by Claude, working until the Duet credit is spent. Claims on `claude/topspot-foundation-yctv24` (last recorded CI: 2e7fc97 passed, 663 tests and A/B, run 50482431940; later commits recorded in agents/WORKLOG.md):
+**Active:** Live session resumed 2026-12-19 by Claude, working until the Duet credit is spent. Claims on `claude/topspot-foundation-yctv24` (last recorded CI: 7fca59c passed, 663 tests and A/B, run 50483728271; later commits recorded in agents/WORKLOG.md):
 - `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | pairing flow and ledger pass Linux CI; next compile KeychainDeviceStore on a Mac | no Apple SDK`
 - `B1.1 + D1.1 (logic) | Claude | same branch | Packages/TopspotCore/ | session, gateway, policy, framing, driver pass CI | compile TopspotBluetooth on a Mac (ControlCentral already wired to SessionDriver in ClientController, uncompiled) | macOS runner declined for now`
 - `W1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotNetwork/, TopspotSecurity/SecureStreamSession.swift | stream protocol tested on Linux (127 tests at ee0851e); adapters, proxy and SOCKS wired into both apps, uncompiled | compile on a Mac, then run evidence/W1-first-demo-procedure.md | devices for AWDL path proof`
@@ -50,9 +50,9 @@
 - `S1.8 + P2.3 (round 22) | Claude workers CG and CH (integrated by Claude) | same branch | ControlPeripheral re-subscription reset, BLELinkCore contract, SECURITY gaps 5 and 12, core test helpers | written | CI; device check of a re-subscription without unsubscribe | devices`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
-**Next:** First Apple build on a Mac, looking up each error in docs/BUILD-RISKS.md: docs/APPSTORE.md checklist (xcodegen generate --spec Topspot.yml; build TopspotMac and TopspotPhone with CODE_SIGNING_ALLOWED=NO), then evidence/W1-first-demo-procedure.md. Linux-only fallback: listener-reuse variant (PeerWiFiListener.acceptNext), a deadline for the Mac's peer Wi-Fi candidate, split the PassthroughCore manifest (A1).
+**Next:** First Apple build on a Mac: `xcodegen generate --spec Topspot.yml`, then build TopspotMac and TopspotPhone with `CODE_SIGNING_ALLOWED=NO` (docs/APPSTORE.md checklist), looking up each error in docs/BUILD-RISKS.md (19 spots). Then evidence/W1-first-demo-procedure.md. Owner decision pending: BUILD-RISKS R10 (a BLE data close is not signalled to the peer; gateway timeout or a new control message). Linux-only work left: none blocking; rollback for any round is reverting its commit (each round's commits are listed in agents/WORKLOG.md).
 
-**Then:** N1 app icons, Topspot privacy policy review, export-compliance answer. S1 device checks of gaps 1, 4, 7, 8 and 11. U1 sandbox check of usbmuxd. LT1–LT7 link trials (docs/LINKS.md). [Execution order](../ROADMAP.md) · [Live checks](../README.md#roadmap).
+**Then:** Device checks: BLE-only data trial (handshake, bulk under backpressure, mode switch away from and back to BLE), SECURITY gap 12 re-subscription order, R3 goodbye delivery, R5 10 s positions wait, R6 AWDL advertising energy, D29/D30 radio checks RT1–RT6 (docs/EFFICIENCY.md). N1 app icons, Topspot privacy policy review, export-compliance answer. S1 device checks of gaps 1, 4, 7, 8, 11 and 12. U1 sandbox check of usbmuxd. LT1–LT7 link trials (docs/LINKS.md). [Execution order](../ROADMAP.md) · [Live checks](../README.md#roadmap).
 
 **Waiting:** A1.2 needs a reviewed graph and Mac toolchain. W2 needs physical devices and a supported host. B2 requires B1 data evidence. iPad and Wi-Fi Aware deferred.
 
