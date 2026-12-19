@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 736 tests on round 26, first time. The same-runner benchmark confirmed the Bluetooth sender is 32 to 55% faster on its own and the whole Bluetooth send-and-receive path 15 to 27% faster again. Over rounds 18 to 26 the Bluetooth data path went from about 18 to 165 MB/s at the smallest packet size on the CI machine.
+
 - 2026-12-19 · P2 — The Bluetooth sender does less bookkeeping for each small piece it hands to the radio (no duplicate copies, no re-reading of headers, no needless queue shuffling), with the same bytes sent; new tests compare it step by step with a simple reference. Two sets of Bluetooth tests now share one reference copy of the message splitter and joiner, so test code is about 100 lines shorter with the same 733 tests. Not yet compiled; CI and the benchmark next.
 
 - 2026-12-19 · P2 — CI passed with 733 tests on round 25, first time. The same-runner benchmark confirmed another large Bluetooth gain: putting received packets back together is about twice as fast, and the whole Bluetooth send-and-receive path is 43 to 66% faster on top of the previous round's doubling. The tests now run 99.1% of the shared code's lines.

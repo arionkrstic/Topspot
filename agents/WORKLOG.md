@@ -655,3 +655,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled locally. CR's Python check of the outbox test's random walk: queues of 137-247 fragments, about 2,700 messages per channel. Expected 736 tests.
 - Blockers: CI and A/B. CR's revert rules: flow rows slower, revert #52 then #50; only peek+commit, revert #49.
 - Next: CI and A/B.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 26 and added its row to docs/EFFICIENCY.md#results-linux-ci.
+- Evidence: Run 50492230945 on be9b98b: Executed 736 tests, with 0 failures (first compile of round 26). A/B base 76bbb0c, 6 rows confirmed faster in every run: ble flow send+receive +26.5/+23.3/+14.6%, ble flow send +54.6/+39.8/+32.3%; peek+commit rows +6.4% and +8.2% not flagged. Absolute w=20 send+receive across runs (different runners, not comparable within ±runner noise): 18.50 MB/s at round 18's base, 165.18 now.
+- Blockers: None.
+- Next: Round 27.
