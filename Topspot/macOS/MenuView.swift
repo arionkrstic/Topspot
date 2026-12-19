@@ -34,6 +34,10 @@ struct MenuView: View {
             } else if let message = client.pairingMessage {
                 Text(message).font(.footnote).foregroundStyle(.secondary)
             }
+            // R1: a pairing still looking for an iPhone can be stopped (it also ends on its own).
+            if client.pairingMode && client.pairingCode == nil {
+                Button("Cancel pairing") { client.cancelPairing() }
+            }
 
             Picker("Data", selection: Binding(get: { client.mode }, set: { client.select($0) })) {
                 ForEach(DataMode.allCases, id: \.self) { mode in

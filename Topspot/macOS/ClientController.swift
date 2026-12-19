@@ -84,7 +84,28 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     @Published private(set) var usbNote: String?
     private let muxQueue = DispatchQueue(label: "topspot.mux")
     private var pairing: (initiator: PairingInitiator, confirmation: PairingConfirmation?)?
-    private var pairingMode = false
+    /// True from Pair an iPhone… until the pairing ends, times out or is cancelled. Published so
+    /// the menu can offer Cancel (R1).
+    @Published private(set) var pairingMode = false
+    /// R1: bumped when pairing starts or ends, and for each new deadline, so a timer scheduled
+    /// for one pairing never ends a later one.
+    private var pairingGeneration = 0
+    private var pairingDeadlineToken = 0
+    /// R1: the code confirmation's deadline, as on the iPhone (`GatewayController.pairingTimeout`).
+    private static let pairingTimeout: TimeInterval = 120
+    /// R2: peripherals that refused this pairing's commit before any offer (no pairing window
+    /// open, such as the user's own serving iPhone), with when they may be tried again. Bounded
+    /// by the pairing's own deadline; cleared when pairing starts.
+    private var pairingRefusals: [UUID: TimeInterval] = [:]
+    private static let pairingRetryAfter: TimeInterval = 10
+    /// R3: `goodbye` was just queued, so the next `disconnectControl()` lets it reach the radio.
+    private var goodbyeQueued = false
+    /// R3: the longest Disconnect keeps the BLE link up for a queued goodbye or pairing message.
+    private static let controlFlushLimit: TimeInterval = 1
+    /// R5: how long a suspended mux waits on a new link for the iPhone's stream positions before
+    /// it is replaced by a new one. A hypothesis to calibrate on devices.
+    private static let resumeWait: TimeInterval = 10
+    private var resumeWaitGeneration = 0
 
     // Demand sampling (main queue only).
     private static let sampleInterval: TimeInterval = 1
@@ -149,6 +170,15 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     func connect() {
         guard let phone = selectedPhone else { return }
+        // R1: Connect during pairing ends the pairing first, so the next link starts control,
+        // not a pairing exchange.
+        cancelPairing()
+        if phone != sessionPhone {
+            // R9: the previous iPhone's peripheral is not this one's (selective rediscovery).
+            knownGateway = nil
+            // R5: the other iPhone never held this mux, so it would send no positions to resume.
+            retireMux()
+        }
         sessionPhone = phone
         clearDiscoveryMemory()
         driver.post(.userConnect(phone))
@@ -288,15 +318,33 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     func select(_ newMode: DataMode) {
         mode = newMode
+        // R8: a USB open failure reason belongs to USB only; other modes show only what the
+        // cable itself reports.
+        if newMode != .usbOnly { assignIfChanged(\.usbNote, usb.attachment.note) }
         driver.post(.userSelectMode(newMode))
     }
 
     /// Starts pairing with a nearby iPhone that has its pairing window open.
     func startPairing() {
+        cancelPairing()  // Pair another… pressed again starts over
         endSession()
+        // R5: the session ended with a goodbye, so the iPhone ended its mux too.
+        retireMux()
         pairingMode = true
+        pairingGeneration &+= 1
+        pairingRefusals = [:]
         pairingMessage = "Open Topspot on your iPhone and tap Pair a Mac."
+        // R1: the scan lasts no longer than an iPhone's pairing window.
+        armPairingDeadline(after: PairingWindow().windowLength)
         central.startScanning()
+    }
+
+    /// Ends pairing on the user's word (the menu's Cancel, or Connect). An iPhone already in
+    /// the exchange is told, so its screen closes too.
+    func cancelPairing() {
+        guard pairingMode else { return }
+        if pairing != nil { sendPairing(.abort) }
+        endPairing(nil)
     }
 
     func answerPairingCode(matches: Bool) {
@@ -399,6 +447,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 case .capabilities(let advert)?:
                     central.negotiateCredit(sealed: advert.features.contains(.sealedCredit))
                     record(.creditMode(central.creditMode))
+                case .goodbye?:
+                    // R5: the iPhone ended this client (Stop, or another Mac), and with it its mux,
+                    // so a later link must start a new mux, not wait for positions.
+                    retireMux()
                 case .modeDecision(let decision)?:
                     // B2.4: the gateway's acceptance of a BLE proposal marks its data boundary
                     // (it cut its unsent BLE data before queuing it), so any partly received or
@@ -440,7 +492,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// pairing, otherwise after `disconnectControl()` (with or without a session yet).
     private func controlProtocolFailed() {
         let hadBluetoothData = bleData != nil
-        if pairingMode { endPairing("Pairing failed.") } else { disconnectControl() }
+        if pairingMode { endPairing("Pairing failed.", flush: false) } else { disconnectControl() }
         driver.post(.controlLost)
         if hadBluetoothData { failBluetoothData() }
     }
@@ -457,7 +509,11 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// never by the advertisement: this only chooses which peripheral to try first.
     private func discovered(_ device: UUID) {
         guard gatewayDevice == nil else { return }
-        if pairingMode { return connectGateway(device) }
+        if pairingMode {
+            // R2: an iPhone that just refused this pairing is skipped for a while.
+            if let until = pairingRefusals[device], now < until { return }
+            return connectGateway(device)
+        }
         guard !deniedPeripherals.contains(device) else { return }
         let preferred = sessionPhone.flatMap { lastAuthenticated[$0] }
         if preferred == nil || device == preferred { return connectGateway(device) }
@@ -505,6 +561,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     // MARK: ControlLinkAdapter
 
     func connectControl(to peer: PeerID) {
+        goodbyeQueued = false
         gatewayDevice = nil
         cancelHeldPeripheral()
         switch Self.recovery.controlConnectPlan(hasKnownGateway: knownGateway != nil) {
@@ -539,7 +596,13 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     func disconnectControl() {
         secure = nil
-        central.disconnect()
+        // R3: after a goodbye, let it reach the radio before the link ends (bounded).
+        if goodbyeQueued {
+            goodbyeQueued = false
+            central.disconnect(flushingControlWithin: Self.controlFlushLimit)
+        } else {
+            central.disconnect()
+        }
         gatewayDevice = nil
         cancelHeldPeripheral()
         // RECOVERY.md edit 4: a kept listener ends with its control session (gated).
@@ -560,12 +623,13 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// abandoned session (B2.4).
     func sendControl(_ bytes: Data) -> Bool {
         guard secure != nil else { return false }
-        if case .proposeMode(let proposal)? = try? ControlCodec.decode(bytes), proposal.transport == .bluetooth {
+        let message = try? ControlCodec.decode(bytes)
+        if case .proposeMode(let proposal)? = message, proposal.transport == .bluetooth {
             if bleData != nil || streams[.bluetooth] != nil { closeData(.bluetooth) }
             central.cutPendingData()
         }
         do {
-            return try central.sendSealedControl(plaintextLength: bytes.count) {
+            let queued = try central.sendSealedControl(plaintextLength: bytes.count) {
                 guard var link = self.secure else { return nil }
                 let sealed = try link.seal(bytes)
                 // Stored before returning: after queuing, the central's pump may seal a credit
@@ -573,6 +637,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 self.secure = link
                 return sealed
             }
+            if queued, case .goodbye? = message { goodbyeQueued = true }
+            return queued
         } catch {
             secure = nil
             return false
@@ -713,6 +779,19 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         guard streams[kind] != nil, let sessionHash = secure?.sessionHash else { return }
         if let mux, !mux.isClosed {
             awaitingResume = kind
+            // R5: a mux no link carries waits for the iPhone's positions only so long. An iPhone
+            // that ended its mux (Stop, a client dropped past its grace, a protocol failure)
+            // starts a new one that waits for this Mac and sends no positions. A mux still on a
+            // live link keeps waiting, as before: the iPhone holds it there too.
+            guard muxTransport == nil, let stream = streams[kind] else { return }
+            resumeWaitGeneration &+= 1
+            let generation = resumeWaitGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.resumeWait) { [weak self] in
+                guard let self, self.resumeWaitGeneration == generation, self.awaitingResume == kind,
+                      self.muxTransport == nil, self.streams[kind] === stream, self.secure?.sessionHash != nil else { return }
+                self.retireMux()
+                self.attachMux(to: kind)
+            }
             return
         }
         let newMux = Mux(transport: streams[kind]!, isOpener: true, queue: muxQueue,
@@ -835,14 +914,19 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 return endPairing("Pairing failed.")
             }
             let (reveal, outcome) = result
-            current.confirmation = PairingConfirmation(outcome: outcome, now: now)
+            current.confirmation = PairingConfirmation(outcome: outcome, now: now, timeout: Self.pairingTimeout)
             pairing = current
+            // R1: nothing else calls the confirmation's tick; its deadline runs from here.
+            armPairingDeadline(after: Self.pairingTimeout)
             pairingCode = outcome.code
             pairingMessage = "Check that your iPhone shows the same code."
             sendPairing(.reveal(reveal))
         case .confirm(let tag):
             confirm { $0.receivedPeerConfirmation(tag, now: now) }
         case .abort:
+            // R2: an abort before any offer is a refused commit: this iPhone has no pairing
+            // window open. Look for another one instead of ending the pairing.
+            if current.confirmation == nil, let device = gatewayDevice { return pairingRefused(by: device) }
             endPairing("Pairing was cancelled on the iPhone.")
         case .commit, .reveal:
             endPairing("Pairing failed.")
@@ -875,13 +959,52 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         }
     }
 
-    private func endPairing(_ message: String) {
+    /// - Parameter flush: let a queued confirmation or abort reach the iPhone first (R3); false
+    ///   when the BLE flow itself failed.
+    private func endPairing(_ message: String?, flush: Bool = true) {
         pairingMode = false
+        pairingGeneration &+= 1
+        pairingDeadlineToken &+= 1
+        pairingRefusals = [:]
         pairing = nil
         pairingCode = nil
         pairingMessage = message
+        if flush { central.disconnect(flushingControlWithin: Self.controlFlushLimit) } else { central.disconnect() }
+        gatewayDevice = nil
+    }
+
+    /// R2: `device` refused the commit (no pairing window open). Leave it, skip it for
+    /// `pairingRetryAfter`, and scan on; then scan afresh, since a scan reports each peripheral
+    /// once and its window may have opened since. Bounded by the pairing deadline.
+    private func pairingRefused(by device: UUID) {
+        pairing = nil
+        pairingRefusals[device] = now + Self.pairingRetryAfter
         central.disconnect()
         gatewayDevice = nil
+        central.startScanning()
+        let generation = pairingGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pairingRetryAfter) { [weak self] in
+            guard let self, self.pairingMode, self.pairingGeneration == generation, self.gatewayDevice == nil else { return }
+            self.central.stopScanning()
+            self.central.startScanning()
+        }
+    }
+
+    /// R1: at `delay`, a pairing that never reached a code ends (no iPhone was ready, or the
+    /// link never came up), and one showing a code runs its confirmation's timeout.
+    private func armPairingDeadline(after delay: TimeInterval) {
+        pairingDeadlineToken &+= 1
+        let token = pairingDeadlineToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay + 1) { [weak self] in
+            guard let self, self.pairingMode, self.pairingDeadlineToken == token else { return }
+            guard self.pairing?.confirmation != nil else {
+                if self.pairing != nil { self.sendPairing(.abort) }
+                return self.endPairing("No iPhone was ready to pair. On your iPhone, tap Pair a Mac, then try again.")
+            }
+            self.confirm { $0.tick(now: self.now) }
+            // Not yet due on this clock: look again shortly.
+            if self.pairingMode, self.pairingDeadlineToken == token { self.armPairingDeadline(after: 1) }
+        }
     }
 }
 

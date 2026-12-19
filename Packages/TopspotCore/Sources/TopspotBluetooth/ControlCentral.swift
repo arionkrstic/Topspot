@@ -22,6 +22,8 @@ import TopspotCore
 /// ignored, even when the gateway keeps the same identifier. CoreBluetooth gives callbacks no
 /// link token, but delivers them in order on `queue`, so a link this central ended itself owes
 /// exactly the `didDisconnect` that arrives before any later `didConnect` for that identifier.
+/// `disconnect(flushingControlWithin:)` is as quiet, but keeps the link up for at most the
+/// given time so queued control (a goodbye) reaches the radio first (R3, not yet compiled).
 ///
 /// The flow API is the base class's (`BLELinkCore`, shared with `ControlPeripheral`): sealed
 /// credit (B2.3), room before sealing (`canQueueControl(byteCount:)`,
@@ -68,10 +70,23 @@ public final class ControlCentral: BLELinkCore {
     /// The app asked for a scan and has not since stopped it or started a connection, so a scan
     /// asked for while Bluetooth is off starts when it comes on (P2.4).
     private var wantsScan = false
+    /// R3: the current link is closing quietly after `disconnect(flushingControlWithin:)`: its
+    /// queued control fragments still go out, nothing it receives is delivered, and its loss is
+    /// never reported.
+    private var closing = false
+    /// Bumped by every `connect(_:)`, `disconnect()` and flushing disconnect, so a flush check
+    /// scheduled for one link never ends a later one.
+    private var closeGeneration = 0
+    private let queue: DispatchQueue
+    /// How often a flushing disconnect looks at the control queue, and how long it waits once
+    /// the queue is empty so CoreBluetooth can transmit the last fragment it was handed.
+    private static let flushCheckInterval: TimeInterval = 0.05
+    private static let flushSettleTime: TimeInterval = 0.25
 
     /// - Parameter restoreIdentifier: enables CoreBluetooth state restoration where supported.
     public init(queue: DispatchQueue, restoreIdentifier: String? = nil,
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.queue = queue
         super.init(clock: clock)
         var options: [String: Any] = [:]
         #if os(iOS)
@@ -97,6 +112,7 @@ public final class ControlCentral: BLELinkCore {
     public func connect(_ identifier: UUID) {
         guard let target = manager.retrievePeripherals(withIdentifiers: [identifier]).first else { return }
         stopScanning()
+        closeGeneration &+= 1
         if let current = peripheral { endQuietly(current) }
         resetLink()
         peripheral = target
@@ -112,10 +128,28 @@ public final class ControlCentral: BLELinkCore {
     /// session ended while still looking for its gateway leaves the radio idle (P2.4).
     public func disconnect() {
         stopScanning()
+        closeGeneration &+= 1
         if let peripheral { endQuietly(peripheral) }
         peripheral = nil
         lossReported = true
         resetLink()
+    }
+
+    /// R3: like `disconnect()`, but control messages already queued (a goodbye, a pairing
+    /// confirmation or abort) are first written to the radio, so the peer can end its side
+    /// cleanly instead of waiting out its control-loss grace. Quiet at once: the scan stops,
+    /// nothing the link receives is delivered, and its loss is never reported. The link is
+    /// cancelled `flushSettleTime` after the control queue empties, and at the latest after
+    /// `limit`, so a disconnect never waits longer than that. A `connect(_:)` or `disconnect()`
+    /// meanwhile ends the closing link at once. With no open link, this is `disconnect()`.
+    public func disconnect(flushingControlWithin limit: TimeInterval) {
+        guard limit > 0, peripheral != nil, isLinkOpen else { return disconnect() }
+        stopScanning()
+        lossReported = true
+        closing = true
+        closeGeneration &+= 1
+        pump()
+        checkFlushed(generation: closeGeneration, deadline: clock() + limit)
     }
 
     override var isLinkOpen: Bool { linkReady && peripheral?.state == .connected }
@@ -127,6 +161,30 @@ public final class ControlCentral: BLELinkCore {
         return true
     }
 
+    /// Ends a closing link once its control queue is empty (after a short settle) or its
+    /// deadline passes, unless a newer connect or disconnect already ended it.
+    private func checkFlushed(generation: Int, deadline: TimeInterval) {
+        guard generation == closeGeneration, closing else { return }
+        let now = clock()
+        let drained = !isLinkOpen || flow.freeControlQueueBytes >= flow.configuration.controlQueueLimit
+        if now >= deadline || !isLinkOpen { return finishClosing() }
+        let delay = drained ? min(Self.flushSettleTime, deadline - now) : min(Self.flushCheckInterval, deadline - now)
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, generation == self.closeGeneration, self.closing else { return }
+            if drained { self.finishClosing() } else { self.checkFlushed(generation: generation, deadline: deadline) }
+        }
+    }
+
+    /// Cancels the closing link without reporting it, as `disconnect()` does, but leaves a scan
+    /// the app started since alone.
+    private func finishClosing() {
+        closeGeneration &+= 1
+        if let peripheral { endQuietly(peripheral) }
+        peripheral = nil
+        lossReported = true
+        resetLink()
+    }
+
     private func scanIfWanted() {
         guard wantsScan, manager.state == .poweredOn else { return }
         manager.scanForPeripherals(withServices: [TopspotGATT.service], options: nil)
@@ -136,6 +194,7 @@ public final class ControlCentral: BLELinkCore {
         characteristics = [:]
         linkReady = false
         connected = false
+        closing = false
         resetFlow()
     }
 
@@ -289,7 +348,8 @@ extension ControlCentral: CBPeripheralDelegate {
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard isCurrentLink(peripheral), isCurrent(characteristic), error == nil, let value = characteristic.value,
+        // A closing link delivers nothing: the app has already ended its session (R3).
+        guard isCurrentLink(peripheral), !closing, isCurrent(characteristic), error == nil, let value = characteristic.value,
               let expected = TopspotGATT.channel(for: characteristic.uuid) else { return }
         linkReceive(value, on: expected)
     }

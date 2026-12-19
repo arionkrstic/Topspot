@@ -198,9 +198,16 @@ final class USBLink {
               onEvent: @escaping (PeerWiFiLinkEvent) -> Void,
               completion: @escaping (Result<SecureConnection, Error>) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
+        // R8: an early failure is delivered a turn later, like the others only while nothing
+        // has closed or reopened the path since; otherwise nobody is waiting for it, and it
+        // could fail a newer open or leave a stale reason in the menu.
+        let attemptAtEntry = generation
         func fail(_ error: Error) {
             ptLog(.info, "USB data path not opened: \(error.localizedDescription)")
-            DispatchQueue.main.async { completion(.failure(error)) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == attemptAtEntry else { return }
+                completion(.failure(error))
+            }
         }
         guard watching else { return fail(Failure.notWatching) }
         guard link == nil, !opening else { return fail(Failure.alreadyOpen) }
