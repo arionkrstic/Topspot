@@ -1,7 +1,7 @@
 # Topspot · work board · 2026-12-19
 
 **Active:** No live session. Paused claims, resume in this order:
-- `B1.1 + D1.1 (logic) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/, .github/workflows/topspot-core.yml | 77/77 logic tests pass on Linux CI at 36af2bb; SessionDriver added after | confirm TopspotCore tests run for the latest commit | TopspotBluetooth never compiled: no Apple SDK, macOS runner declined for now`
+- `B1.1 + D1.1 (logic) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/, .github/workflows/topspot-core.yml | 81/81 logic tests pass on Linux CI at 5e870fd | S1.1 session keys once the swift-crypto decision is made | TopspotBluetooth never compiled: no Apple SDK, macOS runner declined for now`
 - `A1.1 | Claude | same branch | docs/UPSTREAM.md | minimal graph recorded | N1 target isolation on a Mac | Mac toolchain`
 - `L1.1 | Claude | same branch | docs/UPSTREAM.md | capability table recorded | L1.2 foreground echo on Personal Team | Mac and devices`
 

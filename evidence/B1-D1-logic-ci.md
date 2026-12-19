@@ -12,6 +12,7 @@
 | bb76453 | 50429707818 | 53 tests, 0 failures. |
 | ee6855b | 50430021463 | 62 tests, 0 failures (adds BLE framing). |
 | 36af2bb | see Actions | 77 tests, 0 failures (adds gateway machine). |
+| 5e870fd | 50430452595 | 81 tests, 0 failures (adds session driver). |
 
 What this shows: the session, gateway, policy, backoff, codec and framing logic compile with Swift 6.2.4 and behave as the tests assert, using deterministic clocks and jitter. Tests were written alongside the code without a local compiler, not run red first; no mutation check yet.
 

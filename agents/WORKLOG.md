@@ -73,3 +73,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: 36af2bb passed CI: 77 tests, 0 failures (adds GatewayMachineTests 14 and the outbox peek test). SessionDriverTests (4, with fake adapters and scheduler) are new in this commit; their CI result is the first thing to check on resume. TopspotBluetooth remains uncompiled.
 - Blockers: No Apple SDK or macOS runner (declined for now), no devices. BLE link encryption and pairing (S1) not implemented; adapters must not carry real traffic until it is.
 - Next: Check the TopspotCore tests run for this commit. Then S1.1: derive per-session keys from the existing pairing secret with HKDF and seal control and data with ChaCha20-Poly1305 from CryptoKit (swift-crypto would be needed for Linux tests and is an unapproved dependency, so decide that first). Then N1: Topspot app targets in project.yml that link TopspotCore, TopspotBluetooth, PassthroughCore and PhoneTransport without Vendor/VPNEngines. Rollback: the branch only adds files outside inherited targets; delete Packages/TopspotCore and the workflow to revert.
+
+## 2026-12-19 · B1 · Claude · claude/topspot-foundation-yctv24 · paused
+- Work: Confirmed the session driver commit on CI and updated the evidence table and board. No code change.
+- Evidence: Actions run 50430452595 on 5e870fd: Executed 81 tests, with 0 failures. Local range check `sh .githooks/pre-commit origin/main HEAD` passed for every work commit on the branch.
+- Blockers: Same as the previous record: no Apple SDK or devices; S1 encryption not implemented.
+- Next: S1.1, after deciding whether swift-crypto may be added for Linux tests.
