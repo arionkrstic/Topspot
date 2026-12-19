@@ -24,7 +24,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | W2 | Queued | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
 | P1 | Queued | Pocket Mode | Explicit foreground fallback restores display state safely. |
 | B1 | Active | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
-| B2 | Queued | Bluetooth forwarding | Real application bytes cross BLE with Wi-Fi and cable unavailable. |
+| B2 | Active | Bluetooth forwarding | Real application bytes cross BLE with Wi-Fi and cable unavailable. |
 | M1 | Queued | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
 | D1 | Active | Adaptive selection | Auto follows demand without flapping or silently using hotspot. |
 | U1 | Queued | Cable migration | Use USB by choice; test detach and explicit return to Auto. |
@@ -132,6 +132,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · B1 — TopspotCore logic suites pass on Linux CI: 53 tests, 0 failures. No Bluetooth hardware involved.
+
+- 2026-12-19 · B2 — Added MTU-aware BLE fragmentation, bounded reassembly and a control-first outbox with tests. Framing only; no radio yet.
 
 - 2026-12-19 · B1 — First Linux CI build compiled the TopspotCore library; fixed a missing import in the test helpers. No tests had run yet.
 

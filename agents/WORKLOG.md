@@ -49,3 +49,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Actions run 50429556076 on 1f44616, swift:6.2-noble container, Swift 6.2.4. Test step failed at compile with "cannot find type 'TimeInterval' in scope" in Support.swift lines 29 and 40. No tests executed in that run.
 - Blockers: none new.
 - Next: Read the next CI run and fix any test failures.
+
+## 2026-12-19 · B1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Verified the TopspotCore session, codec, resolver, backoff and policy suites on Linux CI after the import fix.
+- Evidence: Actions run 50429707818 on bb76453, Swift 6.2.4 in swift:6.2-noble: Executed 53 tests, with 0 failures (SessionMachineTests 32, TransportPolicyTests 15, RetryBackoffTests 2, ControlCodecTests 2, TransportResolverTests 2). The tests were written alongside the code rather than run red first, because no compiler was available while writing; no mutation check has been done yet. Logic only; no Apple framework compiled.
+- Blockers: Apple-only adapters need a macOS build host, which is not set up.
+- Next: CoreBluetooth central and peripheral adapters behind canImport(CoreBluetooth).
+
+## 2026-12-19 · B2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added BLEFraming.swift to TopspotCore: BLEFragmenter splits messages to the negotiated write length with a 4-byte first and 2-byte continuation header carrying channel, message ID and declared length; BLEReassembler bounds declared length, buffered bytes and partial-message age per channel and drops a channel's partial message on any violation; BLEOutbox sends control fragments before data and refuses data beyond a byte bound so callers see backpressure. Control and data use separate channels so a control message can pass a large data message.
+- Evidence: Added BLEFramingTests (round trips over write lengths 20 to 512 and sizes 0 to 65535, header overhead, malformed and interleaved fragments, length bounds, expiry, priority and backpressure). CI result recorded in the next entry.
+- Blockers: Credits and notification readiness depend on the CoreBluetooth adapter; L2CAP is not evaluated.
+- Next: Read the CI run, then wire the outbox to peripheral notifications and central writes.
