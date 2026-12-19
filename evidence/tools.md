@@ -64,7 +64,7 @@ ID=W2-lockIdle-hb15-1800s   # RecoveryExperiment.identifier
   --variant hb15 --lifecycle lockIdle --end 1830.0 --format csv > "$ID.csv"
 ```
 
-Keep the raw `.jsonl` files private, outside the repository. Review the Markdown report before pasting it into `evidence/W2-run-<date>.md` with the run note (commit, devices by hardware family, settings, stop rules met). Across runs, pool the CSVs of one lifecycle, its control and its variants:
+Keep the raw `.jsonl` files private, outside the repository. Review the Markdown report before pasting it into the run's sheet (`evidence/runs/YYYY-MM-DD-<run identifier>.md`) with the run note (commit, devices by hardware family, settings, stop rules met). Across runs, pool the CSVs of one lifecycle, its control and its variants:
 
 ```sh
 "$BIN" summarize W2-lockIdle-control-1800s.csv W2-lockIdle-hb15-1800s.csv ...

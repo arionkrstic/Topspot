@@ -1,6 +1,6 @@
 # W1 · First device demonstration · procedure, not results · 2026-12-19
 
-Nothing below has been run. It is the exact procedure for the first Topspot demonstration on the test pair (iPhone 17 Pro Max, M2 MacBook Air). Record results in a new `W1-run-<date>.md`, sanitized as [the trial protocol](README.md) requires.
+Nothing below has been run. It is the exact procedure for the first Topspot demonstration on the test pair (iPhone 17 Pro Max, M2 MacBook Air). Record results in `evidence/runs/YYYY-MM-DD-W1.md` from [the W1 template](templates/W1-first-demo.md), sanitized as [the trial protocol](README.md) requires.
 
 ## Build
 

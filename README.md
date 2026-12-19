@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · Q1 — Added fill-in result sheets for every planned device trial (first build, W1, each W2 run, LT1-LT7, USB, security device checks, Bluetooth throughput) and a How to file evidence section with one file-name rule and redaction steps. Templates only; several procedures still lack clear pass criteria (Bluetooth throughput, the security device checks and some USB and first-build steps).
+
 - 2026-12-19 · N1 — Fixed problems a review found in both apps (not yet compiled). Mac: a Remove… button with confirmation for each paired iPhone, a note on what Copy diagnostics contains, skipping a nearby stranger's Topspot iPhone that fails authentication, preferring the iPhone that last authenticated, treating an unqueued encrypted message as lost control, and the listener-reuse trial variant. iPhone: Bluetooth data closes with its Bluetooth connection, an unqueued encrypted message ends the session, the pairing screen counts down a lockout, the Live Activity ends when its Mac is removed and stays current while idle, Stop lets its goodbye go out, and pairing steps time out.
 
 - 2026-12-19 · D1 — Every data path now has a setup deadline on both devices (peer Wi-Fi and USB 20 seconds, Bluetooth 15): a path the iPhone armed but never bound is cleared through the normal fallback or bounded retry instead of waiting forever. Bluetooth credit now starts locked until authentication by default, and the peer Wi-Fi listener can be reused for the listener trial variant. Written by a parallel worker; CI result in the next record.

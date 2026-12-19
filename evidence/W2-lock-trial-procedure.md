@@ -1,6 +1,6 @@
 # W2 · Locked-screen trials · procedure, not results · 2026-12-19
 
-Nothing below has been run. No trial, measurement or device observation exists for W2. This is the procedure for running the matrix in [the trial protocol](README.md) (steps 3 to 5) with the T1.2 analysis and W2.1 experiment types in `TopspotCore`. Record each run in a new `W2-run-<date>.md`, sanitized as the protocol requires. Keep raw traces private and out of this repository.
+Nothing below has been run. No trial, measurement or device observation exists for W2. This is the procedure for running the matrix in [the trial protocol](README.md) (steps 3 to 5) with the T1.2 analysis and W2.1 experiment types in `TopspotCore`. Record each run in `evidence/runs/YYYY-MM-DD-<run identifier>.md` from [the W2 template](templates/W2-lock-run.md), sanitized as the protocol requires. Keep raw traces private and out of this repository.
 
 ## Tools
 
@@ -98,7 +98,7 @@ The report gives: outage count, recovered count, censored count (stopped by the 
 
 A non-zero malformed or refused count is reported, not hidden. A refused line looked like an address, host name, UUID, MAC address or long hex identifier, or held text the recorder never writes: stop, find out how the export was made, and keep the file out of the repository. If more than 1 % of a file's lines are malformed or refused, the report marks the run unreliable; say so in the run note.
 
-Review the Markdown before pasting it into `W2-run-<date>.md`. To compare a variant with its control, pool their CSVs with `topspot-trace summarize <files>`; it groups by lifecycle and variant, applies the same 20-sample rule, and notes variants without a matching control.
+Review the Markdown before pasting it into the run's sheet. To compare a variant with its control, pool their CSVs with `topspot-trace summarize <files>`; it groups by lifecycle and variant, applies the same 20-sample rule, and notes variants without a matching control.
 
 ## Pass and fail per run
 
