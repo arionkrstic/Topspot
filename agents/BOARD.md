@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-19
 
-- `R1.1 | Miško | feature/topspot-safe-routing | Topspot Mac, routing helper, core and tests | scoped helper development approved; persistent service proxy failed | test bounded lease and teardown | no live activation`
+- `R1.1 | Miško | feature/topspot-safe-routing | Mac helper and lease | 751 Linux tests pass; routing disabled | signed inert Xcode build, verify proxy off | Mac offline, no activation approved`
 
 **Active:** Continuation from `7e29f63` on `feature/topspot-continuation`. No changes to main, baseline, or upstream. Apple build and physical device gates are open.
 - `N1.1 | Apple packaging | feature/topspot-continuation | Apple project and smoke fixtures | all three unsigned builds passed on Xcode 27.2; package checks passed | owner-authorized signing and physical install | no physical relay`

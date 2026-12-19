@@ -1,5 +1,17 @@
 # System routing and safety (R1.1)
 
+### D32 trial branch — not enabled, not verified on macOS
+
+After a manual persistent Wi-Fi proxy disrupted connectivity, the owner approved building a helper but not activating it. Normal builds have no registration control and the helper exits immediately. Never change the Wi-Fi service or apply the inherited recovery sweep. A working SOCKS request alone is not proof of system routing.
+
+The trial uses a signed console-client XPC session, new kernel-assigned utun, fixed interface-scoped IPv4/IPv6 split routes, unique temporary service keys and private DNS gateway for the phone redirect. No permanent fallback, global DNS edits, shell commands from clients or saved enable preference. The helper drops privileges before the linked Hev engine handles packets. Process exit is intended to release all resources; this still needs crash proof. RouteJournal remains for future durable mutations, not these process-owned resources.
+
+Before enabling the separate TOPSPOT_ROUTING_TRIAL compilation condition on both targets, reproduce the inert Xcode build, verify helper signatures, entitlements, team restrictions, LaunchDaemons plist and disabled behavior. Review owner isolation and loopback port ownership, actual DNS forwarding, preexisting VPN/routing conflicts, effective sandbox permission and interface-specific exclusions. Do not trial on a Mac whose only recovery channel is the route under test. Obtain separate owner consent, use an independent console and approve registration locally. Test only with unrelated VPNs and proxies off. One tap per trial; example.org HTTPS checks are disclosed in the confirmation, never sent by normal builds. Require proxy metrics before activation, then nonproxy tunnel source metrics. Missing evidence stops the trial. This is neither a kill switch nor proof against all leaks.
+
+Compare routes, DNS, proxy settings and direct browsing before/after Stop, unplug, phone stop, sleep, stalled relay, app crash, helper crash and failure at each setup step. Require ordinary Wi-Fi recovery without manual edits; verify BLE without infrastructure, AWDL and IPv6 separately. The lease expires after 12 s without renewals or 60 s total; a 65 s process alarm backs up setup. Use Unregister after testing. Do not extend until measured on hardware. Revert the trial patch to remove the prototype after unregistering.
+
+### Original design (historical)
+
 Status 2026-12-19: design and pure logic only ([D15](DESIGN.md#d15--system-routing-ownership--2026-12-19)). The Mac app offers a loopback SOCKS5 proxy at 127.0.0.1:17890 (`LocalProxy.defaultPort`) and changes no system network state; the opt-in keep-awake (R1.2, `KeepAwake.swift`) takes only an idle-sleep assertion and needs no helper. Everything below about system-wide routing is a plan that reuses the inherited privileged helper, which Topspot does not build or link (D10), and needs the authorization at the end. Nothing here was compiled or run on a Mac. *(inference)* marks what comes from reading code and macOS behavior, not from a trial.
 
 ## Inherited components

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>$(TOPSPOT_ID).mac</string>
+	</array>
+	<key>BundleProgram</key>
+	<string>Contents/MacOS/TopspotRouting</string>
+	<key>Label</key>
+	<string>$(TOPSPOT_ID).routing</string>
+	<key>MachServices</key>
+	<dict>
+		<key>$(TOPSPOT_ID).routing</key>
+		<true/>
+	</dict>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>

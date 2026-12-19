@@ -798,3 +798,8 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Two explicit proxy transfers succeeded before a service proxy change disrupted normal browsing. Owner reports removal. No root service registered.
 - Blockers: Mac disconnected. Owner approval for code only, not a live routing test.
 - Next: Reproduce misleading status; verify lease termination without network mutations.
+## 2026-12-19 · R1.1 · Miško · feature/topspot-safe-routing · blocked
+- Work: Add a gated Mac routing trial and relay-only status; leave registration and activation disabled.
+- Evidence: Failing baseline: one status test, three assertions. Swift 6.4.3 Linux full suite 224 + 525 + 2 = 751 passing including six routing checks. Swift frontend parse and 12 Apple smoke-tool fixtures pass; not Xcode or live traffic.
+- Blockers: No Mac execution connection. XPC, signing, DNS, lease cleanup, real routing and recovery unverified. No live activation approved.
+- Next: Regenerate Topspot.yml on a connected Mac and compile the disabled target. Review ROUTING.md gates; revert this commit to drop the trial.

@@ -82,6 +82,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private let proxy = LocalProxy()
     @Published private(set) var proxyAvailability: LoopbackProxyListener.Availability = .stopped
     /// A negotiated data path isn't useful to apps until the loopback listener is ready.
+    let routing = RouteTrial()
     var proxyIsUsable: Bool { status.hasInternet && proxyAvailability == .ready }
 
     /// usbmuxd attachment and the USB data path (U1.1). Attachment is reported to the
@@ -141,6 +142,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         driver = makeDriver(pairedPeers: peers)
         proxy.endpoint.onAvailability = { [weak self] value in
             self?.proxyAvailability = value
+            if let self { self.routing.update(self.proxyIsUsable) }
             self?.applyKeepAwake()
         }
         wireCentral()
@@ -211,6 +213,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     /// What Disconnect and Pair share: the session and its sampling end, discovery starts over.
     private func endSession() {
+        routing.stop()
         knownGateway = nil
         clearDiscoveryMemory()
         driver.post(.userDisconnect)
@@ -224,6 +227,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private func statusChanged(_ newStatus: SessionStatus) {
         let now = self.now
         status = newStatus
+        routing.update(proxyIsUsable)
         trace.record(status: newStatus, now: now)
         if newStatus.hasInternet, sampler != nil, onlineSince == nil {
             onlineSince = now

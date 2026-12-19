@@ -96,6 +96,7 @@ struct MenuView: View {
                 }
             }
 
+            RouteControls(trial: client.routing, available: client.proxyIsUsable)
             Toggle("Keep Mac awake while connected", isOn: $client.keepAwakeEnabled)
             if let note = client.keepAwakeNote {
                 Text(note).font(.footnote).foregroundStyle(.secondary)
