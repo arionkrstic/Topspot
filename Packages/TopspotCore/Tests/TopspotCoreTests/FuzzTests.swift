@@ -251,30 +251,75 @@ final class FuzzTests: XCTestCase {
         return corpus
     }
 
+    /// Stand-in for the control session's sealing: the right length, no cryptography. The flow
+    /// layer never looks inside a sealed grant; the app opens it before `receiveSealedGrant`.
+    private func fakeSeal(_ plaintext: Data) -> Data {
+        Data([3]) + plaintext + Data(repeating: 0xA5, count: 16)
+    }
+
+    /// Queues the sealed grant the endpoint owes, if any, as the adapters do before each offer.
+    private func stageSealedGrant(_ endpoint: inout BLEFlowEndpoint) throws {
+        guard let grant = endpoint.sealedGrantDue() else { return }
+        try endpoint.queueSealedGrant(grant, sealed: fakeSeal(grant.encoded()))
+    }
+
     func testFlowEndpointFailsClosedAndStaysWithinItsWindow() throws {
         let configuration = flowConfiguration
         var random = FuzzRandom(seed: 0xF1_0C_0DE)
         let corpus = flowCorpus(&random)
+        let grantCorpus = [UInt64(0), 1, 100, 1024, 1 << 40, UInt64.max].map { BLECreditGrant(limit: $0).encoded() }
+        let modes: [BLECreditMode] = [.awaitingAuthentication, .plaintext, .sealed]
         var failures = 0
         for round in 0..<300 {
-            var endpoint = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 20 + random.below(200))
+            let mode = modes[round % modes.count]
+            var endpoint = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 20 + random.below(200),
+                                           creditMode: mode == .sealed ? .awaitingAuthentication : mode)
+            // Sealed credit is reached the way the apps reach it: by negotiation.
+            if mode == .sealed { XCTAssertNil(try endpoint.negotiateCredit(sealed: true)) }
             // Usually, as on a real link, the endpoint has already staged its first grant.
-            if random.chance(70) { while endpoint.nextFragment() != nil {} }
+            if random.chance(70) {
+                try stageSealedGrant(&endpoint)
+                while endpoint.nextFragment() != nil {}
+            }
             var now: TimeInterval = 0
             for step in 0..<40 {
                 now += random.chance(3) ? 6 : 0.01
+                let failedBefore = endpoint.failure
+                let creditBefore = endpoint.metrics(now: now).availableCredit
+                // Sometimes an opened sealed grant, well formed or not, instead of a fragment.
+                if random.chance(15) {
+                    let plaintext = random.chance(50) ? random.pick(grantCorpus) : random.mutateAny(grantCorpus)
+                    do {
+                        _ = try endpoint.receiveSealedGrant(plaintext)
+                        XCTAssertNil(failedBefore, "round \(round) step \(step): a failed endpoint accepted a grant")
+                        XCTAssertNotEqual(mode, .plaintext, "plaintext credit refuses sealed grants")
+                    } catch {
+                        XCTAssertNotNil(error as? BLEFlowError, "round \(round) step \(step): \(error)")
+                        XCTAssertNotNil(endpoint.failure)
+                        if failedBefore == nil { failures += 1 }
+                    }
+                    if mode == .awaitingAuthentication {
+                        XCTAssertEqual(endpoint.metrics(now: now).availableCredit, 0, "no credit before negotiation")
+                    }
+                    continue
+                }
                 let fragment: Data
                 switch random.below(3) {
                 case 0: fragment = random.pick(corpus)
                 case 1: fragment = random.mutateAny(corpus)
                 default: fragment = random.bytes(upTo: 47)
                 }
-                let failedBefore = endpoint.failure
                 do {
                     let inbound = try endpoint.receive(fragment, now: now)
                     XCTAssertNil(failedBefore, "round \(round) step \(step): a failed endpoint accepted input")
                     if case .control(let body)? = inbound {
                         XCTAssertLessThanOrEqual(body.count, configuration.maximumControlMessageLength)
+                    }
+                    // Only plaintext credit lets a fragment from the radio raise credit.
+                    if mode != .plaintext {
+                        XCTAssertNotEqual(inbound, .creditGranted, "round \(round) step \(step)")
+                        XCTAssertEqual(endpoint.metrics(now: now).availableCredit, creditBefore,
+                                       "round \(round) step \(step): radio input raised credit")
                     }
                 } catch {
                     guard let flowError = error as? BLEFlowError else {
@@ -288,16 +333,23 @@ final class FuzzTests: XCTestCase {
                     XCTAssertThrowsError(try endpoint.enqueueData(Data([1]), now: now))
                 }
                 if random.chance(30) { _ = endpoint.readData() }
-                if random.chance(30) { _ = endpoint.nextFragment() }
+                if random.chance(30) {
+                    if endpoint.failure == nil { try stageSealedGrant(&endpoint) }
+                    _ = endpoint.nextFragment()
+                }
                 let metrics = endpoint.metrics(now: now)
                 XCTAssertLessThanOrEqual(metrics.unreadDataBytes, configuration.receiveWindow, "round \(round) step \(step)")
+                if mode == .awaitingAuthentication {
+                    XCTAssertEqual(metrics.unreadDataBytes, 0, "no data is accepted before negotiation")
+                    XCTAssertEqual(metrics.grantsSent, 0, "no grant is sent before negotiation")
+                }
             }
         }
         XCTAssertGreaterThan(failures, 0)
     }
 
     func testDataBeyondTheGrantFailsTheEndpoint() throws {
-        var receiver = BLEFlowEndpoint(configuration: flowConfiguration, maximumWriteLength: 185)
+        var receiver = BLEFlowEndpoint(configuration: flowConfiguration, maximumWriteLength: 185, creditMode: .plaintext)
         XCTAssertNotNil(receiver.nextFragment(), "initial grant of one window")
         var fragmentID: UInt8 = 0
         func data(_ size: Int) throws -> [Data] {
@@ -320,12 +372,13 @@ final class FuzzTests: XCTestCase {
         }
     }
 
-    /// D12 known gap: credit grants travel below the Noise session, so a radio attacker can
-    /// forge one. The forged grant makes the sender overrun, and the receiver detects the
-    /// overrun instead of buffering past its window.
+    /// docs/SECURITY.md gap 2, still open with an older peer: under plaintext credit a radio
+    /// attacker can forge a grant. The forged grant makes the sender overrun, and the receiver
+    /// detects the overrun instead of buffering past its window. Under sealed credit the same
+    /// grant is refused (`BLEFlowAuthTests`).
     func testForgedCreditGrantOnlyCausesADetectedOverrun() throws {
-        var sender = BLEFlowEndpoint(configuration: flowConfiguration, maximumWriteLength: 185)
-        var receiver = BLEFlowEndpoint(configuration: flowConfiguration, maximumWriteLength: 185)
+        var sender = BLEFlowEndpoint(configuration: flowConfiguration, maximumWriteLength: 185, creditMode: .plaintext)
+        var receiver = BLEFlowEndpoint(configuration: flowConfiguration, maximumWriteLength: 185, creditMode: .plaintext)
         while let fragment = receiver.nextFragment() { _ = try sender.receive(fragment, now: 0) }
         let forged = try BLEFragmenter.fragments(of: BLECreditGrant(limit: UInt64.max).encoded(), channel: .control,
                                                  messageID: 200, maximumWriteLength: 185)

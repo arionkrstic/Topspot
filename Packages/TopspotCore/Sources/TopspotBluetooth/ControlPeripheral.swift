@@ -12,8 +12,13 @@ import TopspotCore
 /// `peripheralManagerIsReady` and the Mac's credit grants, credit returned as received data
 /// is handed to `onMessage`.
 ///
+/// Credit (B2.3): each client starts with `BLECreditMode.awaitingAuthentication`, so no data
+/// credit moves before the app has authenticated the Mac. The app then calls
+/// `negotiateCredit(sealed:)` from the Mac's capability advert, seals the grants this end
+/// owes through `sealCredit`, and passes opened grants to `receiveSealedCredit(_:)`.
+///
 /// Status: written against the public CoreBluetooth API; not yet compiled on an Apple SDK.
-/// The `BLEFlowEndpoint` wiring is not yet compiled either.
+/// The `BLEFlowEndpoint` wiring and the sealed-credit plumbing are not yet compiled either.
 /// Background advertising needs the `bluetooth-peripheral` background mode and is limited
 /// by iOS (service UUIDs move to an overflow area); measure before relying on it.
 public final class ControlPeripheral: NSObject {
@@ -26,13 +31,19 @@ public final class ControlPeripheral: NSObject {
     /// Called when buffered data may have drained or credit arrived, so a caller whose
     /// `send(_:on: .data)` returned false can try again with the same bytes.
     public var onDataSpace: (() -> Void)?
+    /// Seals a credit grant's plaintext in the authenticated control session, returning the
+    /// sealed control message, or nil while there is no session (the grant stays owed). Called
+    /// only under sealed credit, from inside this peripheral's write pump: it must seal and
+    /// return, and must not call back into this peripheral.
+    public var sealCredit: ((Data) -> Data?)?
 
     private let queue: DispatchQueue
     private var manager: CBPeripheralManager!
     private var characteristics: [BLEChannel: CBMutableCharacteristic] = [:]
     private var client: CBCentral?
     private var subscribed: Set<BLEChannel> = []
-    private var flow = BLEFlowEndpoint(maximumWriteLength: BLEFragmenter.minimumWriteLength)
+    private var flow = BLEFlowEndpoint(maximumWriteLength: BLEFragmenter.minimumWriteLength,
+                                       creditMode: .awaitingAuthentication)
     private let clock: () -> TimeInterval
     private var wantsAdvertising = false
 
@@ -83,6 +94,40 @@ public final class ControlPeripheral: NSObject {
     /// Queue, credit and traffic figures for the demand policy.
     public var flowMetrics: BLEFlowMetrics { flow.metrics(now: clock()) }
 
+    /// How this client's credit grants travel; `awaitingAuthentication` until negotiated.
+    public var creditMode: BLECreditMode { flow.creditMode }
+
+    /// Call once the Mac's capability advert has opened under the control session: `sealed`
+    /// if it advertised `ControlFeatures.sealedCredit`. Only the first call per client counts.
+    /// A violation fails the flow and is reported through `onProtocolError`.
+    public func negotiateCredit(sealed: Bool) {
+        do {
+            try flow.negotiateCredit(sealed: sealed)
+        } catch let failure as BLEFlowError {
+            onProtocolError?(failure)
+            return
+        } catch {}
+        pump()
+        onDataSpace?()
+    }
+
+    /// A grant the control session opened (`BLECreditGrant.isGrant`). A violation fails the
+    /// flow and is reported through `onProtocolError`.
+    public func receiveSealedCredit(_ plaintext: Data) {
+        let inbound: BLEFlowInbound?
+        do {
+            inbound = try flow.receiveSealedGrant(plaintext)
+        } catch let failure as BLEFlowError {
+            onProtocolError?(failure)
+            return
+        } catch {
+            return
+        }
+        guard inbound == .creditGranted else { return }
+        pump()
+        onDataSpace?()
+    }
+
     private func publishIfReady() {
         guard manager.state == .poweredOn, wantsAdvertising else { return }
         if characteristics.isEmpty {
@@ -108,10 +153,26 @@ public final class ControlPeripheral: NSObject {
         client = nil
         subscribed = []
         flow = BLEFlowEndpoint(configuration: flow.configuration,
-                               maximumWriteLength: BLEFragmenter.minimumWriteLength)
+                               maximumWriteLength: BLEFragmenter.minimumWriteLength,
+                               creditMode: .awaitingAuthentication)
+    }
+
+    /// Under sealed credit, seals the grant this end owes and queues it ahead of data. The
+    /// endpoint reserved room first, so a sealed grant is never dropped after it spent a
+    /// control-session nonce; if queuing still fails the flow is failed and reported.
+    private func stageSealedGrant() {
+        guard let grant = flow.sealedGrantDue(), let sealed = sealCredit?(grant.encoded()) else { return }
+        do {
+            try flow.queueSealedGrant(grant, sealed: sealed)
+        } catch let failure as BLEFlowError {
+            onProtocolError?(failure)
+        } catch {}
     }
 
     private func pump() {
+        guard client != nil, subscribed.count == BLEChannel.allCases.count else { return }
+        stageSealedGrant()
+        // A sealed grant that failed to queue reports the failure, and the app may drop the client.
         guard let client, subscribed.count == BLEChannel.allCases.count else { return }
         while let fragment = flow.peekFragment() {
             // Dropping a fragment would desynchronise reassembly and credit, so wait instead.
@@ -192,8 +253,8 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
                 case .control(let message)?: onMessage?(.control, message)
                 case .dataAvailable?: deliverData()
                 case .creditGranted?:
-                pump()
-                onDataSpace?()
+                    pump()
+                    onDataSpace?()
                 case nil: break
                 }
             } catch let failure as BLEFlowError {

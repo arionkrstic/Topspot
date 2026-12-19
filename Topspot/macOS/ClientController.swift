@@ -290,6 +290,16 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         central.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
         central.onProtocolError = { [weak self] _ in self?.central.disconnect() }
         central.onDataSpace = { [weak self] in self?.drainBluetooth() }
+        // BLE credit grants travel sealed in the control session (B2.3). Not yet compiled.
+        central.sealCredit = { [weak self] grant in self?.sealCreditGrant(grant) }
+    }
+
+    /// Seals a BLE credit grant in the control session (B2.3), or nil before it is established.
+    /// Runs inside the central's write pump, so it touches only `secure`. Not yet compiled.
+    private func sealCreditGrant(_ grant: Data) -> Data? {
+        guard var link = secure, link.isEstablished, let sealed = try? link.seal(grant) else { return nil }
+        secure = link
+        return sealed
     }
 
     private func received(_ bytes: Data, on channel: BLEChannel) {
@@ -309,6 +319,13 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             if !wasEstablished && link.isEstablished {
                 driver.post(.peerAuthenticated(phone))
             } else if let plaintext {
+                // B2.3 (not yet compiled): sealed BLE credit grants go to the flow, and the
+                // gateway's advert decides whether grants travel sealed or, for an older
+                // gateway, in plaintext.
+                if BLECreditGrant.isGrant(plaintext) { return central.receiveSealedCredit(plaintext) }
+                if case .capabilities(let advert)? = try? ControlCodec.decode(plaintext) {
+                    central.negotiateCredit(sealed: advert.features.contains(.sealedCredit))
+                }
                 driver.receiveControl(plaintext)
             }
         } catch {

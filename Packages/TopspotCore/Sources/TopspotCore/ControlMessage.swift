@@ -21,9 +21,14 @@ public struct ControlFeatures: OptionSet, Codable, Hashable, Sendable {
     public static let gatewayDemand = ControlFeatures(rawValue: 1 << 0)
     /// The gateway answers `ControlMessage.ping` with `ControlMessage.pong`.
     public static let controlPing = ControlFeatures(rawValue: 1 << 1)
+    /// BLE credit grants travel sealed in this control session, and plaintext grants on the
+    /// radio are refused (`BLECreditMode.sealed`, docs/SECURITY.md gap 2). Used only when both
+    /// ends advertise it; a sealed grant is control plaintext starting 0xC7, which an older
+    /// build would fail to decode.
+    public static let sealedCredit = ControlFeatures(rawValue: 1 << 2)
 
     /// Everything this build supports.
-    public static let supported: ControlFeatures = [.gatewayDemand, .controlPing]
+    public static let supported: ControlFeatures = [.gatewayDemand, .controlPing, .sealedCredit]
 }
 
 /// What one end can carry data on, sent over BLE control after authentication.

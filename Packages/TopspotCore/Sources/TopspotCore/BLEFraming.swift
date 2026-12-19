@@ -22,7 +22,13 @@ public enum BLEFramingError: Error, Equatable, Sendable {
 /// `[flags:1][message:1]` then, on the first fragment only, `[total:2]`, then payload.
 /// `flags` = 0x80 first, 0x40 last, low 6 bits the channel. A one-fragment message has both bits.
 /// Integrity and confidentiality come from the authenticated encryption layer above
-/// (S1.1), not from this framing.
+/// (S1.1), not from this framing, which authenticates nothing per fragment
+/// (docs/SECURITY.md gap 2). A forged, replayed or corrupted fragment can therefore only
+/// fail reassembly (`BLEFramingError`, and the flow endpoint above fails the link), or
+/// complete a message of at most its declared length that the Noise control session or the
+/// BLE data session then refuses to open, which also ends the link. Every partial message is
+/// bounded by its declared length, `maximumMessageLength` and `maximumAge`. Credit grants no
+/// longer rely on this layer once sealed credit is negotiated (`BLECreditMode`).
 public enum BLEFragmenter {
     public static let firstHeaderLength = 4
     public static let continuationHeaderLength = 2

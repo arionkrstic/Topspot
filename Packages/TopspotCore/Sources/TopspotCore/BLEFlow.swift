@@ -17,11 +17,45 @@ public enum BLEFlowError: Error, Equatable, Sendable {
     /// A partly received data message aged out, so its bytes were never counted.
     case partialDataExpired
     case framing(BLEFramingError)
+    /// A plaintext `BLECreditGrant` arrived after sealed credit was negotiated. An honest peer
+    /// never sends one then, so it is forged or a downgrade attempt (docs/SECURITY.md gap 2).
+    case plaintextCreditRefused
+    /// A sealed grant arrived although this end negotiated plaintext credit with an older peer,
+    /// or one was queued out of turn: not the grant `sealedGrantDue()` returned, or with no
+    /// room left for it. Either way the control session can no longer be trusted to be in step.
+    case sealedCreditRefused
+    /// The caller's sealed grant is longer than `BLECreditGrant.maximumSealedLength`.
+    case sealedCreditTooLarge(Int)
+}
+
+/// How credit grants travel on one BLE link (B2.3, docs/SECURITY.md gap 2).
+///
+/// The BLE adapters start every link in `awaitingAuthentication`: no grant is sent and none is
+/// applied, so no data credit exists before the peer is authenticated and its capabilities are
+/// known. The app then calls `negotiateCredit(sealed:)` once, from the peer's capability advert
+/// opened under the Noise control session:
+///
+/// - `sealed`: both ends advertised `ControlFeatures.sealedCredit`. Grants travel only inside
+///   the authenticated control session (the app seals `sealedGrantDue()` and hands it back to
+///   `queueSealedGrant(_:sealed:)`; the peer's app opens it and calls `receiveSealedGrant(_:)`).
+///   A plaintext grant on the radio then fails the endpoint, so it cannot raise credit or
+///   downgrade the link.
+/// - `plaintext`: the peer is an older build that knows only plaintext grants (D12). Grants
+///   travel as before and gap 2 stays open for that peer. An endpoint created in this mode
+///   grants from the start, as D12 did; that is the initializer's default, for callers with
+///   no control session.
+///
+/// The choice is sticky for the life of the endpoint: a later advert cannot change it.
+public enum BLECreditMode: Equatable, Sendable {
+    case awaitingAuthentication
+    case sealed
+    case plaintext
 }
 
 /// First byte of every message on the BLE control channel once the flow layer is in use.
-/// Application control messages (pairing, Noise records) are carried opaquely after
-/// `application`; credit grants are flow-layer messages of their own kind.
+/// Application control messages (pairing, Noise records, sealed grants) are carried opaquely
+/// after `application`; plaintext credit grants (older peers only) are flow-layer messages of
+/// their own kind.
 public enum BLEControlKind {
     public static let application: UInt8 = 0x00
     public static let credit: UInt8 = 0xC7
@@ -31,10 +65,16 @@ public enum BLEControlKind {
 /// payload bytes reaches `limit`. Cumulative limits make a lost or repeated grant harmless:
 /// a later grant supersedes it, and a grant at or below the current limit is ignored.
 ///
-/// Encoding, big-endian, exactly 10 bytes: `[kind:0xC7][version:1][limit:8]`.
+/// Encoding, big-endian, exactly 10 bytes: `[kind:0xC7][version:1][limit:8]`. The same bytes
+/// are the plaintext of a sealed grant inside the control session. Control-codec plaintext
+/// starts with its version byte (1), so `isGrant(_:)` tells the two apart after opening.
 public struct BLECreditGrant: Equatable, Sendable {
     public static let version: UInt8 = 1
     public static let encodedLength = 10
+    /// Upper bound for a grant as sealed by the control session. Topspot's Noise envelope is
+    /// 27 bytes (1 kind + 10 + 16 tag); room for this much is reserved before sealing, so a
+    /// sealed grant always fits and no Noise nonce is spent on a message that is then dropped.
+    public static let maximumSealedLength = 64
 
     public let limit: UInt64
 
@@ -60,11 +100,14 @@ public struct BLECreditGrant: Equatable, Sendable {
         for byte in bytes[2...] { limit = limit << 8 | UInt64(byte) }
         return BLECreditGrant(limit: limit)
     }
+
+    /// Whether opened control plaintext is a sealed grant rather than a control-codec message.
+    public static func isGrant(_ plaintext: Data) -> Bool { plaintext.first == BLEControlKind.credit }
 }
 
 /// Bounds for one endpoint. Values are clamped so a data message always fits the window and
 /// the send buffer (otherwise it could never be sent), and the control queue always has room
-/// for one largest control message plus a credit grant.
+/// for one largest control message plus a credit grant, plaintext or sealed.
 public struct BLEFlowConfiguration: Equatable, Sendable {
     /// Largest data message, in payload bytes. Larger streams are split by `enqueueDataStream`.
     public let maximumDataMessageLength: Int
@@ -89,11 +132,15 @@ public struct BLEFlowConfiguration: Equatable, Sendable {
         self.maximumControlMessageLength = control
         self.controlQueueLimit = max(controlQueueLimit,
                                      BLEFlowConfiguration.worstCaseWireLength(control + 1)
-                                         + BLEFlowConfiguration.worstCaseWireLength(BLECreditGrant.encodedLength))
+                                         + BLEFlowConfiguration.worstCaseWireLength(BLEFlowConfiguration.largestGrantMessage))
         self.reassemblyTimeout = reassemblyTimeout
     }
 
-    /// Fragment bytes for an `length`-byte message at the smallest usable write length.
+    /// The longer of a plaintext grant and a sealed grant in its application envelope.
+    static let largestGrantMessage = max(BLECreditGrant.encodedLength, 1 + BLECreditGrant.maximumSealedLength)
+
+    /// Fragment bytes for an `length`-byte message at the smallest usable write length. No
+    /// larger write length needs more, so this bounds a message at any usable write length.
     static func worstCaseWireLength(_ length: Int) -> Int {
         let firstRoom = BLEFragmenter.minimumWriteLength - BLEFragmenter.firstHeaderLength
         let laterRoom = BLEFragmenter.minimumWriteLength - BLEFragmenter.continuationHeaderLength
@@ -177,11 +224,19 @@ private struct BLEFlowFIFO<Element: Sendable>: Sendable {
 /// - Pacing: `peekFragment()`/`commitFragment(_:)` (or `nextFragment()`) hand out one
 ///   fragment per "link can accept another" signal. Control fragments, grants included,
 ///   always go first (`BLEOutbox`).
-/// - Credit: each end grants the other a cumulative byte limit with `BLECreditGrant` on the
-///   control channel. A data message is released to the link only when it fits the credit,
-///   so this end never has more data outstanding than the peer granted. Grants follow
-///   application reads (`readData()`), so a slow reader stops the sender instead of growing
-///   memory. A peer that sends past its grant fails the endpoint.
+/// - Credit: each end grants the other a cumulative byte limit with `BLECreditGrant`. A data
+///   message is released to the link only when it fits the credit, so this end never has more
+///   data outstanding than the peer granted. Grants follow application reads (`readData()`),
+///   so a slow reader stops the sender instead of growing memory. A peer that sends past its
+///   grant fails the endpoint. How grants travel is the `BLECreditMode`: nothing before
+///   authentication, then sealed in the control session, or plaintext for an older peer.
+/// - Framing below encryption: fragments carry no authentication of their own. A forged,
+///   replayed or corrupted fragment can only (a) break framing or credit here, failing the
+///   endpoint, or (b) complete a message that the authenticated layer above refuses: a sealed
+///   control message or data record that does not open fails that session, and the apps then
+///   reset the link. It can never raise credit in sealed mode, grow a buffer past its bound,
+///   or deliver bytes the authenticated layer accepts. A plaintext grant in sealed mode fails
+///   the endpoint.
 /// - Bounds: unreleased data ≤ `sendBufferLimit`; released, unwritten data ≤ one message;
 ///   control fragments ≤ `controlQueueLimit`; partial reassembly ≤ one message per channel
 ///   and `reassemblyTimeout`; unread received data ≤ `receiveWindow`.
@@ -198,6 +253,13 @@ public struct BLEFlowEndpoint: Sendable {
 
     private var outbox: BLEOutbox
     private var reassembler: BLEReassembler
+
+    // Credit mode.
+    private let initialCreditMode: BLECreditMode
+    public private(set) var creditMode: BLECreditMode
+    /// Highest grant received before negotiation, applied only if negotiation allows it.
+    private var heldPlaintextLimit: UInt64?
+    private var heldSealedLimit: UInt64?
 
     // Sending half.
     private var pending = BLEFlowFIFO<Queued>()
@@ -227,9 +289,16 @@ public struct BLEFlowEndpoint: Sendable {
     /// Set by the first receive error. Data stops; control may still be sent (for a goodbye).
     public private(set) var failure: BLEFlowError?
 
-    /// A new endpoint owes the peer its initial grant, which is the first fragment it offers.
-    public init(configuration: BLEFlowConfiguration = BLEFlowConfiguration(), maximumWriteLength: Int) {
+    /// A new endpoint owes the peer its initial grant. In `plaintext` mode that grant is the
+    /// first fragment it offers; in `sealed` mode `sealedGrantDue()` returns it; while
+    /// `awaitingAuthentication` it waits for negotiation. `reset()` returns to the mode given
+    /// here. The default, `plaintext`, is the D12 behaviour for callers with no control
+    /// session; `ControlCentral` and `ControlPeripheral` always pass `awaitingAuthentication`.
+    public init(configuration: BLEFlowConfiguration = BLEFlowConfiguration(), maximumWriteLength: Int,
+                creditMode: BLECreditMode = .plaintext) {
         self.configuration = configuration
+        initialCreditMode = creditMode
+        self.creditMode = creditMode
         outbox = BLEOutbox(maximumWriteLength: max(BLEFragmenter.minimumWriteLength, maximumWriteLength),
                            dataByteLimit: BLEFlowConfiguration.worstCaseWireLength(configuration.maximumDataMessageLength),
                            controlByteLimit: configuration.controlQueueLimit)
@@ -246,7 +315,104 @@ public struct BLEFlowEndpoint: Sendable {
     /// Clears every queue, buffer, credit and counter. Both ends must reset together, which
     /// in practice means on link loss or reconnection.
     public mutating func reset() {
-        self = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: outbox.maximumWriteLength)
+        self = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: outbox.maximumWriteLength,
+                               creditMode: initialCreditMode)
+    }
+
+    // MARK: Credit negotiation
+
+    /// Fixes how grants travel, once the peer's capability advert has opened under the
+    /// authenticated control session: `sealed` when the peer advertised
+    /// `ControlFeatures.sealedCredit`, otherwise plaintext for an older peer. Only the first
+    /// call after `awaitingAuthentication` counts; later calls change nothing, so an advert
+    /// cannot downgrade a sealed link. A grant held from before negotiation is applied if the
+    /// chosen mode allows it, and a plaintext one is dropped under sealed credit. Returns
+    /// `.creditGranted` when a held grant raised this end's credit. Throws, failing the
+    /// endpoint, if the peer sealed a grant but did not advertise sealed credit.
+    @discardableResult
+    public mutating func negotiateCredit(sealed: Bool) throws -> BLEFlowInbound? {
+        guard failure == nil, creditMode == .awaitingAuthentication else { return nil }
+        let heldLimit = sealed ? heldSealedLimit : heldPlaintextLimit
+        if !sealed, heldSealedLimit != nil {
+            fail(.sealedCreditRefused)
+            throw BLEFlowError.sealedCreditRefused
+        }
+        creditMode = sealed ? .sealed : .plaintext
+        heldPlaintextLimit = nil
+        heldSealedLimit = nil
+        guard let limit = heldLimit, limit > creditLimit else { return nil }
+        creditLimit = limit
+        grantsReceived += 1
+        return .creditGranted
+    }
+
+    /// In sealed mode, the grant this end owes the peer now, for the caller to seal in the
+    /// control session and pass to `queueSealedGrant(_:sealed:)` straight away. nil when none
+    /// is owed, in any other mode, after a failure, or while the control queue lacks room for
+    /// a sealed grant (it stays owed; ask again on the next offer).
+    public mutating func sealedGrantDue() -> BLECreditGrant? {
+        guard creditMode == .sealed, grantOwed, failure == nil else { return nil }
+        let limit = consumedTotal + UInt64(configuration.receiveWindow)
+        guard limit > advertisedLimit else {
+            grantOwed = false
+            return nil
+        }
+        let room = BLEFlowConfiguration.worstCaseWireLength(1 + BLECreditGrant.maximumSealedLength)
+        guard outbox.queuedControlBytes + room <= configuration.controlQueueLimit else { return nil }
+        return BLECreditGrant(limit: limit)
+    }
+
+    /// Queues `sealed`, the control session's sealing of `grant.encoded()`, ahead of all data,
+    /// and counts `grant` as advertised. `grant` must be the one `sealedGrantDue()` just
+    /// returned. Sealing spent a control-session nonce, so anything that stops the sealed
+    /// grant from going out fails the endpoint and throws: the link must be reset.
+    public mutating func queueSealedGrant(_ grant: BLECreditGrant, sealed: Data) throws {
+        if let failure { throw failure }
+        let current = consumedTotal + UInt64(configuration.receiveWindow)
+        guard creditMode == .sealed, grant.limit > advertisedLimit, grant.limit <= current else {
+            fail(.sealedCreditRefused)
+            throw BLEFlowError.sealedCreditRefused
+        }
+        guard sealed.count <= BLECreditGrant.maximumSealedLength else {
+            fail(.sealedCreditTooLarge(sealed.count))
+            throw BLEFlowError.sealedCreditTooLarge(sealed.count)
+        }
+        var envelope = Data([BLEControlKind.application])
+        envelope.append(sealed)
+        guard (try? outbox.enqueue(envelope, on: .control)) == true else {
+            fail(.sealedCreditRefused)
+            throw BLEFlowError.sealedCreditRefused
+        }
+        advertisedLimit = grant.limit
+        if grant.limit == current { grantOwed = false }
+        grantsSent += 1
+    }
+
+    /// A grant that arrived sealed: the plaintext the control session opened, for which
+    /// `BLECreditGrant.isGrant` is true. Under sealed credit it raises this end's credit
+    /// (`.creditGranted`); a repeated or lower grant changes nothing (cumulative limits). Before
+    /// negotiation it is held. Under plaintext credit it fails the endpoint, as does a
+    /// malformed grant.
+    public mutating func receiveSealedGrant(_ plaintext: Data) throws -> BLEFlowInbound? {
+        if let failure { throw failure }
+        do {
+            let grant = try BLECreditGrant.decode(plaintext)
+            switch creditMode {
+            case .awaitingAuthentication:
+                heldSealedLimit = max(heldSealedLimit ?? 0, grant.limit)
+                return nil
+            case .plaintext:
+                throw BLEFlowError.sealedCreditRefused
+            case .sealed:
+                guard grant.limit > creditLimit else { return nil }
+                creditLimit = grant.limit
+                grantsReceived += 1
+                return .creditGranted
+            }
+        } catch let error as BLEFlowError {
+            fail(error)
+            throw error
+        }
     }
 
     // MARK: Sending
@@ -401,8 +567,9 @@ public struct BLEFlowEndpoint: Sendable {
         pendingBytes += message.count
     }
 
+    /// Plaintext grants are staged only in plaintext mode; sealed ones go through the caller.
     private mutating func stageGrant() {
-        guard grantOwed, failure == nil else { return }
+        guard creditMode == .plaintext, grantOwed, failure == nil else { return }
         let limit = consumedTotal + UInt64(configuration.receiveWindow)
         guard limit > advertisedLimit else {
             grantOwed = false
@@ -448,10 +615,20 @@ public struct BLEFlowEndpoint: Sendable {
             return .control(Data(message.dropFirst()))
         case BLEControlKind.credit:
             let grant = try BLECreditGrant.decode(message)
-            guard grant.limit > creditLimit else { return nil }
-            creditLimit = grant.limit
-            grantsReceived += 1
-            return .creditGranted
+            switch creditMode {
+            case .awaitingAuthentication:
+                // Unauthenticated: an older peer's initial grant, or a forgery. Applied only if
+                // negotiation finds an older peer; dropped under sealed credit.
+                heldPlaintextLimit = max(heldPlaintextLimit ?? 0, grant.limit)
+                return nil
+            case .sealed:
+                throw BLEFlowError.plaintextCreditRefused
+            case .plaintext:
+                guard grant.limit > creditLimit else { return nil }
+                creditLimit = grant.limit
+                grantsReceived += 1
+                return .creditGranted
+            }
         default:
             throw BLEFlowError.unknownControlKind(kind)
         }

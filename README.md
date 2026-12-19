@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · B2 — Bluetooth flow-control credit now travels inside the encrypted control session: no data credit before authentication, sealed grants once both ends support them, and plaintext grants refused after that, with plaintext kept only for older peers. Unencrypted fragment framing can at worst fail or stall a link. Written by a parallel worker and wired into both apps; CI result in the next record. Apple code not yet compiled.
+
 - 2026-12-19 · N1 — Completed the Xcode project spec, permission wording, Mac sandbox entitlements and privacy manifests for the Mac app, iPhone app and widget, with an App Store readiness page (docs/APPSTORE.md). A read-through of all Apple-only code fixed five likely compile errors and four app bugs: the Mac used the phone picker's current choice instead of the session's phone, a full Bluetooth backlog could bring a closed session back, revoking a phone did not tell the session, and Bluetooth data stayed marked active after Bluetooth control was lost. Nothing built yet; minimum versions raised to macOS 14.5 and iOS 17.5 to match the inherited package.
 
 - 2026-12-19 · S1 — Data links now confirm keys before they count: the Mac seals a fixed confirmation record right after the handshake, and the iPhone treats a peer Wi-Fi, USB or Bluetooth data link as ready only when it opens, with a deadline. A replayed handshake can no longer tie up a link, and the iPhone's USB listener holds several pending handshakes instead of the first connection. Wire format version 2. Written by a parallel worker; CI result in the next record. Apple code not yet compiled.

@@ -93,6 +93,40 @@ final class BLEFramingTests: XCTestCase {
         XCTAssertEqual(reassembler.bufferedBytes, 0)
     }
 
+    /// Framing carries no authentication of its own (docs/SECURITY.md gap 2): a continuation
+    /// injected with the right message ID cannot be told apart here. It can only fail the
+    /// message or complete one of exactly the declared length, whose content the authenticated
+    /// layer above then refuses; the partial message never grows past its declared length.
+    func testInjectedContinuationFailsOrCorruptsButNeverGrows() throws {
+        let genuine = payload(100)
+        let fragments = try BLEFragmenter.fragments(of: genuine, channel: .data, messageID: 9, maximumWriteLength: 20)
+        let forged = Data([BLEChannel.data.rawValue, 9]) + Data(repeating: 0xEE, count: 18)
+        for position in 1..<fragments.count {
+            var reassembler = BLEReassembler()
+            var result: Data?
+            var failed = false
+            for fragment in Array(fragments[..<position]) + [forged] + Array(fragments[position...]) {
+                do {
+                    if case (_, let message)? = try reassembler.accept(fragment, now: 0) {
+                        result = message
+                        break
+                    }
+                } catch {
+                    failed = true
+                    break
+                }
+                XCTAssertLessThanOrEqual(reassembler.bufferedBytes, genuine.count, "position \(position)")
+            }
+            if let result {
+                XCTAssertEqual(result.count, genuine.count, "position \(position)")
+                XCTAssertNotEqual(result, genuine, "position \(position)")
+            } else {
+                XCTAssertTrue(failed, "position \(position)")
+            }
+            XCTAssertEqual(reassembler.bufferedBytes, 0, "position \(position): nothing is left behind")
+        }
+    }
+
     func testDeclaredLengthIsBoundedBeforeBuffering() {
         var reassembler = BLEReassembler(maximumMessageLength: 1_000)
         XCTAssertThrowsError(try reassembler.accept(Data([0x81, 0, 0x03, 0xE9, 1, 2]), now: 0)) {

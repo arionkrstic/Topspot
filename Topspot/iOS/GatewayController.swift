@@ -267,6 +267,17 @@ final class GatewayController: ObservableObject {
             // The flow is failed and cannot recover without a reset of both ends.
             self?.endClientSession()
         }
+        // BLE credit grants travel sealed in the control session (B2.3). Not yet compiled.
+        peripheral.sealCredit = { [weak self] grant in self?.sealCreditGrant(grant) }
+    }
+
+    /// Seals a BLE credit grant in the client's control session (B2.3), or nil before it is
+    /// established or after a protocol failure. Runs inside the peripheral's write pump, so it
+    /// touches only `secure`. Not yet compiled.
+    private func sealCreditGrant(_ grant: Data) -> Data? {
+        guard !quarantined, var link = secure, link.isEstablished, let sealed = try? link.seal(grant) else { return nil }
+        secure = link
+        return sealed
     }
 
     private func beginControlSession() {
@@ -301,7 +312,13 @@ final class GatewayController: ObservableObject {
                 // Not running, revoked, or another Mac while a session is held: the
                 // machine did not take this peer, so it gets no control at all.
                 guard peer == gateway.client else { return endClientSession() }
+                // B2.3 (not yet compiled): sealed BLE credit grants go to the flow, and the Mac's
+                // advert decides whether grants travel sealed or, for an older Mac, in plaintext.
+                if BLECreditGrant.isGrant(plaintext) { return peripheral.receiveSealedCredit(plaintext) }
                 let message = try ControlCodec.decode(plaintext)
+                if case .capabilities(let advert) = message {
+                    peripheral.negotiateCredit(sealed: advert.features.contains(.sealedCredit))
+                }
                 if case .proposeMode(let proposal) = message { record(.proposal(proposal.mode, proposal.transport)) }
                 apply(gateway.handle(.received(message), now: now))
             }

@@ -2,6 +2,9 @@ import Foundation
 import XCTest
 import TopspotCore
 
+/// Credit mechanics (windows, stalls, backpressure, cancellation, failure) in plaintext credit
+/// mode, which older peers still use and whose bookkeeping sealed mode shares. Sealed credit,
+/// negotiation and the attacks they close are in `BLEFlowAuthTests`.
 final class BLEFlowTests: XCTestCase {
 
     private func payload(_ count: Int, seed: UInt8 = 0) -> Data {
@@ -29,8 +32,8 @@ final class BLEFlowTests: XCTestCase {
     /// A sender holding three 100-byte messages against a 200-byte window the receiver
     /// never reads: two are delivered, the third waits for credit.
     private func stalledPair() throws -> (sender: BLEFlowEndpoint, receiver: BLEFlowEndpoint) {
-        var sender = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
-        var receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
+        var sender = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
+        var receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
         for seed in 0..<3 { XCTAssertTrue(try sender.enqueueData(payload(100, seed: UInt8(seed)), now: 0)) }
 
         // No grant has reached the sender yet: only its own grant to the receiver moves.
@@ -66,8 +69,8 @@ final class BLEFlowTests: XCTestCase {
     }
 
     func testControlOvertakesADataMessageInFlight() throws {
-        var sender = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
-        var receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
+        var sender = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
+        var receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
         _ = try drain(&receiver, into: &sender, now: 0)
         _ = try drain(&sender, into: &receiver, now: 0)
         try sender.enqueueData(payload(100), now: 0)
@@ -102,7 +105,7 @@ final class BLEFlowTests: XCTestCase {
     }
 
     func testRepeatedOrStaleGrantIsIgnored() throws {
-        var sender = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
+        var sender = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
         let grant = { (limit: UInt64) in
             try BLEFragmenter.fragments(of: BLECreditGrant(limit: limit).encoded(), channel: .control,
                                         messageID: 0, maximumWriteLength: 20)[0]
@@ -116,8 +119,8 @@ final class BLEFlowTests: XCTestCase {
 
     func testSlowReaderProducesBackpressureWithBoundedMemory() throws {
         let config = BLEFlowConfiguration(maximumDataMessageLength: 100, receiveWindow: 200, sendBufferLimit: 300)
-        var sender = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20)
-        var receiver = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20)
+        var sender = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20, creditMode: .plaintext)
+        var receiver = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20, creditMode: .plaintext)
         _ = try drain(&receiver, into: &sender, now: 0)
 
         var accepted: [Data] = []
@@ -155,8 +158,8 @@ final class BLEFlowTests: XCTestCase {
 
     func testCancellationDropsUnsentDataAndFinishesTheMessageInFlight() throws {
         let config = BLEFlowConfiguration(maximumDataMessageLength: 100, receiveWindow: 1_000, sendBufferLimit: 1_000)
-        var sender = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20)
-        var receiver = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20)
+        var sender = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20, creditMode: .plaintext)
+        var receiver = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20, creditMode: .plaintext)
         _ = try drain(&receiver, into: &sender, now: 0)
         _ = try drain(&sender, into: &receiver, now: 0)
         for seed in 0..<3 { try sender.enqueueData(payload(100, seed: UInt8(seed)), now: 1) }
@@ -234,7 +237,7 @@ final class BLEFlowTests: XCTestCase {
             (Data([0x00]) + Data(repeating: 1, count: 4_097), .framing(.messageTooLarge(4_098))),
         ]
         for (message, expected) in cases {
-            var endpoint = BLEFlowEndpoint(configuration: small, maximumWriteLength: 185)
+            var endpoint = BLEFlowEndpoint(configuration: small, maximumWriteLength: 185, creditMode: .plaintext)
             let fragments = try BLEFragmenter.fragments(of: message, channel: .control, messageID: 0, maximumWriteLength: 185)
             var thrown: Error?
             for fragment in fragments {
@@ -248,7 +251,7 @@ final class BLEFlowTests: XCTestCase {
 
     func testDataViolationsAreRejected() throws {
         // Larger than this end accepts, though within the reassembly bound.
-        var receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 185)
+        var receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 185, creditMode: .plaintext)
         _ = receiver.nextFragment()  // stages a 200-byte grant
         let big = try BLEFragmenter.fragments(of: payload(150), channel: .data, messageID: 0, maximumWriteLength: 185)
         XCTAssertThrowsError(try receiver.receive(big[0], now: 0)) {
@@ -256,7 +259,7 @@ final class BLEFlowTests: XCTestCase {
         }
 
         // An empty data message would cost no credit, so it is refused.
-        receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 185)
+        receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 185, creditMode: .plaintext)
         _ = receiver.nextFragment()
         let empty = try BLEFragmenter.fragments(of: Data(), channel: .data, messageID: 0, maximumWriteLength: 185)[0]
         XCTAssertThrowsError(try receiver.receive(empty, now: 0)) {
@@ -264,7 +267,7 @@ final class BLEFlowTests: XCTestCase {
         }
 
         // A partial data message that ages out loses bytes the sender counted.
-        receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
+        receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
         _ = receiver.nextFragment()
         let parts = try BLEFragmenter.fragments(of: payload(50), channel: .data, messageID: 0, maximumWriteLength: 20)
         XCTAssertNil(try receiver.receive(parts[0], now: 0))
@@ -273,7 +276,7 @@ final class BLEFlowTests: XCTestCase {
         }
 
         // Framing violations fail the flow too.
-        receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
+        receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
         XCTAssertThrowsError(try receiver.receive(parts[1], now: 0)) {
             XCTAssertEqual($0 as? BLEFlowError, .framing(.continuationWithoutStart(.data)))
         }
@@ -281,7 +284,7 @@ final class BLEFlowTests: XCTestCase {
     }
 
     func testLocalSizeLimits() throws {
-        var endpoint = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
+        var endpoint = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
         XCTAssertThrowsError(try endpoint.enqueueData(Data(), now: 0)) {
             XCTAssertEqual($0 as? BLEFlowError, .emptyDataMessage)
         }
@@ -299,7 +302,7 @@ final class BLEFlowTests: XCTestCase {
     }
 
     func testPeekAllowsARefusedWriteToBeRetried() throws {
-        var endpoint = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20)
+        var endpoint = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
         let grant = try XCTUnwrap(endpoint.peekFragment())
         XCTAssertEqual(endpoint.peekFragment(), grant, "peeking twice offers the same fragment")
         XCTAssertFalse(endpoint.commitFragment(Data([0x40, 0])), "only the offered fragment can be committed")
@@ -311,8 +314,8 @@ final class BLEFlowTests: XCTestCase {
     func testBackToBackEndpointsDeliverExactBytesBothWays() throws {
         for writeLength in [20, 185] {
             let config = BLEFlowConfiguration(maximumDataMessageLength: 300, receiveWindow: 1_000, sendBufferLimit: 2_000)
-            var mac = BLEFlowEndpoint(configuration: config, maximumWriteLength: writeLength)
-            var phone = BLEFlowEndpoint(configuration: config, maximumWriteLength: writeLength)
+            var mac = BLEFlowEndpoint(configuration: config, maximumWriteLength: writeLength, creditMode: .plaintext)
+            var phone = BLEFlowEndpoint(configuration: config, maximumWriteLength: writeLength, creditMode: .plaintext)
             let upstream = payload(20_000, seed: 1)
             let downstream = payload(15_000, seed: 2)
             var upOffset = 0
