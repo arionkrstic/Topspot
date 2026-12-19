@@ -338,6 +338,8 @@ Round 12, run 50460842294: base 24be9b6 against HEAD 242ac15 (core pass four, da
 
 Round 13, run 50463224044: base 3eec113 against HEAD c214ac0 (trace third pass and heartbeat change; no data-path code changed). No case beyond ±10%; the large stream rows read −3.6% to −6.3% and codec 65519 B −3.7% while codec 1024 B was +3.1%, which is within the noise seen on the no-change run above. This runner was the fastest so far (noise seal 64 B 48.9 MB/s).
 
+Round 14, run 50466743823: base a85d299 against HEAD a527234 (receive path third pass #19–#21, dead-code sweep). `stream send+receive 262144/16384` +11.1%, flagged faster in every run (639.79 to 710.85 MB/s, spreads 8% and 1%): the first change the tool confirms. `65536/1448` moved +0.3%, so the forecast gain for small reads did not show; per-read overhead there is dominated by other work. Large noise rows +2.9% to +4.6%, everything else within ±1.6%. #19 and #20 stay.
+
 To fill from real runs, with commit, machine and toolchain per column. "Before" is the P2.1 parent with the same benchmark source (built by hand, above); Linux CI "after" is the dfc89ae column.
 
 | Case | Parameter | Mac before MB/s | Mac after MB/s | Linux CI before MB/s |

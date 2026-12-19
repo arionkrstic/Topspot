@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 539 tests on round 14, first time. The same-runner benchmark confirmed the receive-path change: a 256 KiB stream read in 16 KiB pieces is 11% faster in every paired run. Reads in small 1448-byte pieces did not change, and nothing got slower.
+
 - 2026-12-19 · B2 — Fixed a bug in both apps that would have broken the encrypted Bluetooth data link after its second message: each send kept a copy of what it had already sent and would have sent it again. Bluetooth data also no longer copies a partly received record on every read. Found while applying a receive-path note; not yet built.
 
 - 2026-12-19 · P2 — When encrypted data arrives in small pieces, the receiving side now copies each piece once and stops reserving and releasing large memory blocks for every split record, with six new tests that compare it piece by piece against a simple reference reader. A sweep for unused code found the code already lean and removed four small leftovers. The notes on code shrinking are now a fifth of their old length. Not yet compiled; CI and the benchmark comparison next.

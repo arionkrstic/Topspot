@@ -481,3 +481,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Traced by reading SecureStreamSession (struct; `takeOutput` resets `output` with defer) and the app call sites at 59ba374, 3d82756, b2f1fcf and 0b9f775. Not compiled (Apple-only); no Linux test can reach these app paths.
 - Blockers: Xcode build; a device trial that sends more than one BLE data message.
 - Next: B2.2 BLE data trial on devices must carry many messages in a row with no data-link failure.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 14 and recorded its A/B table in docs/EFFICIENCY.md#measurements.
+- Evidence: Run 50466743823 on a527234: Executed 539 tests, with 0 failures (533 + 6 StreamReceivePathTests). A/B base a85d299: stream send+receive 262144/16384 +11.1% flagged faster in every run (639.79 to 710.85 MB/s); 65536/1448 +0.3%; no case slower beyond 1%. 8311279 (apps only) does not trigger CI.
+- Blockers: None.
+- Next: Round 15.
