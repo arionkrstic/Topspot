@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Network
+import PassthroughCore
 import TopspotBluetooth
 import TopspotCore
 import TopspotNetwork
@@ -9,8 +10,11 @@ import TopspotSecurity
 /// The Mac side of Topspot: Bluetooth control, pairing and data links, driven by
 /// `SessionDriver`. Everything runs on the main queue; control traffic is small.
 ///
-/// Status: not yet compiled on an Apple SDK. The loopback SOCKS proxy that would carry
-/// application traffic over the established data link is not wired yet (W1.2).
+/// Applications reach the iPhone through `LocalProxy` on 127.0.0.1:17890, carried by the
+/// inherited `Mux` over the active authenticated data link.
+///
+/// Status: not yet compiled on an Apple SDK. A transport change currently starts a new
+/// mux, which resets open streams; resuming them is M1 (D09).
 final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdapter, WakeScheduler {
     @Published private(set) var status: SessionStatus = .stopped
     @Published private(set) var mode: DataMode = .auto
@@ -28,6 +32,11 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var gatewayDevice: UUID?
     private var dataLinks: [TransportKind: SecureConnection] = [:]
     private var bleData: SecureStreamSession?
+    private var streams: [TransportKind: RecordByteStream] = [:]
+    private var mux: Mux?
+    private var muxTransport: TransportKind?
+    private let proxy = LocalProxy()
+    private let muxQueue = DispatchQueue(label: "topspot.mux")
     private var pairing: (initiator: PairingInitiator, confirmation: PairingConfirmation?)?
     private var pairingMode = false
 
@@ -51,7 +60,11 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         driver.post(.userConnect(phone))
     }
 
-    func disconnect() { driver.post(.userDisconnect) }
+    func disconnect() {
+        driver.post(.userDisconnect)
+        retireMux()
+        proxy.stop()
+    }
 
     func select(_ newMode: DataMode) {
         mode = newMode
@@ -186,6 +199,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 }
                 let link = SecureConnection(connection: connection, session: session, queue: .main)
                 self.dataLinks[.peerWiFi] = link
+                self.streams[.peerWiFi] = RecordByteStream(sendRecord: { [weak link] bytes in
+                    DispatchQueue.main.async { link?.send(bytes) }
+                    return link != nil
+                }, closeLink: { [weak link] in DispatchQueue.main.async { link?.close() } })
                 link.onEvent = { [weak self] event in self?.dataEvent(event, kind: .peerWiFi) }
                 link.start()
             }
@@ -198,6 +215,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             }
             _ = try? central.send(session.takeOutput(), on: .data)
             bleData = session
+            streams[.bluetooth] = RecordByteStream(sendRecord: { [weak self] bytes in
+                DispatchQueue.main.async { self?.sendBluetoothData(bytes) }
+                return true
+            }, closeLink: { [weak self] in DispatchQueue.main.async { self?.closeData(.bluetooth) } })
         case .usb:
             // Needs the usbmuxd device ID from the inherited USBMuxWatcher, which lives in
             // PhoneTransport and still pulls iroh through its package (N1). Reported honestly.
@@ -215,16 +236,54 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         case .usb:
             dataLinks.removeValue(forKey: .usb)?.close()
         }
+        streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
+        if muxTransport == kind { retireMux() }
+    }
+
+    /// Runs the mux on the newly ready link. The previous link's mux ends (M1 will resume
+    /// its streams instead), after the new link is ready: make before break.
+    private func attachMux(to kind: TransportKind) {
+        guard let stream = streams[kind] else { return }
+        retireMux()
+        let newMux = Mux(transport: stream, isOpener: true, queue: muxQueue)
+        newMux.onClose = { [weak self] _ in DispatchQueue.main.async { if self?.muxTransport == kind { self?.retireMux() } } }
+        newMux.start()
+        mux = newMux
+        muxTransport = kind
+        proxy.mux = newMux
+        try? proxy.start()
+    }
+
+    private func retireMux() {
+        mux?.close()
+        mux = nil
+        muxTransport = nil
+        proxy.mux = nil
+    }
+
+    private func sendBluetoothData(_ bytes: Data) {
+        guard var session = bleData else { return }
+        do {
+            try session.send(bytes)
+            bleData = session
+            _ = try central.send(session.takeOutput(), on: .data)
+        } catch {
+            closeData(.bluetooth)
+            driver.post(.dataFailed(.bluetooth))
+        }
     }
 
     private func dataEvent(_ event: PeerWiFiLinkEvent, kind: TransportKind) {
         switch event {
         case .ready:
             driver.post(.dataReady(kind))
+            if driver.machine.active == kind { attachMux(to: kind) }
         case .pathRejected, .closed:
+            streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
+            if muxTransport == kind { retireMux() }
             if dataLinks.removeValue(forKey: kind) != nil { driver.post(.dataFailed(kind)) }
-        case .data:
-            break  // Proxy payload: wired with the loopback SOCKS front end (W1.2).
+        case .data(let bytes):
+            streams[kind]?.deliver(bytes)
         }
     }
 
@@ -232,11 +291,15 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         guard var session = bleData else { return }
         do {
             let wasEstablished = session.isEstablished
-            _ = try session.receive(bytes)
+            let records = try session.receive(bytes)
             let output = session.takeOutput()
             if !output.isEmpty { _ = try? central.send(output, on: .data) }
             bleData = session
-            if !wasEstablished && session.isEstablished { driver.post(.dataReady(.bluetooth)) }
+            if !wasEstablished && session.isEstablished {
+                driver.post(.dataReady(.bluetooth))
+                if driver.machine.active == .bluetooth { attachMux(to: .bluetooth) }
+            }
+            records.forEach { streams[.bluetooth]?.deliver($0) }
         } catch {
             bleData = nil
             driver.post(.dataFailed(.bluetooth))

@@ -21,6 +21,10 @@ settings:
 packages:
   TopspotCore:
     path: Packages/TopspotCore
+  # Inherited SOCKS5, Mux, Splice and ByteStream. Its manifest still declares iroh-ffi,
+  # so Xcode resolves that package, but only PassthroughCore is linked (no IrohLib).
+  PassthroughCore:
+    path: Packages/PassthroughCore
 
 targets:
   TopspotMac:
@@ -28,7 +32,10 @@ targets:
     platform: macOS
     sources:
       - path: Topspot/macOS
+      - path: Topspot/Shared
     dependencies:
+      - package: PassthroughCore
+        product: PassthroughCore
       - package: TopspotCore
         product: TopspotCore
       - package: TopspotCore
@@ -62,7 +69,10 @@ targets:
     platform: iOS
     sources:
       - path: Topspot/iOS
+      - path: Topspot/Shared
     dependencies:
+      - package: PassthroughCore
+        product: PassthroughCore
       - package: TopspotCore
         product: TopspotCore
       - package: TopspotCore

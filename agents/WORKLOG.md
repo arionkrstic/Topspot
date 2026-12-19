@@ -145,3 +145,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Not compiled; no brightness, crash-recovery or energy measurement.
 - Blockers: Apple toolchain and a device for P1.2.
 - Next: Device check of restoration paths and energy versus genuine lock.
+
+## 2026-12-19 · W1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Wired the data plane end to end in source. Added RecordByteStream (the inherited ByteStream over a sealed Topspot link) and the Mac LocalProxy (loopback 127.0.0.1:17890, one mux stream per application connection, byte counters). The Mac runs the inherited Mux over the active link after it is ready and retires the old one; the iPhone runs a Mux per bound link and passes only port 7890 streams to the inherited SOCKS5Server. Modified SOCKS5.swift with two opt-in options, listens (no loopback listener, so no other iPhone app can use the proxy) and strictCellular (cellular required on every outbound socket, no Wi-Fi fallback); defaults unchanged and the file is marked. Topspot.yml now links the PassthroughCore product only; iroh-ffi is resolved by its manifest but not linked.
+- Evidence: Topspot.yml parses as YAML. None of the app files or the SOCKS5 change has been compiled: PassthroughCore and the apps need an Apple toolchain. Linux CI covers only the Topspot packages.
+- Blockers: Apple compile; device run for the first HTTPS fetch over AWDL with Personal Hotspot off; mux resume across links (M1).
+- Next: Commit, confirm Linux CI unaffected, then write the exact hardware procedure for the first W1 demonstration in evidence/.

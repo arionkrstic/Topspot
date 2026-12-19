@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Network
+import PassthroughCore
 import TopspotBluetooth
 import TopspotCore
 import TopspotNetwork
@@ -9,8 +10,12 @@ import TopspotSecurity
 /// The iPhone gateway: advertises over Bluetooth, authenticates paired Macs, answers
 /// mode proposals and accepts only the data path it armed. Runs on the main queue.
 ///
-/// Status: not yet compiled on an Apple SDK. Forwarding the decrypted data link into
-/// cellular-bound sockets (the inherited SOCKS5 egress) is not wired yet (W1.2).
+/// Each bound data link carries the inherited `Mux`; every stream the Mac opens goes to
+/// the inherited `SOCKS5Server`, configured with no listener of its own and strict
+/// cellular egress, so the only way in is an authenticated Topspot link and traffic
+/// never leaves over Wi-Fi.
+///
+/// Status: not yet compiled on an Apple SDK.
 final class GatewayController: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var status: GatewaySessionStatus = .stopped
@@ -29,6 +34,17 @@ final class GatewayController: ObservableObject {
     private var secure: SecureControlResponder?
     private var dataLinks: [TransportKind: SecureConnection] = [:]
     private var bleData: SecureStreamSession?
+    private var streams: [TransportKind: RecordByteStream] = [:]
+    private var muxes: [TransportKind: Mux] = [:]
+    private let muxQueue = DispatchQueue(label: "topspot.gateway.mux")
+    private lazy var socks: SOCKS5Server = {
+        var configuration = SOCKS5Server.Configuration()
+        configuration.listens = false
+        configuration.loopbackOnly = true
+        configuration.strictCellular = true
+        configuration.refuseLocalDestinations = true
+        return SOCKS5Server(configuration: configuration, authenticator: nil)
+    }()
     private var window = PairingWindow()
     private var pairing: (responder: PairingResponder, confirmation: PairingConfirmation?)?
 
@@ -57,6 +73,7 @@ final class GatewayController: ObservableObject {
         // iOS exposes no public signal for a cable to a Mac; the Mac detects it through
         // usbmuxd and USB is used only when the user selects it there.
         apply(gateway.handle(.usbAttachment(true), now: now))
+        try? socks.start()
         apply(gateway.handle(.userStart, now: now))
         running = true
     }
@@ -65,6 +82,7 @@ final class GatewayController: ObservableObject {
     func stop() {
         apply(gateway.handle(.userStop, now: now))
         secure = nil
+        socks.stop()
         running = false
     }
 
@@ -192,29 +210,57 @@ final class GatewayController: ObservableObject {
             try? usbListener.start()
         case .bluetooth:
             bleData = makeSession()
+            streams[.bluetooth] = RecordByteStream(sendRecord: { [weak self] bytes in
+                DispatchQueue.main.async { self?.sendBluetoothData(bytes) }
+                return true
+            }, closeLink: { [weak self] in DispatchQueue.main.async { self?.close(.bluetooth) } })
         }
     }
 
     private func attach(_ connection: NWConnection, session: SecureStreamSession, kind: TransportKind, start: Bool) {
         let link = SecureConnection(connection: connection, session: session, queue: .main)
         dataLinks[kind] = link
+        streams[kind] = RecordByteStream(sendRecord: { [weak link] bytes in
+            DispatchQueue.main.async { link?.send(bytes) }
+            return link != nil
+        }, closeLink: { [weak link] in DispatchQueue.main.async { link?.close() } })
         link.onEvent = { [weak self] event in
             guard let self else { return }
             switch event {
             case .ready:
                 self.apply(self.gateway.handle(.dataLinkBound(kind), now: self.now))
+                if self.gateway.active == kind { self.startMux(on: kind) }
             case .pathRejected, .closed:
+                self.endMux(on: kind)
                 if self.dataLinks.removeValue(forKey: kind) != nil {
                     self.apply(self.gateway.handle(.dataLinkClosed(kind), now: self.now))
                 }
-            case .data:
-                break  // Into the inherited mux and SOCKS5 cellular egress (W1.2).
+            case .data(let bytes):
+                self.streams[kind]?.deliver(bytes)
             }
         }
         if start { link.start() }
     }
 
+    private func startMux(on kind: TransportKind) {
+        guard let stream = streams[kind] else { return }
+        let mux = Mux(transport: stream, isOpener: false, queue: muxQueue)
+        mux.onOpen = { [weak self] port, muxStream in
+            // The Mac may only reach the SOCKS port; anything else is refused.
+            guard port == LocalProxySOCKS.port, let self else { muxStream.cancel(); return }
+            self.socks.accept(muxStream)
+        }
+        mux.start()
+        muxes[kind] = mux
+    }
+
+    private func endMux(on kind: TransportKind) {
+        streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
+        muxes.removeValue(forKey: kind)?.close()
+    }
+
     private func close(_ kind: TransportKind) {
+        endMux(on: kind)
         switch kind {
         case .peerWiFi: dialer.stop()
         case .usb: usbListener.stop()
@@ -227,15 +273,29 @@ final class GatewayController: ObservableObject {
         guard var session = bleData else { return }
         do {
             let wasEstablished = session.isEstablished
-            _ = try session.receive(bytes)
+            let records = try session.receive(bytes)
             let output = session.takeOutput()
             if !output.isEmpty { _ = try? peripheral.send(output, on: .data) }
             bleData = session
             if !wasEstablished && session.isEstablished {
                 apply(gateway.handle(.dataLinkBound(.bluetooth), now: now))
+                if gateway.active == .bluetooth { startMux(on: .bluetooth) }
             }
+            records.forEach { streams[.bluetooth]?.deliver($0) }
         } catch {
             bleData = nil
+            apply(gateway.handle(.dataLinkClosed(.bluetooth), now: now))
+        }
+    }
+
+    private func sendBluetoothData(_ bytes: Data) {
+        guard var session = bleData else { return }
+        do {
+            try session.send(bytes)
+            bleData = session
+            _ = try peripheral.send(session.takeOutput(), on: .data)
+        } catch {
+            close(.bluetooth)
             apply(gateway.handle(.dataLinkClosed(.bluetooth), now: now))
         }
     }
@@ -302,4 +362,9 @@ final class GatewayController: ObservableObject {
         pairingMessage = message
         if !running { peripheral.stopAdvertising() }
     }
+}
+
+/// The only mux port the gateway serves: its SOCKS5 server.
+enum LocalProxySOCKS {
+    static let port: UInt16 = 7890
 }

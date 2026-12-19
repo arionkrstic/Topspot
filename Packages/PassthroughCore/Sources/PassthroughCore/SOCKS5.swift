@@ -1,3 +1,5 @@
+// Modified for Topspot (2026-12-19): adds the `listens` and `strictCellular`
+// configuration options. Defaults keep the upstream Passthrough behavior.
 import Foundation
 import Network
 
@@ -180,6 +182,12 @@ public final class SOCKS5Server: @unchecked Sendable {
         public var loopbackOnly = true
         /// Use cellular, unless the phone is on Wi-Fi (see `Egress.wifi`).
         public var cellularOnly = false
+        /// Topspot: when false, no loopback listener is opened; streams arrive only
+        /// through `accept(_:)` from an authenticated data link.
+        public var listens = true
+        /// Topspot: every outbound socket requires the cellular interface, with no
+        /// fallback to Wi-Fi or any other network. Connections wait or fail instead.
+        public var strictCellular = false
         public var allowUDP = true
         public var udpIdleTimeout: TimeInterval = 60
         /// Destination ports whose UDP flows are a question and its answer
@@ -275,6 +283,11 @@ public final class SOCKS5Server: @unchecked Sendable {
         try stateQueue.sync {
             guard !isRunning else { return }
             listeners = []
+            guard configuration.listens else {
+                isRunning = true
+                startEgressMonitors()
+                return
+            }
             var lastError: Error?
             let hosts: [NWEndpoint.Host?] = configuration.loopbackOnly ? [.ipv4(.loopback), .ipv6(.loopback)] : [nil]
             for host in hosts {
@@ -464,7 +477,9 @@ public final class SOCKS5Server: @unchecked Sendable {
         } else {
             params = NWParameters.udp
         }
-        if configuration.cellularOnly, egress == .cellular {
+        if configuration.strictCellular {
+            params.requiredInterfaceType = .cellular
+        } else if configuration.cellularOnly, egress == .cellular {
             params.requiredInterfaceType = .cellular
         }
         params.preferNoProxies = true

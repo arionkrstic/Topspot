@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1 — Wired the data plane in source: Mac apps use a loopback SOCKS proxy, carried by the inherited mux over the authenticated link, to the iPhone's SOCKS server with strict cellular egress and no listener of its own. Not yet compiled or run on devices.
+
 - 2026-12-19 · N1 — Added a separate Topspot Xcode project with Mac and iPhone apps that link only Topspot code: Bluetooth control, pairing with code confirmation, encrypted links and status. Not yet compiled; app traffic not forwarded yet.
 
 - 2026-12-19 · P1 — Added an explicit Pocket Mode screen with an unlocked warning and brightness and idle restoration. Not yet compiled or measured.
