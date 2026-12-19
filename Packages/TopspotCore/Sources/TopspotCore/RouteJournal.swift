@@ -207,7 +207,12 @@ public struct RouteJournal: Equatable, Sendable {
     @discardableResult
     public mutating func record(_ target: JournalTarget, prior: JournalValue?, applied: JournalValue?) throws -> JournalEntry {
         guard entries.count < Self.maximumEntries else { throw RouteJournalError.tooManyEntries(entries.count + 1) }
-        let entry = JournalEntry(sequence: (entries.last?.sequence ?? 0) + 1, target: target, prior: prior, applied: applied)
+        // A decoded journal may end at sequence UInt64.max (`decode` only requires increasing
+        // sequences), and `+ 1` then trapped on overflow. Refused instead: no later sequence
+        // exists. Failing input: DecoderFuzzTests.testRouteJournalAtTheLastSequenceRefusesAnotherRecord.
+        let last = entries.last?.sequence ?? 0
+        guard last < UInt64.max else { throw RouteJournalError.sequenceNotIncreasing(last) }
+        let entry = JournalEntry(sequence: last + 1, target: target, prior: prior, applied: applied)
         try Self.validate(entry)
         entries.append(entry)
         return entry

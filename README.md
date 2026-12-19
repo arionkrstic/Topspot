@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · S1 — Checked every part of the code that reads data from the other device or from storage, so damaged or hostile data is refused instead of crashing; found and fixed one case (a saved routing record at its largest possible number) and added 23 automated checks. The automatic test run now also reports how much of the shared code the tests exercise, file by file, worst first; it only reports and never blocks. Not yet compiled; CI next.
+
 - 2026-12-19 · S1 — CI passed with 663 tests on round 22, first time, with no speed change. The work board's next steps now list the first Mac build, the device checks owed and the one open design decision (R10).
 
 - 2026-12-19 · S1 — If the Mac reconnects over Bluetooth before the iPhone notices the old connection ended, the iPhone's Bluetooth layer now starts the new connection clean instead of carrying leftovers that could break it. A suspected ordering problem between sending and receiving was traced and cannot happen. The counter-limit security check (gap 5) is now recorded as tested. Core test code is 58 lines shorter with all 466 core tests kept. Not yet compiled; CI next.

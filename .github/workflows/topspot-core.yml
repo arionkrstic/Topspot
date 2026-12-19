@@ -4,10 +4,10 @@ name: TopspotCore tests
 on:
   push:
     branches: [main, 'claude/**', 'feature/**']
-    paths: ['Packages/TopspotCore/**', '.github/workflows/topspot-core.yml', 'tools/bench-*']
+    paths: ['Packages/TopspotCore/**', '.github/workflows/topspot-core.yml', 'tools/bench-*', 'tools/coverage-*']
   pull_request:
     branches: [main]
-    paths: ['Packages/TopspotCore/**', '.github/workflows/topspot-core.yml', 'tools/bench-*']
+    paths: ['Packages/TopspotCore/**', '.github/workflows/topspot-core.yml', 'tools/bench-*', 'tools/coverage-*']
 permissions:
   contents: read
 jobs:
@@ -22,8 +22,24 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: swift --version
+      # Coverage only adds profile counters to this debug build: the same tests run in the same
+      # order with the same filters, and a failing test still fails this step (docs/COVERAGE.md).
       - name: Test
-        run: swift test --package-path Packages/TopspotCore
+        run: swift test --enable-code-coverage --package-path Packages/TopspotCore
+      # Line and function coverage of Sources/ from the profile the Test step wrote, lowest first,
+      # in the log and the run summary. Information only: missing tooling prints a note.
+      - name: Coverage
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          command -v python3 >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 >/dev/null; } || true
+          if command -v python3 >/dev/null; then
+            python3 tools/coverage-summary.py --package-path Packages/TopspotCore
+          else
+            echo "coverage: skipped, python3 is not available in this image"
+          fi
       # P2.1: data-path throughput on this runner. Shared runners differ by about 30% between
       # runs, so a single run is a smoke test (every byte must arrive), not a comparison.
       - name: Benchmark
