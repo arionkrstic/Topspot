@@ -41,3 +41,51 @@ public struct RetryBackoff: Equatable, Sendable {
 
     public mutating func reset() { attempts = 0 }
 }
+
+/// Deadline arithmetic shared by the session and gateway machines (P2.2).
+public enum Deadline {
+    /// `value` clamped to `range`. A value that is not finite counts as the upper bound, so no
+    /// configuration can wait forever.
+    public static func clamped(_ value: TimeInterval, to range: ClosedRange<TimeInterval>) -> TimeInterval {
+        guard value.isFinite else { return range.upperBound }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    /// The earliest of `times`, ignoring nils; nil when every one is nil.
+    public static func earliest(_ times: TimeInterval?...) -> TimeInterval? {
+        times.compactMap { $0 }.min()
+    }
+}
+
+/// Coalesces a machine's deadlines into one wake (P2.2).
+///
+/// A machine computes, from its state, the earliest deadline a `tick` would act on, and passes
+/// it here after every event. A wake is requested only when that time differs from the one
+/// already requested, so each event adds at most one wake, a deadline that coincides with the
+/// pending wake adds none, and after a tick the next deadline is requested once. When nothing is
+/// pending the plan forgets its wake: a wake that still fires finds nothing to do, because
+/// `tick` is idempotent when nothing is due.
+///
+/// This is correct whether the adapter's scheduler keeps every wake or lets a later request
+/// supersede an earlier one (`WakeScheduler`): the most recent request is always the earliest
+/// pending deadline, and the tick it causes requests the next one. Superseding removes the
+/// stale wakes of deadlines that were met early (an authentication, an answered proposal, a
+/// ready path), so it is the recommended scheduler (docs/POWER.md).
+public struct WakePlan: Equatable, Sendable {
+    /// The wake last requested for the earliest pending deadline; nil when none is pending.
+    public private(set) var requested: TimeInterval?
+
+    public init() {}
+
+    /// Takes the machine's earliest pending deadline after an event. Returns the time of the one
+    /// wake to request, or nil when the wake already requested covers it or nothing is pending.
+    public mutating func update(earliest: TimeInterval?) -> TimeInterval? {
+        guard let earliest else {
+            requested = nil
+            return nil
+        }
+        guard earliest != requested else { return nil }
+        requested = earliest
+        return earliest
+    }
+}

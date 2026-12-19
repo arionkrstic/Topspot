@@ -125,23 +125,27 @@ final class ControlDeadlineTests: XCTestCase {
     }
 
     /// Live data keeps the grace window from the first loss through reconnections that time out.
+    /// P2.2: each step requests one wake, for the earliest deadline; the grace window's end at 40
+    /// is requested whenever it becomes the earliest, so it is never missed.
     func testGraceRunsFromTheFirstLossThroughAuthenticationTimeouts() {
         var machine = makeMachine()
         machine.establishControl()
         machine.acceptPendingAndReady()
         XCTAssertEqual(machine.active, .peerWiFi)
-        XCTAssertEqual(machine.handle(.controlLost, now: 10), [.wake(at: 40), .wake(at: 11)])
-        XCTAssertEqual(machine.handle(.tick, now: 11), [.connectControl(phone)])
+        XCTAssertEqual(machine.handle(.controlLost, now: 10), [.wake(at: 11)], "recovery first; grace ends at 40")
+        XCTAssertEqual(machine.handle(.tick, now: 11), [.connectControl(phone), .wake(at: 40)])
         _ = machine.handle(.controlConnected(phone), now: 11)
-        XCTAssertEqual(machine.handle(.tick, now: 21), [.disconnectControl, .wake(at: 40), .wake(at: 22.5)])
+        XCTAssertEqual(machine.handle(.tick, now: 21), [.disconnectControl, .wake(at: 22.5)])
         XCTAssertEqual(machine.status, .controlRecovering(dataStillFlowing: .peerWiFi, attempt: 2))
 
-        XCTAssertEqual(machine.handle(.tick, now: 22.5), [.connectControl(phone)])
+        XCTAssertEqual(machine.handle(.tick, now: 22.5), [.connectControl(phone), .wake(at: 40)])
         _ = machine.handle(.controlConnected(phone), now: 22.5)
         XCTAssertEqual(machine.handle(.tick, now: 32.5).first, .disconnectControl)
-        XCTAssertEqual(machine.handle(.tick, now: 35.5), [.connectControl(phone)])
-        _ = machine.handle(.controlConnected(phone), now: 35.5)
-        XCTAssertEqual(machine.handle(.tick, now: 40), [.closeData(.peerWiFi)], "grace from the first loss at 10")
+        XCTAssertEqual(machine.handle(.tick, now: 35.5), [.connectControl(phone), .wake(at: 40)])
+        // The authentication deadline at 45.5 is later than the wake already requested for 40.
+        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 35.5), [.authenticate(phone)])
+        XCTAssertEqual(machine.handle(.tick, now: 40), [.closeData(.peerWiFi), .wake(at: 45.5)],
+                       "grace from the first loss at 10; the authentication deadline is next")
         XCTAssertNil(machine.active)
         XCTAssertFalse(machine.status.hasInternet)
         XCTAssertEqual(machine.authenticationTimeouts, 2)

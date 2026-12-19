@@ -61,6 +61,9 @@ public enum GatewaySessionStatus: Equatable, Sendable {
 /// (D1.6) is disconnected and handled as a control loss, and counted in
 /// `authenticationTimeouts`, so a central that connects and never finishes the Noise
 /// handshake cannot hold the gateway; a pairing exchange suspends this deadline.
+/// Every deadline is met by one coalesced wake (P2.2): after each event the machine requests at
+/// most one `.wake(at:)`, for `nextDeadline`, and only when it differs from the wake already
+/// requested; `tick` does nothing when no deadline is due.
 public struct GatewayMachine: Sendable {
     public private(set) var pairedClients: Set<PeerID>
     public private(set) var localTransports: Set<TransportKind>
@@ -106,6 +109,8 @@ public struct GatewayMachine: Sendable {
     /// link that reconnects during the grace window inherits nothing until it authenticates
     /// again, so neither its messages nor a data link count before then.
     private var authenticated = false
+    /// The one wake requested for the earliest deadline (P2.2).
+    private var wakePlan = WakePlan()
 
     public init(pairedClients: Set<PeerID>, localTransports: Set<TransportKind>, controlLossGrace: TimeInterval = 30,
                 demand: GatewayDemandConfiguration = GatewayDemandConfiguration(),
@@ -128,7 +133,38 @@ public struct GatewayMachine: Sendable {
         return .clientConnected(client)
     }
 
+    /// The earliest time a `tick` has work to do, from state alone (P2.2): the armed path's
+    /// setup deadline, the authentication deadline unless a pairing exchange holds the link, and
+    /// the end of the control-loss grace window.
+    public var nextDeadline: TimeInterval? {
+        let setup: TimeInterval? = armed == nil ? nil : armedDeadline
+        let waiting = running && controlUp && !authenticated && !pairingInProgress
+        let authentication: TimeInterval? = waiting ? authenticationDeadline : nil
+        let graceEnd: TimeInterval? = controlLostAt.map { $0 + controlLossGrace }
+        return Deadline.earliest(setup, authentication, graceEnd)
+    }
+
+    /// The wake last requested for `nextDeadline`; nil when nothing is pending.
+    public var scheduledWake: TimeInterval? { wakePlan.requested }
+
+    /// How often the app should sample demand now (P2.2): `GatewayDemand`'s recommendation while
+    /// reports go to an authenticated client that asked for them, otherwise its idle interval,
+    /// because no report can be sent. The app may sample faster for its own display.
+    public var recommendedSampleInterval: TimeInterval {
+        guard running, controlUp, authenticated, client != nil, clientFeatures.contains(.gatewayDemand) else {
+            return demand.configuration.idleInterval
+        }
+        return demand.recommendedInterval
+    }
+
+    /// Handles one event. The returned effects end with at most one `.wake(at:)` (P2.2).
     public mutating func handle(_ event: GatewayEvent, now: TimeInterval) -> [GatewayEffect] {
+        var effects = apply(event, now: now)
+        if let wake = wakePlan.update(earliest: nextDeadline) { effects.append(.wake(at: wake)) }
+        return effects
+    }
+
+    private mutating func apply(_ event: GatewayEvent, now: TimeInterval) -> [GatewayEffect] {
         switch event {
         case .userStart:
             guard !running else { return [] }
@@ -153,9 +189,8 @@ public struct GatewayMachine: Sendable {
             authenticated = false
             forgetControlLink()
             // D1.6: the client authenticates within its deadline or the link is disconnected.
-            let deadline = now + controlDeadlines.authenticationSeconds
-            authenticationDeadline = deadline
-            return [.wake(at: deadline)]
+            authenticationDeadline = now + controlDeadlines.authenticationSeconds
+            return []
         case .controlLost:
             pairingInProgress = false
             return loseControl(now: now)
@@ -239,9 +274,8 @@ public struct GatewayMachine: Sendable {
             // Only the end of a pairing that was running restarts the deadline, so a stray end
             // (an abort with no exchange) cannot extend an unauthenticated link.
             guard wasPairing, !inProgress, running, controlUp, !authenticated else { return [] }
-            let deadline = now + controlDeadlines.authenticationSeconds
-            authenticationDeadline = deadline
-            return [.wake(at: deadline)]
+            authenticationDeadline = now + controlDeadlines.authenticationSeconds
+            return []
         case .tick:
             var effects = expireArm(now: now)
             effects += expireAuthentication(now: now)
@@ -282,11 +316,9 @@ public struct GatewayMachine: Sendable {
             armed = proposal.transport
             acceptedMode = proposal.mode
             // Each accepted proposal starts its own deadline, so a re-armed path gets a fresh one.
-            let deadline = now + dataSetupDeadlines.seconds(for: proposal.transport)
-            armedDeadline = deadline
+            armedDeadline = now + dataSetupDeadlines.seconds(for: proposal.transport)
             effects.append(.armData(proposal.transport))
             effects.append(.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
-            effects.append(.wake(at: deadline))
             return effects
         case .goodbye:
             var effects = closeAll()
@@ -325,9 +357,7 @@ public struct GatewayMachine: Sendable {
         if active != nil {
             // The window runs from the first loss: a control link that connects and drops
             // again without authenticating does not extend it (D1.4).
-            let lost = controlLostAt ?? now
-            controlLostAt = lost
-            effects.append(.wake(at: lost + controlLossGrace))
+            controlLostAt = controlLostAt ?? now
         } else {
             client = nil
         }

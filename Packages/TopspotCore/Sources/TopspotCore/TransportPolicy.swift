@@ -102,6 +102,15 @@ public struct TransportPolicy: Sendable {
 
     public var promotionRetryNotBefore: TimeInterval { promotionBlockedUntil }
 
+    /// When a demand-based demotion falls due if demand stays low (P2.2): peer Wi-Fi is active
+    /// and the latest sample was low, so both the low-demand sustain and the minimum dwell are
+    /// running. Nil when no demotion is being timed. Lets the sampler slow down when idle and
+    /// still sample on time.
+    public var demotionDueAt: TimeInterval? {
+        guard activeTransport == .peerWiFi, let since = lowSince, let active = activeSince else { return nil }
+        return max(since + configuration.demoteSustain, active + configuration.minimumHighSpeedDwell)
+    }
+
     /// Evaluates one sample. `peerWiFiAvailable` and `bluetoothDataHealthy` come from
     /// the session's link state; the policy never proposes an unavailable transport.
     public mutating func observe(_ sample: DemandSample,

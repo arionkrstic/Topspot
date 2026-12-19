@@ -76,13 +76,27 @@ public struct DemandMeterConfiguration: Equatable, Sendable {
     /// A gateway report received longer ago than this, on the reading's clock, is stale and
     /// ignored: the sample falls back to the Mac's own counters and queue.
     public var gatewayReportMaximumAge: TimeInterval = 3
+    /// P2.2: once the link has been quiet for `quietSamplesBeforeIdle` samples in a row, readings
+    /// may be this far apart. Kept at most `maximumGap - interval`, so a reading on the slower
+    /// timer still yields a sample instead of a new baseline.
+    public var idleInterval: TimeInterval = 4
+    /// Consecutive quiet samples (below `quietRate`, nothing queued, no delay seen) before
+    /// readings may slow to `idleInterval`. Any other sample returns to `interval` at once.
+    public var quietSamplesBeforeIdle = 3
+    /// Offered bytes per second below which a sample counts as quiet: far under the D03
+    /// promotion rate, so background chatter does not keep the timer fast.
+    public var quietRate: Double = 1_000
 
     public init(interval: TimeInterval = 1, maximumGap: TimeInterval = 5, queueAgeCountsAsDelay: Bool = true,
-                gatewayReportMaximumAge: TimeInterval = 3) {
+                gatewayReportMaximumAge: TimeInterval = 3, idleInterval: TimeInterval = 4,
+                quietSamplesBeforeIdle: Int = 3, quietRate: Double = 1_000) {
         self.interval = interval
         self.maximumGap = maximumGap
         self.queueAgeCountsAsDelay = queueAgeCountsAsDelay
         self.gatewayReportMaximumAge = gatewayReportMaximumAge
+        self.idleInterval = idleInterval
+        self.quietSamplesBeforeIdle = quietSamplesBeforeIdle
+        self.quietRate = quietRate
     }
 }
 
@@ -109,6 +123,12 @@ public struct DemandMeterConfiguration: Equatable, Sendable {
 ///
 /// Interactive latency comes from `noteInteractiveLatency`, which `TransportCoordinator` feeds
 /// with BLE control round trips while BLE carries data, and from the oldest queue age.
+///
+/// `recommendedInterval` (P2.2) tells the adapter how long it may wait before the next reading:
+/// `interval` until a baseline exists and while samples show demand, `idleInterval` after
+/// `quietSamplesBeforeIdle` quiet samples in a row. A burst that starts just after an idle
+/// reading is seen at the next one, at most `idleInterval` later, and the meter returns to
+/// `interval` from that sample on.
 public struct DemandMeter: Sendable {
     public let configuration: DemandMeterConfiguration
     /// Counter restarts seen (each counter separately); each restarted counter counts from zero.
@@ -117,6 +137,8 @@ public struct DemandMeter: Sendable {
     public private(set) var gaps = 0
     /// Gateway reports taken in.
     public private(set) var gatewayReports = 0
+    /// Quiet samples in a row, counted up to `quietSamplesBeforeIdle` (P2.2).
+    public private(set) var quietSamples = 0
 
     private var gatewayReport: GatewayDemandReport?
     private var gatewayReportAt: TimeInterval?
@@ -138,15 +160,27 @@ public struct DemandMeter: Sendable {
         if !(configuration.gatewayReportMaximumAge >= 0) || !configuration.gatewayReportMaximumAge.isFinite {
             configuration.gatewayReportMaximumAge = 3
         }
+        let idleLimit = max(configuration.interval, configuration.maximumGap - configuration.interval)
+        configuration.idleInterval = configuration.idleInterval.isNaN ? configuration.interval
+            : Deadline.clamped(configuration.idleInterval, to: configuration.interval...idleLimit)
+        configuration.quietSamplesBeforeIdle = max(1, configuration.quietSamplesBeforeIdle)
+        if !(configuration.quietRate >= 0) { configuration.quietRate = 0 }
         self.configuration = configuration
     }
 
     private var tolerance: TimeInterval { configuration.interval / 4 }
 
+    /// How long the adapter may wait before its next reading (P2.2): `idleInterval` after
+    /// `quietSamplesBeforeIdle` quiet samples in a row, otherwise `interval`.
+    public var recommendedInterval: TimeInterval {
+        quietSamples >= configuration.quietSamplesBeforeIdle ? configuration.idleInterval : configuration.interval
+    }
+
     /// Forgets the baseline and any gateway report; the next reading starts a new one.
     /// Counts are kept.
     public mutating func reset() {
         previous = nil
+        quietSamples = 0
         clearWindow()
         forgetGatewayReports()
     }
@@ -228,6 +262,10 @@ public struct DemandMeter: Sendable {
             bytes: windowUp &+ windowDown, window: window, oldestQueuedAge: age, counterReset: windowReset,
             includesGatewayReport: includesGateway, gatewayQueuedBytes: gatewayQueued)
 
+        let sample = measurement.sample
+        let quiet = sample.offeredBytesPerSecond < configuration.quietRate && sample.queuedBytes == 0
+            && sample.interactiveLatency == nil
+        quietSamples = quiet ? min(quietSamples + 1, configuration.quietSamplesBeforeIdle) : 0
         windowStart = reading.time
         // The first later grid point this reading is not already due for.
         let behind = reading.time + tolerance - nextSampleAt
@@ -243,6 +281,7 @@ public struct DemandMeter: Sendable {
 
     private mutating func start(at reading: DemandReading) {
         previous = reading
+        quietSamples = 0
         clearWindow()
         windowStart = reading.time
         nextSampleAt = reading.time + configuration.interval

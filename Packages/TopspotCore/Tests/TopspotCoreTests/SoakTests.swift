@@ -619,8 +619,9 @@ final class SoakWorld {
             case .openData(let kind):
                 try check(machine.mode.allowedTransports.contains(kind), "opened \(kind), which \(machine.mode) does not allow")
                 try check(machine.candidate == kind, "opened \(kind), which is not the agreed candidate")
-                try check(effects.contains(.wake(at: now + deadlines.seconds(for: kind))),
-                          "opened \(kind) without a wake at its setup deadline")
+                // P2.2: the one wake the machine holds is at or before the new setup deadline.
+                try check(machine.scheduledWake.map { $0 <= now + deadlines.seconds(for: kind) + soakEpsilon } == true,
+                          "opened \(kind) without a wake at or before its setup deadline")
                 candidateOpenedAt = now
             case .connectControl:
                 if fromTick {
@@ -902,8 +903,8 @@ final class SoakWorld {
         }
         if !armed.isEmpty {
             gatewayArmedAt = now
-            try check(effects.contains(.wake(at: now + deadlines.seconds(for: armed[0]))),
-                      "the iPhone armed \(armed) without a wake at its setup deadline")
+            try check(gateway.scheduledWake.map { $0 <= now + deadlines.seconds(for: armed[0]) + soakEpsilon } == true,
+                      "the iPhone armed \(armed) without a wake at or before its setup deadline")
             guard case .received(.proposeMode(let proposal)) = event else {
                 throw violation("the iPhone armed \(armed) on \(event)")
             }
@@ -1034,6 +1035,22 @@ final class SoakWorld {
         if let kind = gateway.armed {
             try check(now - gatewayArmedAt <= deadlines.seconds(for: kind) + soakEpsilon,
                       "the iPhone has held \(kind) armed \(now - gatewayArmedAt) s, past its setup deadline")
+        }
+        // P2.2: each end holds one coalesced wake, and a tick is scheduled at or before its
+        // earliest deadline, so no deadline can be missed for want of a wake.
+        if let deadline = machine.nextDeadline {
+            try check(machine.scheduledWake == deadline, "the Mac's wake \(String(describing: machine.scheduledWake)) is not its next deadline \(deadline)")
+            try check(timers.contains { timer in
+                if case .client(.tick) = timer.action { return timer.time <= deadline + soakEpsilon }
+                return false
+            }, "no Mac tick is scheduled by its next deadline \(deadline)")
+        }
+        if let deadline = gateway.nextDeadline {
+            try check(gateway.scheduledWake == deadline, "the iPhone's wake \(String(describing: gateway.scheduledWake)) is not its next deadline \(deadline)")
+            try check(timers.contains { timer in
+                if case .gateway(.tick) = timer.action { return timer.time <= deadline + soakEpsilon }
+                return false
+            }, "no iPhone tick is scheduled by its next deadline \(deadline)")
         }
         // D1.6: nothing waits on the peer over BLE control beyond its deadline, on either end.
         if machine.target != nil, machine.controlUp, !machine.authorized {
@@ -1367,13 +1384,16 @@ final class SoakRegressionTests: XCTestCase {
         machine.establishControl()
         machine.acceptPendingAndReady()
         XCTAssertEqual(machine.active, .peerWiFi)
-        XCTAssertTrue(machine.handle(.controlLost, now: 10).contains(.wake(at: 40)))
-        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 11), [.authenticate(phone), .wake(at: 131)])
+        // P2.2: one wake per step, for the earliest deadline. The recovery attempt at 11 comes
+        // first; once connected, the grace window's end at 40 is earlier than authentication's.
+        XCTAssertEqual(machine.handle(.controlLost, now: 10), [.wake(at: 11)])
+        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 11), [.authenticate(phone), .wake(at: 40)])
         XCTAssertEqual(machine.status, .authenticating, "a connection alone is not a session")
-        XCTAssertTrue(machine.handle(.controlLost, now: 12).contains(.wake(at: 40)), "the window runs from the first loss")
-        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 13), [.authenticate(phone), .wake(at: 133)])
+        XCTAssertEqual(machine.handle(.controlLost, now: 12), [.wake(at: 13.5)])
+        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 13), [.authenticate(phone), .wake(at: 40)],
+                       "the window runs from the first loss")
         XCTAssertEqual(machine.handle(.tick, now: 39.9), [])
-        XCTAssertEqual(machine.handle(.tick, now: 40), [.closeData(.peerWiFi)])
+        XCTAssertEqual(machine.handle(.tick, now: 40), [.closeData(.peerWiFi), .wake(at: 133)])
         XCTAssertNil(machine.active)
         XCTAssertFalse(machine.status.hasInternet)
 

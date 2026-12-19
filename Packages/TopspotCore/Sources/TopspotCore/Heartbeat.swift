@@ -10,6 +10,12 @@ import Foundation
 /// the matching pong, because the gateway rate-limits pongs (one a second) and the D18 latency
 /// probe may have used that slot.
 ///
+/// One ping serves both checks (P2.2): in an interval in which the peer answered a D18 latency
+/// probe (`noteProbeAnswer`), that round trip already proved BLE control alive, so no heartbeat
+/// ping is sent. The probe pings only while BLE carries flowing data in Auto, so while it runs
+/// the heartbeat adds no pings of its own, and at all other times the heartbeat pings as before.
+/// Misses are counted exactly as before, so the loss bound is unchanged.
+///
 /// Every interval that passes with no message from the peer is one miss. After `missBudget`
 /// misses, the next due time declares BLE control lost, so loss is declared at most
 /// `(missBudget + 1) * interval` after the last message from the peer, or after the heartbeat
@@ -17,8 +23,8 @@ import Foundation
 /// (its features are unknown) but the intervals still count, so a link that authenticates and
 /// then goes silent is also caught. A peer whose advert lacks `controlPing` gets no heartbeat.
 ///
-/// Pure and clock-free: the caller supplies monotonic `now` and schedules a wake at every time
-/// this returns. Identifiers use the upper half of the 32-bit space, so they never collide with
+/// Pure and clock-free: the caller supplies monotonic `now` and wakes at `nextDue`. Identifiers
+/// use the upper half of the 32-bit space, so they never collide with
 /// `ControlLatencyProbe`, which counts up from 1.
 public struct ControlHeartbeat: Equatable, Sendable {
     /// What to do at a wake.
@@ -27,7 +33,8 @@ public struct ControlHeartbeat: Equatable, Sendable {
         case none
         /// Send this ping over BLE control and wake again at `wakeAt`.
         case send(ControlPing, wakeAt: TimeInterval)
-        /// An interval passed with no ping allowed (the peer's advert has not arrived): wake again at `wakeAt`.
+        /// An interval passed with no ping allowed (the peer's advert has not arrived) or needed
+        /// (the peer answered a latency probe during it): wake again at `wakeAt`.
         case wait(wakeAt: TimeInterval)
         /// `missBudget` intervals passed without a message from the peer: BLE control is lost.
         case controlLost
@@ -46,6 +53,8 @@ public struct ControlHeartbeat: Equatable, Sendable {
     public private(set) var nextDue: TimeInterval?
     /// Pings handed out since this value was created, across starts.
     public private(set) var pingsSent = 0
+    /// The peer answered a latency probe since the last due time, or since `start`.
+    public private(set) var probeAnsweredThisInterval = false
     private var serial: UInt32 = 0
 
     /// - Parameter interval: seconds between heartbeats; values that are not finite or below
@@ -66,6 +75,7 @@ public struct ControlHeartbeat: Equatable, Sendable {
     public mutating func start(now: TimeInterval) -> TimeInterval {
         isRunning = true
         misses = 0
+        probeAnsweredThisInterval = false
         let due = now + interval
         nextDue = due
         return due
@@ -75,6 +85,7 @@ public struct ControlHeartbeat: Equatable, Sendable {
     public mutating func stop() {
         isRunning = false
         misses = 0
+        probeAnsweredThisInterval = false
         nextDue = nil
     }
 
@@ -82,6 +93,14 @@ public struct ControlHeartbeat: Equatable, Sendable {
     public mutating func noteInbound(now: TimeInterval) {
         guard isRunning else { return }
         misses = 0
+    }
+
+    /// The peer answered a D18 latency probe (a pong outside the heartbeat's identifier range):
+    /// it counts as a message from the peer, and this interval needs no heartbeat ping.
+    public mutating func noteProbeAnswer(now: TimeInterval) {
+        guard isRunning else { return }
+        noteInbound(now: now)
+        probeAnsweredThisInterval = true
     }
 
     /// Called at every wake while the session is authenticated.
@@ -95,7 +114,9 @@ public struct ControlHeartbeat: Equatable, Sendable {
         misses += 1
         let wake = now + interval
         nextDue = wake
-        guard mayPing else { return .wait(wakeAt: wake) }
+        let shared = probeAnsweredThisInterval
+        probeAnsweredThisInterval = false
+        guard mayPing, !shared else { return .wait(wakeAt: wake) }
         let ping = ControlPing(id: Self.identifierBase | (serial & 0x7FFF_FFFF))
         serial &+= 1
         pingsSent += 1

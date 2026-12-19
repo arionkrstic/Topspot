@@ -116,6 +116,29 @@ public struct TransportCoordinator<Random: RandomSource> {
         meter.reset()
     }
 
+    /// How long the adapter may wait before its next `record(_:)` (P2.2), asked right after a
+    /// reading at `now`. The meter's interval (1 s) unless all of these hold, then the meter's
+    /// idle interval (4 s):
+    /// - the meter has seen `quietSamplesBeforeIdle` quiet samples in a row (`DemandMeter`);
+    /// - no BLE control ping waits for its answer, so a lost one is still timed out promptly;
+    /// - no proposal or candidate is in flight, so a new path is measured from its first second.
+    /// In Auto, a demotion that falls due sooner is sampled when due, so an idle peer Wi-Fi link
+    /// still moves to BLE on time. A burst after an idle reading is seen at most one idle interval
+    /// later; from that sample on readings are 1 s apart again, so a sustained-demand promotion
+    /// comes at most `idleInterval - interval` later than with 1 s readings (docs/POWER.md).
+    public func recommendedSampleInterval(now: TimeInterval) -> TimeInterval {
+        let base = meter.configuration.interval
+        let idle = meter.recommendedInterval
+        guard idle > base, !probe.awaitingAnswer, machine.pendingProposal == nil, machine.candidate == nil else {
+            return base
+        }
+        if mayRecommend, let policyDue = policy.demotionDueAt {
+            let due = max(policyDue, demotionRetryNotBefore)
+            if due > now { return min(idle, max(base, due - now)) }
+        }
+        return idle
+    }
+
     /// Feeds one demand sample to the policy, using the machine's current active transport,
     /// and forwards a promotion or demotion only when the rules above allow it.
     /// - Parameter bluetoothDataHealthy: the data plane's view of BLE forwarding health. BLE is

@@ -305,7 +305,10 @@ final class SessionMachineTests: XCTestCase {
         machine.acceptPendingAndReady()
 
         let lost = machine.handle(.controlLost, now: 50)
-        XCTAssertTrue(lost.contains(.wake(at: 80)))
+        // P2.2: one wake, for the earliest deadline: the recovery attempt at 51, before the grace
+        // window ends at 80. The tick that starts that attempt requests the grace wake.
+        XCTAssertEqual(lost.filter { if case .wake = $0 { return true }; return false }, [.wake(at: 51)])
+        XCTAssertEqual(machine.nextDeadline, 51)
         XCTAssertEqual(machine.status, .controlRecovering(dataStillFlowing: .peerWiFi, attempt: 1))
         // No unnegotiated changes while control is down.
         XCTAssertEqual(machine.handle(.userSelectMode(.bluetoothOnly), now: 51), [])
@@ -360,7 +363,8 @@ final class SessionMachineTests: XCTestCase {
             return XCTFail("expected a recovery wake")
         }
         _ = machine.handle(.userSelectMode(.bluetoothOnly), now: 10.5)
-        XCTAssertEqual(machine.handle(.tick, now: wake), [.connectControl(phone)])
+        // The attempt starts, and the end of the grace window is now the earliest deadline (P2.2).
+        XCTAssertEqual(machine.handle(.tick, now: wake), [.connectControl(phone), .wake(at: 40)])
         _ = machine.handle(.controlConnected(phone), now: wake)
         _ = machine.handle(.peerAuthenticated(phone), now: wake)
         let effects = machine.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything))), now: wake)

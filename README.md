@@ -140,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — Both session machines now ask for one wake at a time, for their earliest deadline, and each device can read demand every 4 seconds instead of every second while idle; a burst still promotes within 3 seconds plus 4, demotion stays on time, and the heartbeat no longer pings when a latency probe has just answered. Wake counts are worked out from the logic, not measured. Written by a parallel worker; CI result in the next record; app changes follow.
+
 - 2026-12-19 · P2 — Made the data path faster in logic: removed three places where cost grew with the square of message size (Bluetooth reassembly, stream receive buffering and record decoding), replaced an O(n) queue pop with O(1), and sealed and opened records without intermediate copies, with wire formats and every check unchanged. Added topspot-bench to measure throughput; no numbers yet. Written by a parallel worker; CI result in the next record.
 
 - 2026-12-19 · Q1 — Simplified the trace, recovery, transport and pairing code: those sources went from 5,136 to 5,006 lines with formats and behaviour unchanged, plus a new test pinning which transports each mode allows. Written by a parallel worker; CI result in the next record.

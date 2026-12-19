@@ -16,7 +16,10 @@ public protocol DataPathAdapter: AnyObject {
     func closeData(_ kind: TransportKind)
 }
 
-/// Delivers a single callback at a monotonic time. Later requests may supersede earlier ones.
+/// Delivers a single callback at a monotonic time. Later requests may supersede earlier ones,
+/// and should (P2.2): the machine's latest request is always its earliest pending deadline, so
+/// a scheduler that keeps only the latest timer never fires for a deadline already met. The
+/// callback must not run before `time` on the clock the driver was given.
 public protocol WakeScheduler: AnyObject {
     func schedule(at time: TimeInterval, _ fire: @escaping () -> Void)
 }
@@ -67,6 +70,9 @@ public final class SessionDriver<Random: RandomSource> {
 
     /// What the policy said about the latest demand sample, forwarded or not.
     public var lastRecommendation: PolicyRecommendation { recommendation }
+
+    /// How long the adapter may wait before its next `record(_:)` (P2.2); ask after each one.
+    public var recommendedSampleInterval: TimeInterval { coordinator.recommendedSampleInterval(now: clock()) }
 
     public func post(_ event: SessionEvent) {
         traceBeforeHandling(event)
@@ -139,7 +145,7 @@ public final class SessionDriver<Random: RandomSource> {
     }
 
     private func perform(_ effects: [SessionEffect]) {
-        for effect in effects {
+        for (index, effect) in effects.enumerated() {
             switch effect {
             case .connectControl(let peer):
                 control.connectControl(to: peer)
@@ -148,6 +154,8 @@ public final class SessionDriver<Random: RandomSource> {
             case .send(let message):
                 guard let bytes = try? ControlCodec.encode(message), control.sendControl(bytes) else {
                     // A control message that cannot be sent leaves the peer out of step: treat as loss.
+                    // The wake this event requested is still scheduled: the machine counts on it (P2.2).
+                    for case .wake(let time) in effects[(index + 1)...] { schedule(time) }
                     control.disconnectControl()
                     perform(handle(.controlLost, now: clock()))
                     return
@@ -162,9 +170,13 @@ public final class SessionDriver<Random: RandomSource> {
             case .disconnectControl:
                 control.disconnectControl()
             case .wake(let time):
-                scheduler.schedule(at: time) { [weak self] in self?.post(.tick) }
+                schedule(time)
             }
         }
+    }
+
+    private func schedule(_ time: TimeInterval) {
+        scheduler.schedule(at: time) { [weak self] in self?.post(.tick) }
     }
 
     private func traceBeforeHandling(_ event: SessionEvent) {

@@ -32,13 +32,21 @@ public struct GatewayDemandConfiguration: Equatable, Sendable {
     /// Readings further apart than this (a suspended app, a stalled timer) cannot say when
     /// bytes arrived, so the next report carries no span and the client derives no rate.
     public var maximumGap: TimeInterval = 5
+    /// P2.2: after `quietReadingsBeforeIdle` quiet readings in a row (no new bytes, nothing
+    /// queued), readings may be this far apart. Kept at most `maximumGap - minimumInterval`, so
+    /// the first report after a quiet period still carries a span.
+    public var idleInterval: TimeInterval = 4
+    public var quietReadingsBeforeIdle = 3
 
     public init(minimumInterval: TimeInterval = 1, timerSlack: TimeInterval = 0.05,
-                heartbeatInterval: TimeInterval = 5, maximumGap: TimeInterval = 5) {
+                heartbeatInterval: TimeInterval = 5, maximumGap: TimeInterval = 5,
+                idleInterval: TimeInterval = 4, quietReadingsBeforeIdle: Int = 3) {
         self.minimumInterval = minimumInterval
         self.timerSlack = timerSlack
         self.heartbeatInterval = heartbeatInterval
         self.maximumGap = maximumGap
+        self.idleInterval = idleInterval
+        self.quietReadingsBeforeIdle = quietReadingsBeforeIdle
     }
 }
 
@@ -59,6 +67,10 @@ public struct GatewayDemandConfiguration: Equatable, Sendable {
 /// start of that span forward, so bytes that arrived after a quiet period are not averaged
 /// over the quiet period. `GatewayMachine` owns one and sends its reports only to the
 /// authenticated current client that advertised `ControlFeatures.gatewayDemand`.
+///
+/// `recommendedInterval` (P2.2) lets the app read less often while the gateway is idle: a quiet
+/// gateway produces no reports, so a reading every `idleInterval` loses nothing but up to that
+/// long before the first report of a new download.
 public struct GatewayDemand: Sendable {
     public let configuration: GatewayDemandConfiguration
     /// Reports produced since this helper was made (not reset by `reset()`).
@@ -71,6 +83,8 @@ public struct GatewayDemand: Sendable {
     /// every byte reported next arrived after it. Nil when unknown.
     private var spanStart: TimeInterval?
     private var downloadRunning = false
+    /// Quiet readings in a row, counted up to `quietReadingsBeforeIdle`.
+    private var quietReadings = 0
 
     public init(configuration: GatewayDemandConfiguration = GatewayDemandConfiguration()) {
         var configuration = configuration
@@ -82,7 +96,18 @@ public struct GatewayDemand: Sendable {
             configuration.heartbeatInterval = configuration.minimumInterval
         }
         if !(configuration.maximumGap >= configuration.minimumInterval) { configuration.maximumGap = configuration.minimumInterval }
+        let idleLimit = max(configuration.minimumInterval, configuration.maximumGap - configuration.minimumInterval)
+        configuration.idleInterval = configuration.idleInterval.isNaN ? configuration.minimumInterval
+            : Deadline.clamped(configuration.idleInterval, to: configuration.minimumInterval...idleLimit)
+        configuration.quietReadingsBeforeIdle = max(1, configuration.quietReadingsBeforeIdle)
         self.configuration = configuration
+    }
+
+    /// How long the app may wait before its next reading (P2.2): `idleInterval` after
+    /// `quietReadingsBeforeIdle` quiet readings in a row, otherwise `minimumInterval`, so a
+    /// running download, a queue or a new series is read every interval.
+    public var recommendedInterval: TimeInterval {
+        quietReadings >= configuration.quietReadingsBeforeIdle ? configuration.idleInterval : configuration.minimumInterval
     }
 
     /// Starts a new series: the next reading produces a baseline report. Call when the client
@@ -93,6 +118,7 @@ public struct GatewayDemand: Sendable {
         lastReadingAt = nil
         spanStart = nil
         downloadRunning = false
+        quietReadings = 0
     }
 
     /// Takes one reading. Returns the report to send, if one is due.
@@ -122,6 +148,8 @@ public struct GatewayDemand: Sendable {
         let ageMilliseconds = queued == 0 ? 0 : UInt32(min((age * 1000).rounded(), Double(GatewayDemandReport.maximumAgeMilliseconds)))
         let candidate = GatewayDemandReport(queuedBytes: queued, oldestQueuedAgeMilliseconds: ageMilliseconds,
                                             bytesFromInternet: counter, spanMilliseconds: 0)
+        let quiet = queued == 0 && lastReport.map { counter == $0.bytesFromInternet } == true
+        quietReadings = quiet ? min(quietReadings + 1, configuration.quietReadingsBeforeIdle) : 0
 
         guard shouldSend(candidate, now: now) else {
             if let last = lastReport, counter == last.bytesFromInternet { spanStart = now }

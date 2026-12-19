@@ -241,7 +241,9 @@ final class RecoverySwitchMachineTests: XCTestCase {
     /// Peer Wi-Fi only: online, the link fails, a timed retry is rejected, BLE control drops and
     /// recovers, and the user disconnects. Expected effects are those of the machine before the
     /// W2.3 switches existed (derived from SessionMachine at 4109208, plus the D1.5 setup-deadline
-    /// wake when a path is accepted and the D1.6 authentication and proposal answer wakes).
+    /// wake when a path is accepted and the D1.6 authentication and proposal answer wakes). Since
+    /// P2.2 each step requests at most one wake, for the earliest deadline; this script's wakes
+    /// are unchanged by that.
     private var peerWiFiOnlyScript: [Step] {
         let caps = SessionEffect.send(.capabilities(CapabilityAdvert(dataTransports: everything)))
         let settings = SessionEffect.send(.settings(SessionSettings(mode: .peerWiFiOnly)))
@@ -271,7 +273,9 @@ final class RecoverySwitchMachineTests: XCTestCase {
     }
 
     /// Auto: online on peer Wi-Fi, BLE control drops with data flowing, recovers inside the grace
-    /// window, the stale grace wake finds nothing to do, and the user disconnects.
+    /// window, the stale grace wake finds nothing to do, and the user disconnects. P2.2: the loss
+    /// requests only the recovery wake at 11; the grace wake at 40 is requested by the tick that
+    /// starts the recovery, when it becomes the earliest deadline.
     private var autoScript: [Step] {
         let caps = SessionEffect.send(.capabilities(CapabilityAdvert(dataTransports: everything)))
         let settings = SessionEffect.send(.settings(SessionSettings(mode: .auto)))
@@ -285,8 +289,8 @@ final class RecoverySwitchMachineTests: XCTestCase {
              [.send(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), .wake(at: 10)]),
             step(1, .received(.modeDecision(ModeDecision(proposalID: 1, accepted: true))), [.openData(.peerWiFi), .wake(at: 21)]),
             step(2, .dataReady(.peerWiFi), []),
-            step(10, .controlLost, [.wake(at: 40), .wake(at: 11)]),
-            step(11, .tick, [.connectControl(phone)]),
+            step(10, .controlLost, [.wake(at: 11)]),
+            step(11, .tick, [.connectControl(phone), .wake(at: 40)]),
             step(11, .controlConnected(phone), [.authenticate(phone), .wake(at: 21)]),
             step(12, .peerAuthenticated(phone), [caps, settings]),
             step(12, .received(.capabilities(Self.peerAdvert)), []),
@@ -377,14 +381,16 @@ final class RecoverySwitchMachineTests: XCTestCase {
         XCTAssertEqual(machine.handle(.tick, now: 20), [.send(.ping(ControlPing(id: 0x8000_0003))), .wake(at: 25)])
         XCTAssertEqual(machine.status, .online(.peerWiFi))
         // Nothing from the peer since 6: lost at 25, within 6 + 20. Live data keeps the usual
-        // 30 s grace and recovery starts at once, exactly as for a radio loss.
-        XCTAssertEqual(machine.handle(.tick, now: 25), [.disconnectControl, .wake(at: 55), .wake(at: 26)])
+        // 30 s grace and recovery starts at once, exactly as for a radio loss. One wake: the
+        // recovery at 26 comes before the grace window's end at 55.
+        XCTAssertEqual(machine.handle(.tick, now: 25), [.disconnectControl, .wake(at: 26)])
         XCTAssertEqual(machine.status, .controlRecovering(dataStillFlowing: .peerWiFi, attempt: 1))
         XCTAssertEqual(machine.heartbeatLosses, 1)
         XCTAssertEqual(machine.heartbeatPingsSent, 4)
         XCTAssertFalse(machine.peerMessagesAccepted)
-        // No heartbeat while control is down: the next tick only reconnects.
-        XCTAssertEqual(machine.handle(.tick, now: 26), [.connectControl(phone)])
+        // No heartbeat while control is down: the next tick only reconnects, and the grace
+        // window's end is now the earliest deadline.
+        XCTAssertEqual(machine.handle(.tick, now: 26), [.connectControl(phone), .wake(at: 55)])
         XCTAssertEqual(machine.heartbeatPingsSent, 4)
         // The grace window still closes live data at 55 if control has not authenticated again.
         XCTAssertEqual(machine.handle(.tick, now: 55), [.closeData(.peerWiFi)])

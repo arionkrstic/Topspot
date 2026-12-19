@@ -128,8 +128,7 @@ public struct DataSetupDeadlines: Equatable, Sendable {
         case .usb: value = usb
         case .bluetooth: value = bluetooth
         }
-        guard value.isFinite else { return Self.maximum }
-        return min(max(value, Self.minimum), Self.maximum)
+        return Deadline.clamped(value, to: Self.minimum...Self.maximum)
     }
 }
 
@@ -170,8 +169,7 @@ public struct ControlDeadlines: Equatable, Sendable {
     public var proposalAnswerSeconds: TimeInterval { Self.clamped(proposalAnswer) }
 
     static func clamped(_ value: TimeInterval) -> TimeInterval {
-        guard value.isFinite else { return maximum }
-        return min(max(value, minimum), maximum)
+        Deadline.clamped(value, to: minimum...maximum)
     }
 }
 
@@ -197,8 +195,8 @@ public struct SessionConfiguration: Equatable, Sendable {
     public var controlDeadlines = ControlDeadlines()
     /// W2.3 recovery switches (docs/RECOVERY.md). The default is the control: every switch
     /// off, and the machine's effects are exactly those it had before the switches existed,
-    /// apart from the D1.5 setup-deadline wake and the D1.6 authentication and proposal answer
-    /// wakes, which every configuration has.
+    /// apart from wakes: every configuration has the D1.5 setup and D1.6 authentication and
+    /// proposal answer deadlines, and since P2.2 one coalesced wake for the earliest deadline.
     public var recovery: RecoverySettings = .control
     public init() {}
 }
@@ -220,6 +218,9 @@ public struct SessionConfiguration: Equatable, Sendable {
 ///   deadline, or it is dropped as unanswered. Nothing waits on the peer without a bound.
 /// - USB is used only under `.usbOnly`, never because a cable is attached.
 /// - `userDisconnect` ends the session; nothing reconnects until `userConnect`.
+/// - Every deadline is met by one coalesced wake (P2.2): after each event the machine requests
+///   at most one `.wake(at:)`, for `nextDeadline`, and only when it differs from the wake already
+///   requested. `tick` acts on every deadline that is due and does nothing when none is.
 public struct SessionMachine<Random: RandomSource> {
     public private(set) var pairedPeers: Set<PeerID>
     public private(set) var mode: DataMode
@@ -285,6 +286,8 @@ public struct SessionMachine<Random: RandomSource> {
     public private(set) var heartbeatLosses = 0
     /// Heartbeat pings sent in this machine's lifetime.
     public var heartbeatPingsSent: Int { heartbeat?.pingsSent ?? 0 }
+    /// The one wake requested for the earliest deadline (P2.2).
+    private var wakePlan = WakePlan()
 
     public init(pairedPeers: Set<PeerID>,
                 localTransports: Set<TransportKind>,
@@ -337,9 +340,38 @@ public struct SessionMachine<Random: RandomSource> {
         return .controlConnected
     }
 
+    /// The earliest time a `tick` has work to do, from state alone (P2.2): the heartbeat, the
+    /// control-loss grace for live data, a control recovery attempt, the authentication, setup
+    /// and proposal answer deadlines, and a data retry, each only while `tick` would act on it.
+    /// So a wake at this time always makes progress, and a deadline a tick cannot act on yet
+    /// (a recovery while a connection is being attempted) never causes a wake.
+    public var nextDeadline: TimeInterval? {
+        guard target != nil else { return nil }
+        let negotiating = canNegotiate
+        let idle = active == nil && candidate == nil && pendingProposal == nil
+        let beat: TimeInterval? = negotiating && heartbeat?.isRunning == true ? heartbeat?.nextDue : nil
+        let graceEnd: TimeInterval? = active == nil ? nil : controlLostAt.map { $0 + configuration.controlLossGrace }
+        let recovery: TimeInterval? = controlUp || controlConnecting ? nil : nextRecoveryAt
+        let authentication: TimeInterval? = controlUp && !authorized ? authenticationDeadline : nil
+        let setup: TimeInterval? = candidate == nil ? nil : candidateDeadline
+        let answer: TimeInterval? = negotiating && pendingProposal != nil ? proposalDeadline : nil
+        let retry: TimeInterval? = negotiating && idle ? nextDataRetryAt : nil
+        return Deadline.earliest(beat, graceEnd, recovery, authentication, setup, answer, retry)
+    }
+
+    /// The wake last requested for `nextDeadline`; nil when nothing is pending.
+    public var scheduledWake: TimeInterval? { wakePlan.requested }
+
     // MARK: - Events
 
+    /// Handles one event. The returned effects end with at most one `.wake(at:)` (P2.2).
     public mutating func handle(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
+        var effects = apply(event, now: now)
+        if let wake = wakePlan.update(earliest: nextDeadline) { effects.append(.wake(at: wake)) }
+        return effects
+    }
+
+    private mutating func apply(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
         switch event {
         case .userConnect(let peer):
             return userConnect(peer)
@@ -359,9 +391,8 @@ public struct SessionMachine<Random: RandomSource> {
             nextRecoveryAt = nil
             if offline == .controlLost { offline = nil }
             // D1.6: the peer authenticates within its deadline or the link counts as lost.
-            let deadline = now + configuration.controlDeadlines.authenticationSeconds
-            authenticationDeadline = deadline
-            return [.authenticate(peer), .wake(at: deadline)]
+            authenticationDeadline = now + configuration.controlDeadlines.authenticationSeconds
+            return [.authenticate(peer)]
         case .controlLost:
             return controlLost(now: now)
         case .peerAuthenticated(let peer):
@@ -373,10 +404,9 @@ public struct SessionMachine<Random: RandomSource> {
             recoveryBackoff.reset()
             advertSinceAuthentication = false
             reconnectOnAdvert = configuration.recovery.bleTriggeredReconnection
-            var effects: [SessionEffect] = [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
-                                            .send(.settings(SessionSettings(mode: mode)))]
-            if let first = heartbeat?.start(now: now) { effects.append(.wake(at: first)) }
-            return effects
+            _ = heartbeat?.start(now: now)
+            return [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
+                    .send(.settings(SessionSettings(mode: mode)))]
         case .peerAuthenticationFailed(let peer):
             guard peer == target else { return [] }
             var effects = teardownAll()
@@ -539,12 +569,7 @@ public struct SessionMachine<Random: RandomSource> {
             effects.append(.closeData(candidate))
             self.candidate = nil
         }
-        if wasAuthorized || active != nil {
-            if controlLostAt == nil { controlLostAt = now }
-        }
-        if active != nil {
-            effects.append(.wake(at: controlLostAt! + configuration.controlLossGrace))
-        }
+        if (wasAuthorized || active != nil) && controlLostAt == nil { controlLostAt = now }
         effects += scheduleRecovery(now: now)
         return effects
     }
@@ -560,14 +585,19 @@ public struct SessionMachine<Random: RandomSource> {
             return effects
         }
         nextRecoveryAt = now + delay
-        return [.wake(at: now + delay)]
+        return []
     }
 
     private mutating func received(_ message: ControlMessage, now: TimeInterval) -> [SessionEffect] {
         // Nothing from the peer counts before BLE control is up and authenticated.
         guard canNegotiate else { return [] }
-        // Any message from the authenticated peer shows BLE control is alive (W2.3 heartbeat).
-        heartbeat?.noteInbound(now: now)
+        // Any message from the authenticated peer shows BLE control is alive (W2.3 heartbeat); an
+        // answer to a D18 latency probe also stands in for this interval's heartbeat ping (P2.2).
+        if case .pong(let pong) = message, pong.id & ControlHeartbeat.identifierBase == 0 {
+            heartbeat?.noteProbeAnswer(now: now)
+        } else {
+            heartbeat?.noteInbound(now: now)
+        }
         switch message {
         case .capabilities(let advert):
             advertSinceAuthentication = true
@@ -602,9 +632,8 @@ public struct SessionMachine<Random: RandomSource> {
             guard pending.mode == mode else { return [] }
             if decision.accepted {
                 candidate = pending.transport
-                let deadline = now + configuration.dataSetupDeadlines.seconds(for: pending.transport)
-                candidateDeadline = deadline
-                return [.openData(pending.transport), .wake(at: deadline)]
+                candidateDeadline = now + configuration.dataSetupDeadlines.seconds(for: pending.transport)
+                return [.openData(pending.transport)]
             }
             failedInMode.insert(pending.transport)
             if active == nil {
@@ -673,9 +702,8 @@ public struct SessionMachine<Random: RandomSource> {
         nextProposalID &+= 1
         pendingProposal = proposal
         // D1.6: each proposal gets its own answer deadline, so a stale wake never cuts a later one short.
-        let deadline = now + configuration.controlDeadlines.proposalAnswerSeconds
-        proposalDeadline = deadline
-        return [.send(.proposeMode(proposal)), .wake(at: deadline)]
+        proposalDeadline = now + configuration.controlDeadlines.proposalAnswerSeconds
+        return [.send(.proposeMode(proposal))]
     }
 
     private mutating func dataReady(_ kind: TransportKind, now: TimeInterval) -> [SessionEffect] {
@@ -703,9 +731,13 @@ public struct SessionMachine<Random: RandomSource> {
                 // replacement is negotiated, otherwise it stops with a reason, as with no path.
                 let next = proposeBest(now: now)
                 if !next.isEmpty { return next }
-                return retireDisallowedActive() + retryIfNeeded(kind, now: now)
+                let retired = retireDisallowedActive()
+                scheduleDataRetry(after: kind, now: now)
+                return retired
             }
-            return proposeBest(now: now) + retryIfNeeded(kind, now: now)
+            let next = proposeBest(now: now)
+            scheduleDataRetry(after: kind, now: now)
+            return next
         }
         guard active == kind else { return [] }
         active = nil
@@ -721,18 +753,18 @@ public struct SessionMachine<Random: RandomSource> {
         if pendingProposal != nil || candidate != nil { return [] }
         // Hard failure: try the next allowed transport at once (Auto: peer Wi-Fi → BLE).
         let next = proposeBest(now: now)
-        if !next.isEmpty { return next }
-        return retryIfNeeded(kind, now: now)
+        if next.isEmpty { scheduleDataRetry(after: kind, now: now) }
+        return next
     }
 
-    private mutating func retryIfNeeded(_ kind: TransportKind, now: TimeInterval) -> [SessionEffect] {
-        guard pendingProposal == nil, candidate == nil, active == nil else { return [] }
+    /// With nothing in flight and no path, shows why and schedules a bounded data retry.
+    private mutating func scheduleDataRetry(after kind: TransportKind, now: TimeInterval) {
+        guard pendingProposal == nil, candidate == nil, active == nil else { return }
         if offline == nil || offline == .transportUnavailable(.allCandidatesFailed(mode)) {
             offline = .dataPathFailed(kind)
         }
-        guard canNegotiate, let delay = dataBackoff.nextDelay(using: &random) else { return [] }
+        guard canNegotiate, let delay = dataBackoff.nextDelay(using: &random) else { return }
         nextDataRetryAt = now + delay
-        return [.wake(at: now + delay)]
     }
 
     private mutating func tick(now: TimeInterval) -> [SessionEffect] {
@@ -808,9 +840,13 @@ extension SessionMachine {
             if mode.allowedTransports.contains(active) { return [] }  // keep the working path
             let next = proposeBest(now: now)
             if !next.isEmpty { return next }
-            return retireDisallowedActive() + retryIfNeeded(pending.transport, now: now)
+            let retired = retireDisallowedActive()
+            scheduleDataRetry(after: pending.transport, now: now)
+            return retired
         }
-        return proposeBest(now: now) + retryIfNeeded(pending.transport, now: now)
+        let next = proposeBest(now: now)
+        scheduleDataRetry(after: pending.transport, now: now)
+        return next
     }
 
     /// W2.3 heartbeat: a ping when one is due, or control loss after the miss budget. Only
@@ -821,12 +857,10 @@ extension SessionMachine {
         let decision = beat.poll(now: now, mayPing: mayPing)
         heartbeat = beat
         switch decision {
-        case .none:
+        case .none, .wait:
             return []
-        case .send(let ping, let wake):
-            return [.send(.ping(ping)), .wake(at: wake)]
-        case .wait(let wake):
-            return [.wake(at: wake)]
+        case .send(let ping, _):
+            return [.send(.ping(ping))]
         case .controlLost:
             heartbeatLosses += 1
             // Same path as a radio loss: bounded grace for live data, bounded recovery.
