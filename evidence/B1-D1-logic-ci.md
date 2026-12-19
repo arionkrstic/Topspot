@@ -1,0 +1,20 @@
+# B1 · B2 · D1 · TopspotCore logic tests on Linux CI · 2026-12-19
+
+**Category:** compilation and unit tests of platform-independent logic. **Not** Apple SDK compilation, simulator, integration or hardware evidence.
+
+- Environment: GitHub Actions `ubuntu-latest`, container `swift:6.2-noble`, Swift 6.2.4. Workflow `.github/workflows/topspot-core.yml`.
+- Command: `swift test --package-path Packages/TopspotCore`.
+- Branch: `claude/topspot-foundation-yctv24`.
+
+| Commit | Run | Result |
+|---|---|---|
+| 1f44616 | 50429556076 | Test target failed to compile (missing `import Foundation` in test helpers). 0 tests run. |
+| bb76453 | 50429707818 | 53 tests, 0 failures. |
+| ee6855b | 50430021463 | 62 tests, 0 failures (adds BLE framing). |
+| 36af2bb | see Actions | 77 tests, 0 failures (adds gateway machine). |
+
+What this shows: the session, gateway, policy, backoff, codec and framing logic compile with Swift 6.2.4 and behave as the tests assert, using deterministic clocks and jitter. Tests were written alongside the code without a local compiler, not run red first; no mutation check yet.
+
+What it does not show: `TopspotBluetooth` (CoreBluetooth) is excluded on Linux by `canImport` and has never been compiled. No radio, AWDL, USB, lifecycle, energy or lock behavior was exercised.
+
+Reproduce on any host with Swift 5.9 or newer: `swift test --package-path Packages/TopspotCore`.

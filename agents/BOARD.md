@@ -1,11 +1,11 @@
 # Topspot · work board · 2026-12-19
 
-**Active:**
-- `A1.1 | Claude | claude/topspot-foundation-yctv24 | project.yml, Package.swift, Vendor/, scripts/, docs/UPSTREAM.md | graph recorded in docs/UPSTREAM.md (paused) | N1 target isolation on a Mac | no Swift toolchain in session; download.swift.org refused by network policy`
-- `L1.1 | Claude | claude/topspot-foundation-yctv24 | docs/DESIGN.md, docs/UPSTREAM.md | capability table recorded (paused) | L1.2 foreground echo on Personal Team | no Apple SDK or devices`
-- `B1.1 + D1.1 (logic only) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/, .github/workflows/topspot-core.yml | 62/62 logic tests pass on Linux CI at ee6855b; gateway machine and uncompiled CoreBluetooth adapters added | TopspotCore tests workflow green on Linux, then CoreBluetooth adapters | no local Swift toolchain; CI is the compile signal`
+**Active:** No live session. Paused claims, resume in this order:
+- `B1.1 + D1.1 (logic) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/, .github/workflows/topspot-core.yml | 77/77 logic tests pass on Linux CI at 36af2bb; SessionDriver added after | confirm TopspotCore tests run for the latest commit | TopspotBluetooth never compiled: no Apple SDK, macOS runner declined for now`
+- `A1.1 | Claude | same branch | docs/UPSTREAM.md | minimal graph recorded | N1 target isolation on a Mac | Mac toolchain`
+- `L1.1 | Claude | same branch | docs/UPSTREAM.md | capability table recorded | L1.2 foreground echo on Personal Team | Mac and devices`
 
-**Next:** A1.1 trace `project.yml` through Swift products, helper copy phases and vendor binaries. L1.1 document permitted phone hosts for each lifecycle before extension work.
+**Next:** S1.1 authenticated session keys for the BLE link (decide on swift-crypto for Linux tests first). N1 Topspot app targets linking TopspotCore and TopspotBluetooth without Vendor/VPNEngines.
 
 **Then:** N1 isolate the no-hotspot scheme. T1 add instrumentation. S1 + B1.1 implement authenticated BLE control before W1 traffic. Begin with a deterministic Swift session test after the scoped graph review. [Execution order](../ROADMAP.md) · [Live checks](../README.md#roadmap).
 
