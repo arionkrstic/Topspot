@@ -631,3 +631,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled locally for round 24. Expected 692 tests.
 - Blockers: CI and A/B. CK's revert rules: ble fragment slower, revert #36-#37; ble reassemble, #39; flow rows only, #40-#41.
 - Next: CI and A/B; add new tests at PairingFlow's uncovered lines.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 24 and added its row (and round 23's) to the results table in docs/EFFICIENCY.md#results-linux-ci.
+- Evidence: Run 50487871839 on 2e4fa6b: Executed 692 tests, with 0 failures (first compile of CK's and CM's changes). A/B base 405a3ff, 13 rows confirmed faster in every run: ble fragment+reassemble +179.1/+138.6/+98.2%, ble flow send+receive +163.9/+138.5/+107.5%, ble fragment +956.8/+511.8/+299.5%, ble reassemble +35.1/+29.8/+19.2%, ble flow peek+commit +89.9%; no row slower.
+- Blockers: None.
+- Next: Round 25.
