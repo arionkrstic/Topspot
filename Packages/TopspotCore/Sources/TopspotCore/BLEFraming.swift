@@ -109,14 +109,12 @@ public enum BLEFragmenter {
     }
 }
 
-extension BLEChannel {
-    /// Slots for per-channel state indexed by raw value (0 control, 1 data).
-    static let slotCount = Int(allCases.map(\.rawValue).max() ?? 0) + 1
-}
-
 /// FIFO with a moving head: push and pop are O(1) amortised, where `Array.removeFirst()` is
 /// O(n) and made draining a queue of n fragments O(n²). Taken slots are cleared so their
-/// memory is released at once.
+/// memory is released at once, and cut off when the queue empties or, on a push, once they are
+/// at least 32 and half the array. Cutting on a push, not a pop (BLE send pass, #52): a queue
+/// filled and then drained, as the outbox's data queue is (one message at a time), never moves
+/// the elements still queued; a queue that keeps both pushing and popping stays as bounded.
 struct BLEQueue<Element: Sendable>: Sendable {
     private var items: [Element?] = []
     private var head = 0
@@ -124,7 +122,13 @@ struct BLEQueue<Element: Sendable>: Sendable {
     var isEmpty: Bool { head == items.count }
     var first: Element? { isEmpty ? nil : items[head] }
 
-    mutating func push(_ element: Element) { items.append(element) }
+    mutating func push(_ element: Element) {
+        if head >= 32, head * 2 >= items.count {
+            items.removeFirst(head)
+            head = 0
+        }
+        items.append(element)
+    }
 
     mutating func pop() -> Element? {
         guard head < items.count else { return nil }
@@ -135,11 +139,15 @@ struct BLEQueue<Element: Sendable>: Sendable {
         if head == items.count {
             items.removeAll(keepingCapacity: true)
             head = 0
-        } else if head >= 32, head * 2 >= items.count {
-            items.removeFirst(head)
-            head = 0
         }
         return element
+    }
+
+    /// `first == other`, with the head compared where it sits rather than returned as an
+    /// `Optional` copy first (#49).
+    func firstEquals(_ other: Element) -> Bool where Element: Equatable {
+        guard head < items.count, let element = items[head] else { return false }
+        return element == other
     }
 
     mutating func removeAll() {
@@ -312,8 +320,10 @@ public struct BLEOutbox: Sendable {
     private var data = BLEQueue<Data>()
     private var controlBytes = 0
     private var dataBytes = 0
-    /// Next message ID per channel, indexed by raw value.
-    private var nextID = [UInt8](repeating: 0, count: BLEChannel.slotCount)
+    /// Next message ID per channel: two stored bytes, not a heap array read and written (bounds
+    /// and uniqueness checks) once per message (#53).
+    private var nextControlID: UInt8 = 0
+    private var nextDataID: UInt8 = 0
 
     public init(maximumWriteLength: Int, dataByteLimit: Int = 64 * 1024, controlByteLimit: Int = 16 * 1024) {
         self.maximumWriteLength = maximumWriteLength
@@ -337,20 +347,20 @@ public struct BLEOutbox: Sendable {
         let write = maximumWriteLength
         try BLEFragmenter.check(message.count, maximumWriteLength: write)
         let size = BLEFragmenter.wireLength(message.count, maximumWriteLength: write)
-        let id = nextID[Int(channel.rawValue)]
         switch channel {
         case .control:
             guard controlBytes + size <= controlByteLimit else { return false }
-            BLEFragmenter.forEachFragment(of: message, channel: channel, messageID: id, maximumWriteLength: write,
-                                          wireLength: size) { control.push($0) }
+            BLEFragmenter.forEachFragment(of: message, channel: channel, messageID: nextControlID,
+                                          maximumWriteLength: write, wireLength: size) { control.push($0) }
             controlBytes += size
+            nextControlID &+= 1
         case .data:
             guard dataBytes + size <= dataByteLimit else { return false }
-            BLEFragmenter.forEachFragment(of: message, channel: channel, messageID: id, maximumWriteLength: write,
-                                          wireLength: size) { data.push($0) }
+            BLEFragmenter.forEachFragment(of: message, channel: channel, messageID: nextDataID,
+                                          maximumWriteLength: write, wireLength: size) { data.push($0) }
             dataBytes += size
+            nextDataID &+= 1
         }
-        nextID[Int(channel.rawValue)] = id &+ 1
         return true
     }
 
@@ -358,12 +368,27 @@ public struct BLEOutbox: Sendable {
     /// fragment the radio refused because its transmit queue was full.
     public func peek() -> Data? { control.first ?? data.first }
 
+    /// `peek() == fragment` without copying the head out of its queue (#49). `Data ==` compares
+    /// counts, then returns at once when both point at the same bytes, so the fragment `peek()`
+    /// handed out matches without its bytes being read; other storage is compared byte for byte.
+    func headEquals(_ fragment: Data) -> Bool {
+        control.isEmpty ? data.firstEquals(fragment) : control.firstEquals(fragment)
+    }
+
     /// The next fragment to write when the link reports it can accept one. O(1) amortised.
-    public mutating func next() -> Data? {
-        if let fragment = control.pop() { controlBytes -= fragment.count; return fragment }
+    public mutating func next() -> Data? { take()?.0 }
+
+    /// `next()` and whether the fragment is a control one, which the queue it came from gives
+    /// (each queue holds only its channel's fragments), so `BLEFlowEndpoint` need not read the
+    /// flags byte (#50).
+    mutating func take() -> (Data, Bool)? {
+        if let fragment = control.pop() {
+            controlBytes -= fragment.count
+            return (fragment, true)
+        }
         guard let fragment = data.pop() else { return nil }
         dataBytes -= fragment.count
-        return fragment
+        return (fragment, false)
     }
 
     /// Drops queued data, for example on cancellation or migration away from BLE.

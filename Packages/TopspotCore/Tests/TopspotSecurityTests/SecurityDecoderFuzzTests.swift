@@ -11,15 +11,12 @@ import TopspotCore
 // pairing ledger is decoded from damaged storage and then driven with extreme clock values.
 // Every helper here is file-private and prefixed `SDF`/`sdf`. Fixed keys and seeds only.
 
-/// Fixed-seed draws on `SplitMix64` (Support.swift).
-private struct SDFSource {
-    var random: SplitMix64
+/// Fixed-seed draws: `SplitMix64` (Support.swift) with this file's byte and mutation helpers.
+/// Its mutations (six kinds, textual boundary bytes) differ from `AdversarialTests`' on purpose.
+private typealias SDFSource = SplitMix64
 
-    init(seed: UInt64) { random = SplitMix64(seed: seed) }
-
-    mutating func below(_ bound: Int) -> Int { random.below(bound) }
-
-    mutating func byte() -> UInt8 { UInt8(truncatingIfNeeded: random.next()) }
+private extension SplitMix64 {
+    mutating func byte() -> UInt8 { UInt8(truncatingIfNeeded: next()) }
 
     mutating func bytes(_ count: Int) -> [UInt8] {
         var out: [UInt8] = []
@@ -109,8 +106,6 @@ private let sdfSmallOrderKeys: [[UInt8]] = X25519KeyCheck.smallOrderPoints.flatM
     return [point, high]
 }
 
-private func sdfHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
-
 final class SecurityDecoderFuzzTests: XCTestCase {
     private let mac = DeviceIdentity(privateKey: repeatedKey(0x11))
     private let phone = DeviceIdentity(privateKey: repeatedKey(0x22))
@@ -154,14 +149,14 @@ final class SecurityDecoderFuzzTests: XCTestCase {
             sdfOutcome {
                 let outcome = try PairingParsing.outcome(repeatedKey(0x61), remoteOffer: sliced ? sdfSlice(offer) : Data(offer),
                                                          transcript: Data("sdf".utf8), role: .initiator)
-                return outcome.code + "/" + sdfHex(outcome.remoteStatic)
+                return outcome.code + "/" + hexString(outcome.remoteStatic)
             }
         }
         let genuine = ephemeral + staticKey + nonce
         XCTAssertEqual(parse(genuine, sliced: true), parse(genuine, sliced: false))
         XCTAssertEqual(parse(genuine, sliced: true), parse(genuine, sliced: true), "deterministic")
         guard case .value(let text) = parse(genuine, sliced: true) else { return XCTFail("the genuine offer must parse") }
-        XCTAssertTrue(text.hasSuffix("/" + sdfHex(Data(staticKey))))
+        XCTAssertTrue(text.hasSuffix("/" + hexString(Data(staticKey))))
 
         var refused: [[UInt8]] = []
         for key in sdfSmallOrderKeys {

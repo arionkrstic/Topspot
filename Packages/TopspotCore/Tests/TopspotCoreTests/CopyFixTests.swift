@@ -5,14 +5,7 @@ import TopspotCore
 // EFFICIENCY.md, "Data copy forms, follow-ups": `BLECreditGrant.decode` reads its bytes in place
 // (no `[UInt8]` per grant) and `ControlCodec.encode` builds one storage of the final size. These
 // tests pin the bytes, the check order and the errors, so the rewrite is byte-for-byte the old
-// behaviour, including for a `Data` slice that does not start at index 0.
-
-/// `bytes` placed at index `offset` of a larger buffer, as a slice whose `startIndex` is `offset`.
-private func copyFixSlice(_ bytes: [UInt8], offset: Int) -> Data {
-    let backing = Data(repeating: 0xEE, count: offset) + Data(bytes) + Data(repeating: 0xEE, count: 3)
-    let slice = backing[(backing.startIndex + offset)..<(backing.startIndex + offset + bytes.count)]
-    return slice
-}
+// behaviour, including for a `Data` slice that does not start at index 0 (`bleRefSlice`).
 
 private func copyFixDecodeError(_ data: Data, file: StaticString = #filePath, line: UInt = #line) -> BLEFlowError? {
     do {
@@ -39,7 +32,7 @@ final class CopyFixTests: XCTestCase {
             XCTAssertEqual(encoded.startIndex, 0)
             XCTAssertEqual(try BLECreditGrant.decode(encoded).limit, limit)
             for offset in [1, 3, 17, 100] {
-                let slice = copyFixSlice([UInt8](encoded), offset: offset)
+                let slice = bleRefSlice([UInt8](encoded), offset: offset)
                 XCTAssertEqual(slice.startIndex, offset, "the slice does not start at 0")
                 XCTAssertEqual(try BLECreditGrant.decode(slice).limit, limit, "limit \(limit) at offset \(offset)")
             }
@@ -49,7 +42,7 @@ final class CopyFixTests: XCTestCase {
     func testGrantDecodeErrorsAndTheirOrder() {
         let good = [UInt8](BLECreditGrant(limit: 42).encoded())
         for offset in [0, 5] {
-            func data(_ bytes: [UInt8]) -> Data { offset == 0 ? Data(bytes) : copyFixSlice(bytes, offset: offset) }
+            func data(_ bytes: [UInt8]) -> Data { offset == 0 ? Data(bytes) : bleRefSlice(bytes, offset: offset) }
             // Size first: longer than 10 is too large whatever the bytes say.
             XCTAssertEqual(copyFixDecodeError(data(good + [0])), .creditMessageTooLarge(11))
             XCTAssertEqual(copyFixDecodeError(data([0x00, 0x09] + good)), .creditMessageTooLarge(12))

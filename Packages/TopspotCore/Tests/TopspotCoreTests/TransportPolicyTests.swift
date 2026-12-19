@@ -202,7 +202,7 @@ final class ControlCodecTests: XCTestCase {
         XCTAssertThrowsError(try ControlCodec.decode(Data([9, 0x7b, 0x7d]))) {
             XCTAssertEqual($0 as? ControlCodecError, .unsupportedVersion(9))
         }
-        XCTAssertThrowsError(try ControlCodec.decode(Data([1]) + Data("{\"nope\":{}}".utf8))) {
+        XCTAssertThrowsError(try ControlCodec.decode(controlFrame("{\"nope\":{}}"))) {
             XCTAssertEqual($0 as? ControlCodecError, .malformed)
         }
         XCTAssertThrowsError(try ControlCodec.decode(Data(repeating: 1, count: ControlCodec.maximumEncodedLength + 1))) {

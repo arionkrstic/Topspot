@@ -138,7 +138,7 @@ final class FuzzTests: XCTestCase {
         // The deepest nesting the size bound admits must be refused, not recursed into without limit.
         let nested = Data([1]) + Data(repeating: UInt8(ascii: "["), count: ControlCodec.maximumEncodedLength - 1)
         XCTAssertThrowsError(try ControlCodec.decode(nested)) { XCTAssertEqual($0 as? ControlCodecError, .malformed) }
-        let objects = Data([1]) + Data(String(repeating: #"{"goodbye":"#, count: 370).utf8)
+        let objects = controlFrame(String(repeating: #"{"goodbye":"#, count: 370))
         XCTAssertLessThanOrEqual(objects.count, ControlCodec.maximumEncodedLength)
         XCTAssertThrowsError(try ControlCodec.decode(objects)) { XCTAssertEqual($0 as? ControlCodecError, .malformed) }
         XCTAssertThrowsError(try ControlCodec.decode(Data([0]) + goodbye.dropFirst())) {

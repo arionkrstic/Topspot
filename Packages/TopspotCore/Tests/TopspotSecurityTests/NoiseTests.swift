@@ -210,7 +210,7 @@ final class LowOrderKeyTests: XCTestCase {
     func testKeyCheckRefusesEverySmallOrderEncoding() {
         XCTAssertEqual(Self.all.count, 14)
         for point in Self.all {
-            XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: point), point.map { String(format: "%02x", $0) }.joined())
+            XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: point), hexString(point))
         }
         XCTAssertTrue(X25519KeyCheck.isAcceptable(publicKey: repeatedKey(1).publicKey.rawRepresentation))
         XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: Data(repeating: 9, count: 31)))

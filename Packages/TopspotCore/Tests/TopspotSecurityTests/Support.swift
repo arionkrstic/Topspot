@@ -40,10 +40,11 @@ func hexData(_ string: String) -> Data {
     return data
 }
 
-/// SHA-256 of `data` in lower-case hex, for pinning large outputs.
-func sha256Hex(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+/// Bytes in lower-case hex, two digits a byte; `sha256Hex` gives the SHA-256 of `data` so, to pin large outputs.
+func hexString<Bytes: Sequence>(_ bytes: Bytes) -> String where Bytes.Element == UInt8 {
+    bytes.map { String(format: "%02x", $0) }.joined()
 }
+func sha256Hex(_ data: Data) -> String { hexString(SHA256.hash(data: data)) }
 
 /// Both ends of a transport from a fixed KK handshake with empty payloads: statics 1 (client) and
 /// 2 (gateway), ephemerals 3 and 4, prologue `topspot-v1` (`DataPathAllocationTests`' known answers).

@@ -8,15 +8,12 @@ import TopspotCore
 // whole or sliced, give the same result) and round trips. Every helper here is file-private
 // and prefixed `DF`/`df`, so no other test file's helper is shadowed. Fixed seeds only.
 
-/// Fixed-seed draws on `SplitMix64` (Support.swift).
-private struct DFSource {
-    var random: SplitMix64
+/// Fixed-seed draws: `SplitMix64` (Support.swift, which gives `below` and `pick`) with this
+/// file's byte and mutation helpers. Its mutation order differs from `FuzzTests`' on purpose.
+private typealias DFSource = SplitMix64
 
-    init(seed: UInt64) { random = SplitMix64(seed: seed) }
-
-    mutating func below(_ bound: Int) -> Int { random.below(bound) }
-
-    mutating func byte() -> UInt8 { UInt8(truncatingIfNeeded: random.next()) }
+private extension SplitMix64 {
+    mutating func byte() -> UInt8 { UInt8(truncatingIfNeeded: next()) }
 
     mutating func bytes(_ count: Int) -> [UInt8] {
         var out: [UInt8] = []
@@ -24,8 +21,6 @@ private struct DFSource {
         for _ in 0..<max(0, count) { out.append(byte()) }
         return out
     }
-
-    mutating func pick<T>(_ items: [T]) -> T { items[below(items.count)] }
 
     /// Between zero and `maximum` random bytes.
     mutating func bytes(upTo maximum: Int) -> [UInt8] {
@@ -102,10 +97,7 @@ private struct DFSource {
 
 /// `bytes` as a `Data` slice starting at index 3, with other bytes on both sides of it in the
 /// same storage, as an adapter may hand over part of a larger read.
-private func dfSlice(_ bytes: [UInt8]) -> Data {
-    let padded = Data([0xEE, 0xEE, 0xEE]) + Data(bytes) + Data([0xDD])
-    return padded[3..<(3 + bytes.count)]
-}
+private func dfSlice(_ bytes: [UInt8]) -> Data { bleRefSlice(bytes, offset: 3, tail: [0xDD]) }
 
 /// A decoder's result in comparable form: the value, or the error's description.
 private enum DFOutcome<Value: Equatable>: Equatable {

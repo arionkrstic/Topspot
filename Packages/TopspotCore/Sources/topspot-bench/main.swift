@@ -339,6 +339,38 @@ func flowReceiveCase(writeLength: Int) throws {
     row("ble flow receive", "w=\(writeLength)", result)
 }
 
+/// The sending endpoint alone, the path a device runs for every fragment it offers the link
+/// (EFFICIENCY.md, BLE send pass): per round, 4 KiB data messages until the send buffer is full
+/// (default bounds: 20), one plaintext grant fragment raising credit by exactly what was queued,
+/// then every fragment offered and dropped, by `nextFragment()` or, with `peekCommit`, by
+/// `peekFragment()` and `commitFragment(_:)` as the apps' adapters do. Rows count fragments.
+func flowSendCase(writeLength: Int, peekCommit: Bool = false) throws {
+    var sender = BLEFlowEndpoint(maximumWriteLength: writeLength, creditMode: .plaintext)
+    let message = pattern(sender.configuration.maximumDataMessageLength, seed: 4)
+    var granted: UInt64 = 0
+    var grantID: UInt8 = 0
+    let result = try run {
+        var queued = 0
+        while try sender.enqueueData(message, now: 0) { queued += message.count }
+        granted += UInt64(queued)
+        let grant = try BLEFragmenter.fragments(of: BLECreditGrant(limit: granted).encoded(), channel: .control,
+                                                messageID: grantID, maximumWriteLength: writeLength)
+        grantID &+= 1
+        for fragment in grant { _ = try sender.receive(fragment, now: 0) }
+        let before = sender.metrics(now: 0).dataBytesSent
+        var fragments = 0
+        while let fragment = peekCommit ? sender.peekFragment() : sender.nextFragment() {
+            if peekCommit, !sender.commitFragment(fragment) { throw BenchFailure("flow send commit refused") }
+            fragments += 1
+        }
+        guard sender.metrics(now: 0).dataBytesSent - before == UInt64(queued) else {
+            throw BenchFailure("flow send lost bytes")
+        }
+        return (queued, fragments)
+    }
+    row(peekCommit ? "ble flow send peek+commit" : "ble flow send", "w=\(writeLength)", result)
+}
+
 /// One `Data` append form on its own (EFFICIENCY.md, Data copy forms): each round appends the `size`
 /// bytes after a 12-byte header of a `12 + size`-byte source (the shape of `SealedBox.combined`
 /// after its nonce) to a new `Data` reserved for them, then checks the count and the last byte.
@@ -443,6 +475,8 @@ do {
     }
     try flowCase(writeLength: 185, peekCommit: true)
     for length in [20, 185, 512] { try flowReceiveCase(writeLength: length) }
+    for length in [20, 185, 512] { try flowSendCase(writeLength: length) }
+    try flowSendCase(writeLength: 185, peekCommit: true)
     for size in [64, SealedRecordCodec.maximumPlaintext] {
         for form in ["slice", "rawseq", "ptr", "array", "lazy", "byte", "copy"] { try appendCase(form: form, size: size) }
     }

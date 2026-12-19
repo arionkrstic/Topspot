@@ -5,7 +5,7 @@ import TopspotCore
 // The BLE receive pass (docs/EFFICIENCY.md, "BLE path pass", #43 on): the reassembler reads each
 // fragment from one buffer pointer, keeps its partials in place, and the flow endpoint expires
 // without building arrays. These tests pin every outcome, error and `bufferedBytes` after every
-// fragment against a reference written here from the documented rules, including expiry at the
+// fragment against a reference written from the documented rules, including expiry at the
 // exact boundary (`now - startedAt > maximumAge`: equal is kept) and interleaved channels.
 
 /// Small deterministic generator (xorshift64*).
@@ -23,100 +23,10 @@ private struct BRPRandom {
     mutating func bytes(_ count: Int) -> [UInt8] { (0..<count).map { _ in byte() } }
 }
 
-/// The documented layout: `[flags][id]`, `[length:2]` big-endian on the first fragment, then
-/// payload up to the write length; flags 0x80 first, 0x40 last, low six bits the channel.
-private func brpFragments(_ message: [UInt8], channel: UInt8, id: UInt8, write: Int) -> [[UInt8]] {
-    var result: [[UInt8]] = []
-    var offset = 0
-    repeat {
-        let first = offset == 0
-        var fragment: [UInt8] = first ? [channel | 0x80, id, UInt8(message.count >> 8), UInt8(message.count & 0xFF)]
-                                      : [channel, id]
-        let end = min(message.count, offset + write - fragment.count)
-        fragment.append(contentsOf: message[offset..<end])
-        if end == message.count { fragment[0] |= 0x40 }
-        result.append(fragment)
-        offset = end
-    } while offset < message.count
-    return result
-}
-
-/// `bytes` inside a larger buffer, so the fragment does not start at index 0.
+/// `bytes` inside a larger buffer, so the fragment does not start at index 0. The reference
+/// layout and reassembler are `bleRefFragments` and `BLERefReassembler` (BLETestReference.swift).
 private func brpSlice(_ bytes: [UInt8], offset: Int) -> Data {
-    let backing = Data(repeating: 0xEE, count: offset) + Data(bytes) + Data(repeating: 0x11, count: 5)
-    return backing[offset..<(offset + bytes.count)]
-}
-
-private enum BRPOutcome: Equatable {
-    case pending
-    case message(UInt8, [UInt8])
-    case failed(BLEFramingError)
-}
-
-/// Reassembly as specified, one channel key at a time, written without any of the fast path's
-/// structure: a list of partials searched by key, each payload kept as an array.
-private struct BRPReference {
-    struct Partial { var key: UInt8; var id: UInt8; var expected: Int; var bytes: [UInt8]; var started: TimeInterval }
-    let maximum: Int
-    let maximumAge: TimeInterval
-    var partials: [Partial] = []
-
-    init(maximum: Int, maximumAge: TimeInterval) {
-        self.maximum = min(maximum, 65_535)
-        self.maximumAge = maximumAge
-    }
-
-    var buffered: Int { partials.reduce(0) { $0 + $1.bytes.count } }
-
-    mutating func drop(_ key: UInt8) { partials.removeAll { $0.key == key } }
-
-    /// Channel keys dropped, in raw value order.
-    mutating func expire(now: TimeInterval) -> [UInt8] {
-        let old = partials.filter { now - $0.started > maximumAge }.map(\.key).sorted()
-        for key in old { drop(key) }
-        return old
-    }
-
-    mutating func accept(_ fragment: [UInt8], now: TimeInterval, expiring: Bool = true) -> BRPOutcome {
-        if expiring { _ = expire(now: now) }
-        if fragment.count < 2 { return .failed(.emptyFragment) }
-        let key = fragment[0] & 0x3F
-        guard key <= 1, let channel = BLEChannel(rawValue: key) else { return .failed(.unknownChannel(key)) }
-        let first = fragment[0] & 0x80 != 0, last = fragment[0] & 0x40 != 0
-        let existing = partials.firstIndex { $0.key == key }
-        if first {
-            if fragment.count < 4 { drop(key); return .failed(.emptyFragment) }
-            if existing != nil { drop(key); return .failed(.interleavedMessage(channel)) }
-            let expected = Int(fragment[2]) * 256 + Int(fragment[3])
-            if expected > maximum { return .failed(.messageTooLarge(expected)) }
-            let payload = Array(fragment.dropFirst(4))
-            if payload.count > expected { return .failed(.lengthMismatch(channel)) }
-            if last { return payload.count == expected ? .message(key, payload) : .failed(.lengthMismatch(channel)) }
-            partials.append(Partial(key: key, id: fragment[1], expected: expected, bytes: payload, started: now))
-            return .pending
-        }
-        guard let index = existing else { return .failed(.continuationWithoutStart(channel)) }
-        var partial = partials.remove(at: index)
-        if partial.id != fragment[1] { return .failed(.interleavedMessage(channel)) }
-        partial.bytes += fragment.dropFirst(2)
-        if partial.bytes.count > partial.expected { return .failed(.lengthMismatch(channel)) }
-        if last { return partial.bytes.count == partial.expected ? .message(key, partial.bytes) : .failed(.lengthMismatch(channel)) }
-        partials.append(partial)
-        return .pending
-    }
-}
-
-private func brpOutcome(_ body: () throws -> (BLEChannel, Data)?) -> BRPOutcome {
-    do {
-        guard case let (channel, data)? = try body() else { return .pending }
-        XCTAssertEqual(data.startIndex, 0, "a message has its own storage from index 0")
-        return .message(channel.rawValue, [UInt8](data))
-    } catch let error as BLEFramingError {
-        return .failed(error)
-    } catch {
-        XCTFail("unexpected error \(error)")
-        return .pending
-    }
+    bleRefSlice(bytes, offset: offset, tail: [0x11, 0x11, 0x11, 0x11, 0x11])
 }
 
 final class BLEReceivePathTests: XCTestCase {
@@ -132,12 +42,12 @@ final class BLEReceivePathTests: XCTestCase {
             let maximum = [0, 30, 250, 4_096, 65_535][random.below(5)]
             let age: TimeInterval = [0, 0.5, 2, 10][random.below(4)]
             var reassembler = BLEReassembler(maximumMessageLength: maximum, maximumAge: age)
-            var reference = BRPReference(maximum: maximum, maximumAge: age)
+            var reference = BLERefReassembler(maximum: maximum, maximumAge: age)
             var queues: [[[UInt8]]] = [[], []]
             for channel in 0..<2 {
                 for index in 0..<(1 + random.below(5)) {
                     let size = [0, 1, 2, 14, 15, 16, 17, 18, 30, 31, 250, 251, 900][random.below(13)]
-                    queues[channel] += brpFragments(random.bytes(size), channel: UInt8(channel), id: UInt8(index &* 37), write: write)
+                    queues[channel] += bleRefFragments(random.bytes(size), channel: UInt8(channel), id: UInt8(index &* 37), write: write)
                 }
             }
             var now: TimeInterval = 100
@@ -172,7 +82,7 @@ final class BLEReceivePathTests: XCTestCase {
                 }
                 let label = "trial \(trial) step \(step) write \(write) maximum \(maximum) age \(age)"
                 let input = random.below(3) == 0 ? Data(fragment) : brpSlice(fragment, offset: 1 + random.below(20))
-                let actual = brpOutcome { try reassembler.accept(input, now: now) }
+                let actual = bleRefOutcome { try reassembler.accept(input, now: now) }
                 XCTAssertEqual(actual, reference.accept(fragment, now: now), label)
                 XCTAssertEqual(reassembler.bufferedBytes, reference.buffered, label)
                 step += 1
@@ -187,8 +97,8 @@ final class BLEReceivePathTests: XCTestCase {
     /// one ulp older it is dropped, and the next continuation has no start. Each channel ages on
     /// its own, and both dropped together come back in raw value order.
     func testExpiryIsExactAtTheBoundaryPerChannel() throws {
-        let control = brpFragments([UInt8](repeating: 7, count: 40), channel: 0, id: 1, write: 20)
-        let data = brpFragments([UInt8](repeating: 9, count: 40), channel: 1, id: 2, write: 20)
+        let control = bleRefFragments([UInt8](repeating: 7, count: 40), channel: 0, id: 1, write: 20)
+        let data = bleRefFragments([UInt8](repeating: 9, count: 40), channel: 1, id: 2, write: 20)
         XCTAssertEqual(control.count, 3)
 
         var kept = BLEReassembler(maximumAge: 5)
@@ -239,8 +149,8 @@ final class BLEReceivePathTests: XCTestCase {
     /// Every error after a partial exists drops that channel's partial and leaves the other's.
     func testErrorsDropOnlyTheirChannelsPartial() throws {
         let controlBytes: [UInt8] = (0..<60).map { UInt8($0) }
-        let control = brpFragments(controlBytes, channel: 0, id: 4, write: 20)
-        let data = brpFragments((100..<160).map { UInt8($0) }, channel: 1, id: 5, write: 20)
+        let control = bleRefFragments(controlBytes, channel: 0, id: 4, write: 20)
+        let data = bleRefFragments((100..<160).map { UInt8($0) }, channel: 1, id: 5, write: 20)
         XCTAssertEqual(data.map(\.count), [20, 20, 20, 10])
         var otherID = data[1]; otherID[1] = 6
         var short = data[1]; short[0] |= 0x40              // last, but 26 bytes short of 60
@@ -278,8 +188,8 @@ final class BLEReceivePathTests: XCTestCase {
     /// A reassembler is a value: a copy taken mid-message completes on its own, and neither the
     /// copy's continuation nor a returned message changes the other.
     func testCopiesReassembleIndependently() throws {
-        let first = brpFragments([UInt8](repeating: 1, count: 50), channel: 1, id: 9, write: 20)
-        let second = brpFragments([UInt8](repeating: 2, count: 50), channel: 1, id: 9, write: 20)
+        let first = bleRefFragments([UInt8](repeating: 1, count: 50), channel: 1, id: 9, write: 20)
+        let second = bleRefFragments([UInt8](repeating: 2, count: 50), channel: 1, id: 9, write: 20)
         XCTAssertEqual(first.count, 3)
         var original = BLEReassembler()
         XCTAssertNil(try original.accept(Data(first[0]), now: 0))
@@ -313,13 +223,13 @@ final class BLEReceivePathTests: XCTestCase {
             var receiver = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: write, creditMode: .plaintext)
             XCTAssertNotNil(receiver.nextFragment(), "the initial grant")
             // The endpoint's reassembly bound: max(700, 300 + 1).
-            var reference = BRPReference(maximum: 701, maximumAge: 1)
+            var reference = BLERefReassembler(maximum: 701, maximumAge: 1)
             var queues: [[[UInt8]]] = [[], []]
             for index in 0..<(1 + random.below(4)) {
                 let controlSize = random.below(301), dataSize = 1 + random.below(700)
                 let body = random.bytes(controlSize)
-                queues[0] += brpFragments([BLEControlKind.application] + body, channel: 0, id: UInt8(index), write: write)
-                queues[1] += brpFragments(random.bytes(dataSize), channel: 1, id: UInt8(index), write: write)
+                queues[0] += bleRefFragments([BLEControlKind.application] + body, channel: 0, id: UInt8(index), write: write)
+                queues[1] += bleRefFragments(random.bytes(dataSize), channel: 1, id: UInt8(index), write: write)
             }
             var now: TimeInterval = 50
             var controlBytes: UInt64 = 0
@@ -370,7 +280,7 @@ final class BLEReceivePathTests: XCTestCase {
                 step += 1
             }
             if let failure {
-                XCTAssertThrowsError(try receiver.receive(Data(brpFragments([0], channel: 0, id: 0, write: write)[0]), now: now)) {
+                XCTAssertThrowsError(try receiver.receive(Data(bleRefFragments([0], channel: 0, id: 0, write: write)[0]), now: now)) {
                     XCTAssertEqual($0 as? BLEFlowError, failure, "trial \(trial): failed stays failed")
                 }
                 XCTAssertEqual(receiver.metrics(now: now).controlBytesReceived, controlBytes, "trial \(trial)")
@@ -383,8 +293,8 @@ final class BLEReceivePathTests: XCTestCase {
     /// continuation fails.
     func testFlowExpiryBoundary() throws {
         let configuration = BLEFlowConfiguration(receiveWindow: 64 * 1024, reassemblyTimeout: 2)
-        let data = brpFragments([UInt8](repeating: 3, count: 60), channel: 1, id: 0, write: 20)
-        let control = brpFragments([BLEControlKind.application] + [UInt8](repeating: 4, count: 59), channel: 0, id: 0, write: 20)
+        let data = bleRefFragments([UInt8](repeating: 3, count: 60), channel: 1, id: 0, write: 20)
+        let control = bleRefFragments([BLEControlKind.application] + [UInt8](repeating: 4, count: 59), channel: 0, id: 0, write: 20)
 
         var onTime = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 20, creditMode: .plaintext)
         XCTAssertNotNil(onTime.nextFragment())

@@ -587,34 +587,41 @@ public struct BLEFlowEndpoint: Sendable {
     }
 
     /// Removes `fragment` after the radio accepted it. Returns false, removing nothing, if it
-    /// is not the fragment `peekFragment()` would return now.
+    /// is not the fragment `peekFragment()` would return now. The head is compared in place,
+    /// not copied out of the outbox first (#49).
     @discardableResult
     public mutating func commitFragment(_ fragment: Data) -> Bool {
-        guard let head = outbox.peek(), head == fragment else { return false }
+        guard outbox.headEquals(fragment) else { return false }
         commitHead()
         return true
     }
 
     /// `peekFragment()` and `commitFragment(_:)` together, for links that never refuse a write
-    /// they said they could take. The fragment just peeked is the head, so it is committed
-    /// without peeking again and comparing its bytes.
+    /// they said they could take. The head `peekFragment()` would return is moved out of the
+    /// outbox and returned: no copy of it to return and a second to drop (#48).
     public mutating func nextFragment() -> Data? {
-        guard let fragment = peekFragment() else { return nil }
-        commitHead()
-        return fragment
+        stageGrant()
+        releaseData()
+        return commitHead()
     }
 
-    /// Removes the outbox's head fragment and counts it as written.
-    private mutating func commitHead() {
-        guard let taken = outbox.next() else { return }
-        let flags = taken[taken.startIndex]
-        if flags & 0x3F == BLEChannel.data.rawValue {
-            let header = flags & 0x80 != 0 ? BLEFragmenter.firstHeaderLength : BLEFragmenter.continuationHeaderLength
-            dataBytesSent += UInt64(taken.count - header)
-            if outbox.queuedDataBytes == 0 { clearReleased() } else { releasedWritten = true }
-        } else {
+    /// Removes the outbox's head fragment, counts it as written and returns it.
+    @discardableResult
+    private mutating func commitHead() -> Data? {
+        guard case let (taken, isControl)? = outbox.take() else { return nil }
+        if isControl {
             controlBytesSent += UInt64(taken.count)
+            return taken
         }
+        // The data queue holds the fragments of the one released message, and its head is that
+        // message's first fragment (flags 0x80, a 4-byte header) exactly while none of them has
+        // been committed, which is `!releasedWritten`: cleared at release and when the message
+        // is written or dropped, set below (#50; asserted in debug builds).
+        assert((taken[taken.startIndex] & 0x80 != 0) == !releasedWritten)
+        let header = releasedWritten ? BLEFragmenter.continuationHeaderLength : BLEFragmenter.firstHeaderLength
+        dataBytesSent += UInt64(taken.count - header)
+        if outbox.queuedDataBytes == 0 { clearReleased() } else { releasedWritten = true }
+        return taken
     }
 
     // MARK: Receiving
@@ -687,7 +694,8 @@ public struct BLEFlowEndpoint: Sendable {
     /// The limit owed to the peer when grants travel in `mode`, or nil (none owed, another
     /// mode, or failed). A grant owed but no higher than the last one is no longer owed.
     private mutating func grantDue(in mode: BLECreditMode) -> UInt64? {
-        guard creditMode == mode, grantOwed, failure == nil else { return nil }
+        // `grantOwed` first: false on almost every offer of a sending end (#51).
+        guard grantOwed, creditMode == mode, failure == nil else { return nil }
         let limit = grantCeiling
         guard limit > advertisedLimit else {
             grantOwed = false
@@ -771,13 +779,18 @@ public struct BLEFlowEndpoint: Sendable {
     }
 
     private mutating func releaseData() {
-        guard failure == nil, !pending.isEmpty else {
+        // One message in the outbox at a time keeps cancellation clean. Checked first (#51): it
+        // ends the offer of every fragment of a message but its last. `stalled` is then already
+        // false, since it is set only below, with no data in the outbox, and cleared by every
+        // release, so skipping the clearing below changes nothing (asserted in debug builds).
+        guard outbox.queuedDataBytes == 0 else {
+            assert(!stalled)
+            return
+        }
+        guard failure == nil, let head = pending.first else {
             stalled = false
             return
         }
-        // One message in the outbox at a time keeps cancellation clean. Checked before the head
-        // is read, so the offer of every fragment of a message does not copy the next one's entry.
-        guard outbox.queuedDataBytes == 0, let head = pending.first else { return }
         let cost = UInt64(head.message.count)
         guard creditLimit - sentTotal >= cost else {
             if !stalled { creditStalls += 1 }  // counted once per stall
