@@ -1,0 +1,15 @@
+# Topspot · project map
+
+| Location | Responsibility |
+|---|---|
+| [Homepage](../README.md) · [Plan](../ROADMAP.md) | Live states, checks and history · dependencies and stop rules. |
+| [Board](BOARD.md) · [Rules](../AGENTS.md) | Ownership, permissions and handoff. This page indexes paths. |
+| [Design](../docs/DESIGN.md) | D01 architecture, D02 session, D03 policy, D04 runtime, D05 trust, D06 UI. |
+| [Upstream](../docs/UPSTREAM.md) · [Evidence](../evidence/README.md) | Exact source symbols, license decisions, build recipes · trial protocol and gates. |
+| [Guard](../.githooks/pre-commit) · [CI](../.github/workflows/progress.yml) | Run `sh .githooks/pre-commit` staged or supply `BASE HEAD`. |
+| `project.yml`, `Config/`, `Packages/PassthroughCore/` | Targets, signing, Swift modules and tests. Review graph before `swift test --package-path Packages/PassthroughCore`. |
+| `macOS/App/`, `macOS/Helper/`, `iOS/App/`, `iOS/Tunnel/` | Session coordinator, routes, proxy host and inherited extension. See Upstream for symbol map. |
+| `Vendor/`, `scripts/`, `passthrough`, `protocol/`, `Spikes/` | Dependencies, build scripts, CLI, wire docs and experiments. Not cleared for automatic use. |
+| `android/`, `windows/`, `site/`, other guides | Inherited reference, outside initial target. Original workflows and README on `baseline/passthrough`. |
+
+Add new module entry points, dependencies, decisions, interfaces and tests here or in linked maps.

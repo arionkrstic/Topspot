@@ -1,0 +1,64 @@
+# Topspot · design decisions
+
+## D01 · One local relationship
+
+```mermaid
+flowchart LR
+  App[Mac apps] --> Front[Loopback SOCKS / reviewed route helper]
+  Front --> Session[Session and policy]
+  Session <-->|light data or control| BLE[BLE]
+  Session <-->|bursts| Peer[Peer Wi-Fi]
+  Session <-->|authorized cable| Cable[USB]
+  BLE <--> Gateway[iPhone session host]
+  Peer <--> Gateway
+  Cable <--> Gateway
+  Gateway --> Bound[Cellular-bound sockets] --> Net[Internet]
+  Session -. status .-> Menu[Mac menu]
+  Gateway -. status .-> Status[Phone UI / Live Activity]
+  Tablet[Later iPad] -. separate identity .-> Gateway
+```
+
+Swift and reviewed native APIs first. Prefer the inherited `PhoneLink`, `ByteStream`, `Mux` and SOCKS boundaries where compatible. No mandatory cloud, account, analytics, shell, remote desktop or general remote control. Never enable, join, discover through or silently fall back to Personal Hotspot. Do not infer a safe path solely from an SSID or absence of a hotspot prompt. If the selected link cannot be established, show unavailable. No claim about how carriers bill traffic.
+
+## D02 · Sessions outlive individual links, not dead sockets
+
+Proposed adapter operations: connect, authenticate, send/receive frames, publish state and metrics, cancel, close. Report usable MTU, reliability, bandwidth, latency and observed lifecycle support. Keep an authenticated peer identity, stable logical session ID, fresh link identity, per-stream sequence and acknowledgement state in both directions, bounded queues and a finite retention deadline. Prioritize small control messages. Apply per-peer and per-stream backpressure; cap frames, assembly memory and retries. Version incompatible wire changes; reject unsupported negotiated features.
+
+1. Authenticate the candidate against the same paired peer and live session. Keep the old route if it is healthy.
+2. Exchange validated resume positions, reject stale or impossible offsets and acknowledge readiness on both ends.
+3. Drain or replay only missing bytes; deduplicate and deliver in order per stream, not globally. Preserve half-closes and resets. Expire late UDP datagrams rather than replay them.
+4. Switch the active generation atomically, reject late old-generation writes and retire the old path. If readiness fails, stay on the old path or suspend within a bounded window. A lost phone socket, restart or timeout ends that stream explicitly. Never automatically resubmit an application request.
+
+## D03 · Auto policy, initial hypotheses only
+
+Manual BLE only, peer Wi-Fi only and USB only never change transport. Disable unsupported modes with a reason. Auto prefers authorized, authenticated USB, then a healthy validated wireless data path. Start on BLE for light use if proved usable, else peer Wi-Fi. A control-only connection is not Internet access.
+
+| Trigger | Action |
+|---|---|
+| Offered load above 30 KB/s for 3 s, backlog above 64 KiB, or unacceptable interactive delay | Attempt peer Wi-Fi while continuing BLE. Calibrate latency against interactive controls. |
+| Under 10 KB/s continuously for 60 s, queues drained, BLE healthy and at least 30 s on high speed | Move back to BLE after readiness. |
+| Promotion fails | Keep working path. Retry with exponential backoff and jitter bounded to 1–60 s, with a finite attempt budget. |
+| Peer Wi-Fi fails | Immediately try viable BLE data, independent of Wi-Fi retry. Safety and link loss override dwell. |
+| USB arrives or leaves | Authenticate before preferring cable; on removal reevaluate wireless immediately in Auto. |
+| No usable link or cellular egress | Show offline or reconnecting, expire retained work, offer explicit retry. Never report connected from discovery alone. |
+
+Measure arrivals before throttling: bytes offered, oldest queue age, flow starts, RTT, loss, credits and delivered rate. Compare keeping BLE control warm against rediscovery for power cost. Test exact boundaries, noisy inputs and repeated failure. Energy superiority is not assumed.
+
+## D04 · Radio and execution boundaries
+
+Declare Bonjour service types and local network usage; request peer-to-peer on relevant listeners, browsers and connections. Observe the actual interface before classifying AWDL. Require cellular where supported for outbound connections and validate DNS and UDP too. Avoid a route back into the relay. Use the [platform decision](UPSTREAM.md) before trying background work. No private APIs, dummy tunnel, fake audio, jailbreak or misleading background declarations. No recovery guarantee after force-quit.
+
+For BLE begin with a custom control characteristic and bidirectional data characteristics. Respect `maximumWriteValueLength`, readiness callbacks and notification limits. Sequence fragments and bound assembly age. Compare credit-based L2CAP if supported. Use only relevant central/peripheral background modes and state restoration. Shared storage is not a scheduler. Neither Bluetooth pairing nor cable trust replaces app authentication.
+
+## D05 · Security and network ownership
+
+Use reviewed authenticated encryption on every transport; no custom cryptography or HTTPS interception. Bind user confirmation to verified identities on both devices. Store long-term material in Keychain, revoke live and retained access together. Reject unknown peers, malformed input and replay. No open LAN proxy. Do not collect browsing histories, identifiers, payloads or secrets. Use short-lived correlation IDs in opt-in diagnostics.
+
+Track original routes, DNS, proxies and exclusions before mutation. Exclude the peer, discovery and control plane. Default disconnect restores ordinary networking. An explicit fail-closed option must distinguish unexpected failure from intentional disconnect and offer a clear recovery path. Journal owned changes, restore after crash without overwriting later user edits, and surface unresolved cleanup.
+
+## D06 · Small native UI
+
+- **Mac:** one-click Connect/Disconnect, paired phone, mode and actual path, rates both ways, byte totals, health, reconnect reason and awake state. Separate opt-in for keep-awake; explain lid limits, heat and bag risk. Release assertions on safety stops. No unattended closed-bag tests.
+- **iPhone:** Start/Stop, paired clients and revoke, cellular availability, active links, traffic, battery, thermal warnings and Pocket Mode. Stop closes sessions and ends status activity.
+- **Pocket Mode:** explicit unlocked warning and consent, pure black OLED view without animation, lowest brightness, foreground-only idle override, intentional exit gesture and accessible escape. Save settings before changing them. Restore on interruption, exit or safety stop; document abnormal termination limits. The display still draws power.
+- **Live Activity / Dynamic Island:** ActivityKit and WidgetKit, client count, transport or mixed, coarse throughput, bytes, duration, stale/reconnecting/offline. Throttle to platform budgets; no client secrets or destinations. Do not rely on this for ongoing execution.

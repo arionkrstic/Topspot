@@ -1,0 +1,49 @@
+# Topspot · delivery plan
+
+The [homepage](README.md#roadmap) owns the live checklist. This document explains sequencing, dependencies and where to stop. The initial test pair is an iPhone 17 Pro Max and M2 MacBook Air; confirm actual hardware and OS builds before a run. iPad follows, not a prerequisite.
+
+## 1 · Establish what we can ship — P0 → A1 and L1
+
+Start from `baseline/passthrough`, not a moving upstream tip. Compare the [source inventory](docs/UPSTREAM.md) with the generated targets and dependency graph. Record which binaries would actually enter each app, helper and extension. Do not execute or bundle incompatible components to meet a baseline checkbox. If the complete upstream build conflicts with that rule, mark it blocked and separately identify any reduced comparison. Never label a reduced build stock.
+
+In parallel as a workstream, not an automatic assignment, determine the permitted lifetime of the phone service. Write a capability matrix: platform/OS, target, entitlement, team type, documented use, build result, device result, limitation. Start with a small foreground Network.framework echo and CoreBluetooth sample. Check App Groups, Network Extension, widgets, Live Activity and Wi-Fi Aware separately. Keep optional targets out of the basic scheme. Record provisioning expiry and exact redacted Xcode failures. Membership is not a workaround for a prohibited use case.
+
+**Decision:** a lawful foreground path can advance independently. A missing supported locked host blocks locked operation, even over USB. Do not build around an extension that merely keeps a proxy alive.
+
+## 2 · First useful demo — A1 + foreground L1 → N1, T1, S1 → W1
+
+Cut a small Apple-only target. Keep proven adapters; isolate unrelated platform code rather than rewriting the tree. First show one Mac application connecting through loopback with no system route change. With Personal Hotspot off, no USB and no common access point, confirm the peer, connect, fetch a known HTTPS object and match its digest. Verify phone cellular egress independently of the local link. Turn cellular off: the transfer must stop, not move to infrastructure Wi-Fi. Disconnect and prove the prior state is intact. Repeat with the phone on infrastructure Wi-Fi and identify the actual local path. A LAN success is not a peer-link pass.
+
+**Deliver:** route snapshots, path classification, sanitized event timeline, pass/fail by direction, and a visible reason for every refusal. No automatic transport manager yet.
+
+## 3 · Can the phone stay useful in a pocket? — W1 → W2 and P1; T1 + S1 + L1 → B1
+
+Run [controlled trials](evidence/README.md) before changing reconnect logic. Separate a frozen process from a broken radio path using timestamps from both endpoints. Test whether a BLE event permits the required reconnect rather than assuming it does. Treat the black screen as a separate, explicitly unlocked product mode. It must never appear automatically after lock failure.
+
+| Finding | Next decision |
+|---|---|
+| Wi-Fi works while locked but sometimes stalls | Fix the measured failing layer and rerun identical trials. |
+| BLE data works, Wi-Fi does not | Continue small transfers on BLE, report constrained speed; never promise promotion until proven. |
+| Only BLE control works | Keep it only if recovery or energy improves. Remove BLE-only forwarding and BLE demotion from that configuration. |
+| No supported execution while locked | Report foreground-only. Offer Pocket Mode or wired use within the tested lifecycle. No keepalive tricks. |
+| Cause unknown | Keep support experimental. Gather evidence, not increasingly aggressive wakeups. |
+
+## 4 · Keep live work alive — B1 data pass → B2; W1 + S1 → M1 → D1 and U1
+
+Validate the session layer against simulated links first. Add real BLE only after the data gate. Exercise each supported pair of links both ways; test abrupt loss separately from planned handoff. D1 may use only verified transports and must function without BLE. U1 requires a secured manual USB path. Compare against fixed-mode controls before changing defaults. The [design contract](docs/DESIGN.md) defines thresholds and loss semantics.
+
+**Deliver:** repeatable fake-clock and fault tests, ordered-stream proofs, bounded memory observations, expired-datagram counts, handoff interruptions and failed migration rollback.
+
+## 5 · Daily use — W1 + S1 → R1; T1 + P1 + verified modes → I1; all advertised paths → Q1
+
+Move from per-app proof to reversible Mac routing. Test privilege denial, partial install and cleanup before automatic reconnect. Keep transport selection independent from closed-lid power consent. Drive every UI surface from observed session state. Finish the security review before wider use.
+
+**Release decision:** publish a supported-mode matrix, build and removal instructions, limitations, counters and energy data, reviewed dependencies and notices, redacted troubleshooting and rollback. No release until the no-hotspot, trust, routing, safety and UI gates pass. A narrower foreground preview must be named as such; missing BLE or true lock remains visible. A repository is not a signed release.
+
+## 6 · Later experiments — X1 and X2
+
+Do not inherit hotspot-based iPad enrollment. Start with a shared Swift client that fetches one resource, then test concurrent clients. Only investigate system routing after the platform review. Evaluate Wi-Fi Aware separately; do not block the core path on it.
+
+## Handoff after each gate
+
+Use one small branch per claimed ID. Submit the scoped change, regression and negative tests, measured evidence or explicit reason not run, residual risk, rollback and next action. Update the homepage, board and map. A failed gate keeps dependent functionality disabled. Device configuration, paid accounts and releases each need separate authorization.

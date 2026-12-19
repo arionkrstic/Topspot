@@ -1,0 +1,7 @@
+# Topspot · contributor agreement
+
+1. Read agents/BOARD.md and agents/MAP.md, inspect Git status and consult the relevant README gate. Claim ID, owner, branch, paths and next check. Coordinate overlaps; preserve unrelated edits. No unrequested delegation.
+2. Apply docs/DESIGN.md and docs/UPSTREAM.md before prototypes. Prefer native adapters, no personal code or unapproved dependencies. No hotspot, fake background activity or mandatory cloud. Preserve notices and mark modified upstream files. Never advance the baseline or merge upstream blindly.
+3. Test small changes including denial, recovery and failure. Separate simulated results from physical evidence. This fork is public. No private paths, secrets, destinations, device identifiers or raw logs. Plans never authorize hardware changes, purchases, releases or upstream submissions.
+4. Every session, including blockers, refresh README parent state, granular checks and dated Progress plus the board. On interruption record last verified step, blocker and exact resume action. Clear finished claims. Maintain the map, decisions and sanitized evidence.
+5. Enable `git config --local core.hooksPath .githooks` once per clone. Review staged files and run `sh .githooks/pre-commit`. Every work commit updates both README and board. CI checks ranges, not feature truth. Respect push permissions, verify remote HEAD, homepage and checks. Keep separate local milestone history.
