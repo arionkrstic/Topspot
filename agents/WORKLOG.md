@@ -727,3 +727,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Focused Swift 6.2 Linux test run passed all seven DriverPairSoakTests plus two BLE pump tests. A separate local Mux test saw data watchdog suspension at 30 seconds with an outstanding stream; not physical evidence.
 - Blockers: R10 still requires matched physical measurement before a wire decision.
 - Next: After W1 run the data-only interruption on each side while keeping authenticated control alive. Revert this test-only commit if needed; do not alter protocol behavior.
+
+## 2026-12-19 · B2.1 · Data transport · feature/topspot-continuation · active
+- Work: Use two shipping pump instances and bounded synthetic writes to simulate a switch, discard an old partial message and resume exactly once after fragmented control credit.
+- Evidence: Focused Swift 6.2 Linux run passed both BLELinkPumpTests; the companion negative control stranded the final byte when the wake was removed. No production or protocol change.
+- Blockers: Apple radio pacing still unverified.
+- Next: Run swift test --package-path Packages/TopspotCore --filter BLELinkPumpTests and repeat with real BLE after W1. Revert this test-only record if needed.

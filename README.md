@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · B2.1 — Added a two-pump regression for a final one-byte write after a transport switch and partial credit return.
+
 - 2026-12-19 · D1.11 — Verified that late old-generation close and status callbacks do not disrupt a newly reconnected session.
 
 - 2026-12-19 · I1.1 — Pocket Mode now checks safety before entering and restores the prior state; expired Live Activity readouts say Stale.
