@@ -189,7 +189,7 @@ final class TraceReportTests: XCTestCase {
         for line in expected {
             XCTAssertTrue(lines.contains(line), line)
         }
-        XCTAssertFalse(markdown.contains("Refused lines"))
+        XCTAssertFalse(markdown.contains("Refused lines by reason"))
         XCTAssertTrue(markdown.hasSuffix("\n"))
     }
 

@@ -30,6 +30,30 @@ public enum PathClassifier {
         return .unknown
     }
 
+    /// As `classify(interfaceNames:addresses:)`, cross-checked against the interfaces the
+    /// connection's own endpoints are scoped to (an IPv6 link-local address names one,
+    /// for example `fe80::1%awdl0`). If any scope disagrees with the path's interface,
+    /// the path is `unknown`, so it is refused for every transport. Personal Hotspot
+    /// still wins, so the refusal keeps its reason.
+    public static func classify(interfaceNames: [String], addresses: [String] = [],
+                                scopedInterfaceNames: [String]) -> ObservedPath {
+        let observed = classify(interfaceNames: interfaceNames, addresses: addresses)
+        guard observed != .personalHotspot else { return observed }
+        for scope in scopedInterfaceNames where !scope.isEmpty {
+            if classify(interfaceNames: [scope]) != observed { return .unknown }
+        }
+        return observed
+    }
+
+    /// Whether an interface must never carry the peer Wi-Fi link: everything that is not
+    /// recognisably peer-to-peer, including infrastructure Wi-Fi and Ethernet (`en*`),
+    /// tunnels (`utun*`, `ipsec*`), cellular, Personal Hotspot, the cable's network,
+    /// loopback and unknown names. The Network.framework adapter prohibits these
+    /// interfaces by instance; the path check after connect remains the final gate.
+    public static func excludedFromPeerLink(interfaceName: String) -> Bool {
+        classify(interfaceNames: [interfaceName]) != .peerToPeer
+    }
+
     /// Personal Hotspot always uses 172.20.10.0/28.
     public static func isHotspotAddress(_ address: String) -> Bool {
         let parts = address.split(separator: ".").compactMap { Int($0) }

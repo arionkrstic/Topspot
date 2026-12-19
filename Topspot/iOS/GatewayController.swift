@@ -102,10 +102,17 @@ final class GatewayController: ObservableObject {
     private var lifecycle: LifecycleTracer?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    /// Wall-clock seconds for the pairing window and its persisted ledger (gap 4): uptime
+    /// restarts at boot, so a lockout measured in uptime would end early after a restart.
+    private var wallClock: TimeInterval { Date().timeIntervalSince1970 }
 
     init(store: DeviceStore = KeychainDeviceStore(service: (Bundle.main.bundleIdentifier ?? "topspot") + ".keys")) {
         self.store = store
         identity = (try? store.identity()) ?? DeviceIdentity()
+        // Failures and lockouts persist across launches; a missing or corrupt record starts
+        // a short lockout, and saving it straight away replaces a corrupt one.
+        window = PairingWindow(ledger: store.pairingLedger(now: Date().timeIntervalSince1970))
+        try? store.save(window.ledger)
         let peers = (try? store.pairedPeers()) ?? []
         pairedClients = Array(peers).sorted { $0.raw < $1.raw }
         gateway = GatewayMachine(pairedClients: peers, localTransports: [.bluetooth, .peerWiFi, .usb])
@@ -160,9 +167,20 @@ final class GatewayController: ObservableObject {
         activity.end()
     }
 
+    @discardableResult
+    private func saveLedger() -> Bool { (try? store.save(window.ledger)) != nil }
+
     func openPairingWindow() {
-        guard window.open(now: now) else {
-            pairingMessage = "Too many failed attempts. Try again in a few minutes."
+        guard window.open(now: wallClock) else {
+            let minutes = Int((window.remainingLockout(now: wallClock) / 60).rounded(.up))
+            pairingMessage = minutes > 1
+                ? "Too many failed attempts. Try again in \(minutes) minutes."
+                : "Too many failed attempts. Try again in a minute."
+            return
+        }
+        guard saveLedger() else {
+            window.close()
+            pairingMessage = "Pairing is unavailable: this iPhone could not save its pairing record."
             return
         }
         pairingMessage = "On your Mac, choose Pair an iPhone."
@@ -182,7 +200,12 @@ final class GatewayController: ObservableObject {
         let keyRemoved = (try? store.revoke(client)) != nil
         // Live access ends even if the Keychain refused, and the machine no longer
         // accepts this Mac for the rest of this run.
-        let wasControlPeer = secure?.peer == client
+        // Replacing the responder's keys ends a live session with this Mac at once (gap 7).
+        let allowed = ((try? store.pairedKeys()) ?? []).filter {
+            let peer = DeviceIdentity.peerID(for: $0)
+            return peer != client && gateway.pairedClients.contains(peer)
+        }
+        let wasControlPeer = secure?.replaceAllowedKeys(allowed) == .ended(client)
         apply(gateway.handle(.clientRevoked(client), now: now))
         if muxOwner == client { endMux() }
         if wasControlPeer { dropControl() }
@@ -332,7 +355,7 @@ final class GatewayController: ObservableObject {
             guard let self else { return }
             self.bluetoothResetPending = false
             self.peripheral.stop()
-            if self.running || self.window.isOpen(now: self.now) { self.peripheral.startAdvertising() }
+            if self.running || self.window.isOpen(now: self.wallClock) { self.peripheral.startAdvertising() }
         }
     }
 
@@ -416,6 +439,25 @@ final class GatewayController: ObservableObject {
         traffic = GatewayTraffic(downloadRate: meter.downRate, uploadRate: meter.upRate,
                                  downloaded: snapshot.rx, uploaded: snapshot.tx, openConnections: snapshot.active)
         activity.update(summary())
+        sampleGatewayDemand(internetBytes: snapshot.rx)
+    }
+
+    /// Reports what only the gateway sees (D18): cumulative bytes from the Internet and the
+    /// queue toward the Mac on the active link. The machine sends a report only to the
+    /// authenticated client that advertised the feature, at most once a second.
+    private func sampleGatewayDemand(internetBytes: Int64) {
+        guard running, gateway.client != nil else { return }
+        var queued = 0
+        var oldest: TimeInterval = 0
+        if gateway.active == .bluetooth {
+            let flow = peripheral.flowMetrics
+            queued = flow.queuedDataBytes + bluetoothBacklog.reduce(0) { $0 + $1.count }
+            oldest = flow.oldestQueuedAge
+        }
+        // Peer Wi-Fi and USB socket buffers are not visible here, so their queue reads as empty.
+        let reading = GatewayDemandReading(time: now, bytesFromInternet: UInt64(max(0, internetBytes)),
+                                           queuedBytes: queued, oldestQueuedAge: oldest)
+        apply(gateway.handle(.demandSampled(reading), now: now))
     }
 
     // MARK: Data links
@@ -432,12 +474,17 @@ final class GatewayController: ObservableObject {
         }
         switch kind {
         case .peerWiFi:
-            dialer.onEndpoint = { [weak self] endpoint in
-                guard let self, self.dataLinks[.peerWiFi] == nil, let session = makeSession() else { return }
-                self.dialer.stop()
-                self.attach(self.dialer.connection(to: endpoint), session: session, kind: .peerWiFi)
+            // The dialer tries every advertisement carrying the session tag until one completes
+            // the bound handshake, so a copied advertisement cannot block peer Wi-Fi.
+            dialer.onBound = { [weak self] link in self?.adopt(link, kind: .peerWiFi) }
+            dialer.onAttemptFailed = { [weak self] _, observed in
+                if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) }
             }
-            dialer.start(sessionHash: sessionHash)
+            dialer.onExhausted = { [weak self] _ in self?.linkFailed(.peerWiFi) }
+            let identity = self.identity
+            dialer.start(sessionHash: sessionHash) {
+                try SecureStreamSession(responder: identity, clientKey: clientKey, sessionHash: sessionHash, armed: .peerWiFi)
+            }
         case .usb:
             usbListener.onConnection = { [weak self] connection in
                 guard let self, self.dataLinks[.usb] == nil, let session = makeSession() else {
@@ -465,6 +512,21 @@ final class GatewayController: ObservableObject {
 
     private func attach(_ connection: NWConnection, session: SecureStreamSession, kind: TransportKind) {
         let link = SecureConnection(connection: connection, session: session, queue: .main)
+        wire(link, kind: kind)
+        link.start()
+    }
+
+    /// A peer Wi-Fi link the dialer already bound: its session-bound handshake completed on a
+    /// peer-to-peer path, so it is ready now (W1.2, docs/LINKS.md).
+    private func adopt(_ link: SecureConnection, kind: TransportKind) {
+        guard dataLinks[kind] == nil else { return link.cancel() }
+        wire(link, kind: kind)
+        record(.dataLinkReady(kind))
+        apply(gateway.handle(.dataLinkBound(kind), now: now))
+        if gateway.active == kind { startMux(on: kind) }
+    }
+
+    private func wire(_ link: SecureConnection, kind: TransportKind) {
         dataLinks[kind] = link
         streams[kind] = RecordByteStream(sendRecord: { [weak link] bytes in
             DispatchQueue.main.async { link?.send(bytes) }
@@ -490,7 +552,6 @@ final class GatewayController: ObservableObject {
                 if self.awaitingResume == kind { self.resume(kind, with: bytes) } else { self.streams[kind]?.deliver(bytes) }
             }
         }
-        link.start()
     }
 
     /// A data link failed or broke protocol: close it, tell the machine, and leave the
@@ -574,7 +635,9 @@ final class GatewayController: ObservableObject {
         switch kind {
         case .peerWiFi:
             dialer.stop()
-            dialer.onEndpoint = nil
+            dialer.onBound = nil
+            dialer.onAttemptFailed = nil
+            dialer.onExhausted = nil
         case .usb:
             usbListener.stop()
             usbListener.onConnection = nil
@@ -680,10 +743,11 @@ final class GatewayController: ObservableObject {
         guard let message = try? PairingMessage(decoding: bytes) else { return }
         switch message {
         case .commit(let commitment):
-            guard pairing == nil, window.beginAttempt(now: now) else {
+            guard pairing == nil, window.beginAttempt(now: wallClock) else {
                 _ = try? peripheral.send(PairingMessage.abort.encoded(), on: .control)
                 return
             }
+            saveLedger()
             var responder = PairingResponder(localStatic: identity.privateKey)
             guard let offer = try? responder.respond(toCommitment: commitment) else { return endPairing("Pairing failed.", failed: true) }
             pairing = (responder, nil)
@@ -725,6 +789,7 @@ final class GatewayController: ObservableObject {
                 if !pairedClients.contains(client) { pairedClients.append(client) }
                 apply(gateway.handle(.clientPaired(client), now: now))
                 window.recordSuccess()
+                saveLedger()
                 endPairing("Paired.", failed: false)
             case .abort:
                 _ = try? peripheral.send(PairingMessage.abort.encoded(), on: .control)
@@ -734,7 +799,10 @@ final class GatewayController: ObservableObject {
     }
 
     private func endPairing(_ message: String, failed: Bool) {
-        if failed { window.recordFailure(now: now) }
+        if failed {
+            window.recordFailure(now: wallClock)
+            saveLedger()
+        }
         pairing = nil
         pairingCode = nil
         pairingMessage = message

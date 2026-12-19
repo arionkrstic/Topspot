@@ -66,7 +66,6 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private static let bluetoothStallLimit: TimeInterval = 2
     /// While data stays queued, a queue entry is traced at most this often.
     private static let queueTraceInterval: TimeInterval = 10
-    private var meter = DemandMeter(configuration: DemandMeterConfiguration(interval: ClientController.sampleInterval))
     private var sampler: DispatchSourceTimer?
     private var sessionBaseline = LocalProxy.Counters()
     private var onlineSince: TimeInterval?
@@ -143,13 +142,13 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         timer.setEventHandler { [weak self] in self?.sampleDemand() }
         sampler = timer
         timer.resume()
-        sampleDemand()  // the meter's baseline
+        sampleDemand()  // the demand meter's baseline
     }
 
     private func stopSampling() {
         sampler?.cancel()
         sampler = nil
-        meter.reset()
+        driver.resetDemand()
         onlineSince = nil
         lastQueueTraceAt = nil
         traffic = TrafficSummary()
@@ -187,11 +186,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
         let reading = DemandReading(time: now, bytesFromApps: counters.bytesUp, bytesForApps: counters.bytesDown,
                                     queuedBytes: queued, oldestQueuedAge: oldest)
-        guard let measurement = meter.record(reading) else { return }
+        // The coordinator's meter merges fresh gateway reports (D18) and may send a BLE control
+        // ping; the reading's time must use the driver's clock, since round trips span both.
+        guard let measurement = driver.record(reading, bluetoothDataHealthy: bluetoothHealthy) else { return }
         traffic.uplinkBytesPerSecond = measurement.uplinkBytesPerSecond
         traffic.downlinkBytesPerSecond = measurement.downlinkBytesPerSecond
         traceQueue(measurement, now: now)
-        driver.observe(measurement.sample, bluetoothDataHealthy: bluetoothHealthy)
     }
 
     /// Queue episodes, not every sample: when data starts waiting, every
@@ -238,6 +238,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     func revoke(_ phone: PeerID) {
         try? store.revoke(phone)
+        // A live session with the removed iPhone ends now, not at the next reconnect (gap 7).
+        let remaining = ((try? store.pairedKeys()) ?? []).filter { DeviceIdentity.peerID(for: $0) != phone }
+        if case .ended? = secure?.replaceAllowedKeys(remaining) {
+            disconnect()
+            disconnectControl()
+        }
         pairedPhones.removeAll { $0 == phone }
         if selectedPhone == phone { selectedPhone = pairedPhones.first }
     }
@@ -340,23 +346,34 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         }
         switch kind {
         case .peerWiFi:
-            listener.onConnection = { [weak self] connection in
-                guard let self, self.dataLinks[.peerWiFi] == nil,
-                      let session = try? SecureStreamSession(initiator: self.identity, gatewayKey: key,
-                                                             sessionHash: sessionHash, transport: .peerWiFi) else {
-                    connection.cancel()
-                    return
-                }
-                let link = SecureConnection(connection: connection, session: session, queue: .main)
+            // The listener holds a few pending handshakes and hands over the first link whose
+            // session-bound handshake completes on a peer-to-peer path (W1.2, docs/LINKS.md).
+            listener.onBound = { [weak self] link in
+                guard let self, self.dataLinks[.peerWiFi] == nil else { return link.cancel() }
                 self.dataLinks[.peerWiFi] = link
                 self.streams[.peerWiFi] = RecordByteStream(sendRecord: { [weak link] bytes in
                     DispatchQueue.main.async { link?.send(bytes) }
                     return link != nil
                 }, closeLink: { [weak link] in DispatchQueue.main.async { link?.close() } })
                 link.onEvent = { [weak self] event in self?.dataEvent(event, kind: .peerWiFi) }
-                link.start()
+                self.dataEvent(.ready, kind: .peerWiFi)
             }
-            do { try listener.start(sessionHash: sessionHash) } catch { driver.post(.dataFailed(.peerWiFi)) }
+            listener.onAttemptFailed = { [weak self] _, observed in
+                guard let self, let observed else { return }
+                self.trace.record(.pathObserved(observed, for: .peerWiFi), now: ProcessInfo.processInfo.systemUptime)
+            }
+            listener.onFailure = { [weak self] _ in
+                self?.listener.stop()
+                self?.driver.post(.dataFailed(.peerWiFi))
+            }
+            let identity = self.identity
+            do {
+                try listener.start(sessionHash: sessionHash) {
+                    try SecureStreamSession(initiator: identity, gatewayKey: key, sessionHash: sessionHash, transport: .peerWiFi)
+                }
+            } catch {
+                driver.post(.dataFailed(.peerWiFi))
+            }
         case .bluetooth:
             guard var session = try? SecureStreamSession(initiator: identity, gatewayKey: key,
                                                          sessionHash: sessionHash, transport: .bluetooth) else {
