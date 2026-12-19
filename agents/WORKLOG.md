@@ -103,3 +103,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: CI run 50433358910 on 0d946e4: Executed 109 tests, with 0 failures (SecureDataLinkTests 7 included). All results are Linux logic and simulation tests; no Apple SDK compile and no device run.
 - Blockers: Apple-only work remains unverifiable here: CoreBluetooth adapters, Keychain identity storage, Network.framework peer Wi-Fi and USB data adapters, app targets. Arion declined a macOS runner for now.
 - Next: On a Mac (or a session with an Apple toolchain): build TopspotBluetooth, add a Keychain store for DeviceIdentity and paired keys, then N1 app targets in project.yml linking TopspotCore, TopspotBluetooth, TopspotSecurity, PassthroughCore and PhoneTransport without Vendor/VPNEngines, and wire SessionDriver to ControlCentral with SecureControlInitiator. Without a Mac, the next Linux-testable step is pairing attempt limits and a pairing state machine for the two-screen confirmation.
+
+## 2026-12-19 · S1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Resumed with the Linux-testable pairing flow. Added PairingFlow.swift: PairingWindow (pairing only after the user opens a 120 s window on the iPhone, three attempts per window, five failures within 10 minutes lock pairing for 10 minutes, success closes the window) and PairingConfirmation (two-screen confirmation; the peer key is stored only after the local user confirms and the peer's role-bound confirmation verifies; an early peer confirmation is held; mismatch, forged confirmation or 120 s timeout aborts). Limits are initial values, logged here as decisions.
+- Evidence: PairingFlowTests (7) added; CI result in the next record.
+- Blockers: UI and Keychain persistence for the store action are Apple-only and not built.
+- Next: Confirm CI, then hand off.

@@ -1,7 +1,7 @@
 # Topspot · work board · 2026-12-19
 
 **Active:** No live session. Paused claims on `claude/topspot-foundation-yctv24` (last pushed work verified at 0d946e4, 109/109 Linux tests):
-- `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | Keychain store and pairing confirmation state machine | no Apple SDK`
+- `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | pairing flow added, CI pending; then Keychain store on a Mac | no Apple SDK`
 - `B1.1 + D1.1 (logic) | Claude | same branch | Packages/TopspotCore/ | session, gateway, policy, framing, driver pass CI | compile TopspotBluetooth on a Mac, wire ControlCentral to SessionDriver | macOS runner declined for now`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
