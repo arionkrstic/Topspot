@@ -10,10 +10,7 @@ public struct StreamPosition: Codable, Equatable, Hashable, Sendable {
 }
 
 public enum ResumeRecordError: Error, Equatable, Sendable {
-    case notAResumeRecord
-    case tooManyStreams(Int)
-    case duplicateStream(UInt32)
-    case malformed
+    case notAResumeRecord, tooManyStreams(Int), duplicateStream(UInt32), malformed
 }
 
 /// The first sealed record on a data link that continues an existing mux: the sender's
@@ -27,17 +24,14 @@ public enum ResumeRecord {
 
     public static func encode(_ positions: [StreamPosition]) throws -> Data {
         guard positions.count <= maximumStreams else { throw ResumeRecordError.tooManyStreams(positions.count) }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return marker + (try encoder.encode(positions.sorted { $0.i < $1.i }))
+        return marker + (try TopspotJSON.encoder.encode(positions.sorted { $0.i < $1.i }))
     }
 
     public static func isResumeRecord(_ record: Data) -> Bool { record.starts(with: marker) }
 
     public static func decode(_ record: Data) throws -> [StreamPosition] {
         guard isResumeRecord(record) else { throw ResumeRecordError.notAResumeRecord }
-        let body = record.dropFirst(marker.count)
-        guard let positions = try? JSONDecoder().decode([StreamPosition].self, from: Data(body)) else {
+        guard let positions = try? TopspotJSON.decoder.decode([StreamPosition].self, from: record.dropFirst(marker.count)) else {
             throw ResumeRecordError.malformed
         }
         guard positions.count <= maximumStreams else { throw ResumeRecordError.tooManyStreams(positions.count) }

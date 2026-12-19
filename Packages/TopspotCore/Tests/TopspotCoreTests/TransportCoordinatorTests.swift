@@ -200,25 +200,6 @@ final class TransportCoordinatorTests: XCTestCase {
 
     // MARK: - Gateway demand and BLE control round trips (D16)
 
-    /// A coordinator on BLE in Auto with peer Wi-Fi available, driven by hand at t = 0.
-    private func onBluetoothInAuto(gatewayFeatures: ControlFeatures = .supported) -> TransportCoordinator<FixedRandom> {
-        var coordinator = TransportCoordinator(machine: makeMachine(mode: .bluetoothOnly), random: FixedRandom(value: 0.5))
-        _ = coordinator.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = coordinator.handle(.userConnect(phone), now: 0)
-        _ = coordinator.handle(.controlConnected(phone), now: 0)
-        _ = coordinator.handle(.peerAuthenticated(phone), now: 0)
-        _ = coordinator.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 0)
-        _ = coordinator.handle(.received(.capabilities(CapabilityAdvert(dataTransports: allWireless,
-                                                                        features: gatewayFeatures))), now: 0)
-        if let proposal = coordinator.machine.pendingProposal {
-            _ = coordinator.handle(.received(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))), now: 0)
-            _ = coordinator.handle(.dataReady(proposal.transport), now: 0)
-        }
-        _ = coordinator.handle(.userSelectMode(.auto), now: 0)
-        XCTAssertEqual(coordinator.status, .online(.bluetooth))
-        return coordinator
-    }
-
     private func pingsIn(_ effects: [SessionEffect]) -> [ControlPing] {
         effects.compactMap { effect in
             if case .send(.ping(let ping)) = effect { return ping }
@@ -231,7 +212,7 @@ final class TransportCoordinatorTests: XCTestCase {
     }
 
     func testRecordObservesWhatTheMeterMeasures() throws {
-        var recorded = onBluetoothInAuto(gatewayFeatures: [])
+        var recorded = coordinatorOnBluetoothInAuto(gatewayFeatures: [])
         var observed = recorded
         var meter = DemandMeter()
         for second in 0...8 {
@@ -247,7 +228,7 @@ final class TransportCoordinatorTests: XCTestCase {
 
     func testPingsOnlyInAutoWhileBLECarriesFlowingDataToAGatewayThatAnswers() {
         // Probed: Auto on BLE, data flowing, the gateway answers pings. One every 5 s.
-        var coordinator = onBluetoothInAuto()
+        var coordinator = coordinatorOnBluetoothInAuto()
         var sentAt: [TimeInterval] = []
         for second in 1...12 {
             if !pingsIn(coordinator.record(steady(Double(second))).effects).isEmpty { sentAt.append(Double(second)) }
@@ -255,11 +236,11 @@ final class TransportCoordinatorTests: XCTestCase {
         XCTAssertEqual(sentAt, [2, 7, 12], "no answer: each times out and the next is due 5 s on")
 
         // An older gateway that never advertised pings.
-        var older = onBluetoothInAuto(gatewayFeatures: [.gatewayDemand])
+        var older = coordinatorOnBluetoothInAuto(gatewayFeatures: [.gatewayDemand])
         // Nothing flowing.
-        var idle = onBluetoothInAuto()
+        var idle = coordinatorOnBluetoothInAuto()
         // A manual mode.
-        var manual = onBluetoothInAuto()
+        var manual = coordinatorOnBluetoothInAuto()
         _ = manual.handle(.userSelectMode(.bluetoothOnly), now: 0)
         for second in 1...12 {
             XCTAssertTrue(pingsIn(older.record(steady(Double(second))).effects).isEmpty)
@@ -279,7 +260,7 @@ final class TransportCoordinatorTests: XCTestCase {
     }
 
     func testTimedOutPingCountsAsInteractiveDelayOnBLE() throws {
-        var coordinator = onBluetoothInAuto()
+        var coordinator = coordinatorOnBluetoothInAuto()
         for second in 1...6 { _ = coordinator.record(steady(Double(second))) }
         XCTAssertTrue(coordinator.probe.awaitingAnswer, "the ping sent at 2 was never answered")
         let step = coordinator.record(steady(7))
@@ -292,7 +273,7 @@ final class TransportCoordinatorTests: XCTestCase {
     }
 
     func testRoundTripIsNotInteractiveLatencyOnceBLEStopsCarryingData() throws {
-        var coordinator = onBluetoothInAuto()
+        var coordinator = coordinatorOnBluetoothInAuto()
         _ = coordinator.record(steady(1))
         let ping = try XCTUnwrap(pingsIn(coordinator.record(steady(2)).effects).first)
         // Peer Wi-Fi takes over before the answer arrives.
@@ -310,13 +291,11 @@ final class TransportCoordinatorTests: XCTestCase {
                                          bytesFromInternet: 1_000, spanMilliseconds: 0)
         // Before authentication.
         var early = TransportCoordinator(machine: makeMachine(), random: FixedRandom(value: 0.5))
-        _ = early.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = early.handle(.userConnect(phone), now: 0)
-        _ = early.handle(.controlConnected(phone), now: 0)
+        early.bringUpControl()
         XCTAssertEqual(early.handle(.received(.gatewayDemand(report)), now: 0), [])
         XCTAssertEqual(early.meter.gatewayReports, 0)
 
-        var coordinator = onBluetoothInAuto()
+        var coordinator = coordinatorOnBluetoothInAuto()
         _ = coordinator.record(steady(1))
         let ping = try XCTUnwrap(pingsIn(coordinator.record(steady(2)).effects).first)
         _ = coordinator.handle(.received(.gatewayDemand(report)), now: 2.1)

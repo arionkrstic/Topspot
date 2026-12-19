@@ -50,8 +50,12 @@ public let topspotPrologue = Data("topspot-v1".utf8)
 
 extension NoiseTransport {
     /// `[sealed][Noise message]`, sealed straight after the kind byte instead of concatenated.
+    /// The envelope is allocated once at its final size (kind, message, tag; capped at the Noise
+    /// limit, so an oversized message that `seal` refuses reserves no more than a valid one), so
+    /// the sealed bytes land without the inline-to-heap move and regrowth a one-byte `Data` took.
     mutating func sealedEnvelope(_ controlBytes: Data) throws -> Data {
-        var envelope = Data([SecureEnvelope.sealed.rawValue])
+        var envelope = Data(capacity: 1 + min(controlBytes.count + NoiseKK.tagLength, NoiseKK.maximumMessageLength))
+        envelope.append(SecureEnvelope.sealed.rawValue)
         try seal(controlBytes, appendingTo: &envelope)
         return envelope
     }

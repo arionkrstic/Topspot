@@ -33,36 +33,6 @@ import TopspotCore
 // `SoakWorld(seed:family:).run(steps:)` with the reported values (see `SoakTests.replay`).
 // Simulated only: no radio, timing or lifecycle behaviour of real devices is exercised.
 
-/// SplitMix64: the same seed gives the same scenario on every platform and run.
-struct SoakRandom: RandomSource {
-    private var state: UInt64
-
-    init(seed: UInt64) { state = seed }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    /// A value in `0..<bound`, or 0 when the bound is not positive.
-    mutating func below(_ bound: Int) -> Int {
-        guard bound > 0 else { return 0 }
-        return Int(next() % UInt64(bound))
-    }
-
-    mutating func chance(_ percent: Int) -> Bool { below(100) < percent }
-
-    /// A value in `0..<1` with 53 random bits.
-    mutating func unit() -> Double { Double(next() >> 11) * 0x1p-53 }
-
-    mutating func nextUnit() -> Double { unit() }
-
-    mutating func pick<T>(_ items: [T]) -> T { items[below(items.count)] }
-}
-
 enum SoakFamily: String {
     /// Every kind of fault and user action, in every mode.
     case faults
@@ -167,12 +137,6 @@ private enum SoakAction {
     case gatewaySample
 }
 
-private struct SoakTimer {
-    let time: TimeInterval
-    let order: Int
-    let action: SoakAction
-}
-
 private enum SoakControlLink {
     case down, connecting, up
 }
@@ -211,7 +175,7 @@ private struct SoakClientSnapshot {
     let controlConnecting: Bool
     let connectTimeouts: Int
 
-    init(_ machine: SessionMachine<SoakRandom>) {
+    init(_ machine: SessionMachine<SplitMix64>) {
         active = machine.active
         candidate = machine.candidate
         pending = machine.pendingProposal
@@ -231,13 +195,13 @@ private struct SoakClientSnapshot {
 final class SoakWorld {
     let seed: UInt64
     let family: SoakFamily
-    private(set) var coordinator: TransportCoordinator<SoakRandom>
+    private(set) var coordinator: TransportCoordinator<SplitMix64>
     private(set) var gateway: GatewayMachine
     private(set) var now: TimeInterval = 0
     private(set) var step = -1
     private(set) var stats = SoakStats()
 
-    private var rng: SoakRandom
+    private var rng: SplitMix64
     /// W2.3 recovery switches for the Mac's machine; `.control` unless a variant soak sets them.
     let recovery: RecoverySettings
     /// Adds a fault the default soak never draws: the BLE control link stays up but carries
@@ -272,8 +236,7 @@ final class SoakWorld {
     private let authDelay: TimeInterval
     private let setupFailPercent: Int
 
-    private var timers: [SoakTimer] = []
-    private var order = 0
+    private var timers = TimerQueue<SoakAction>()
 
     // Environment.
     private var bleOn = true
@@ -334,7 +297,7 @@ final class SoakWorld {
         self.silentHandshakes = silentHandshakes
         self.lostDecisions = lostDecisions
         self.unansweredConnections = unansweredConnections
-        var rng = SoakRandom(seed: seed)
+        var rng = SplitMix64(seed: seed)
         latency = rng.pick([0, 0.02, 0.15])
         connectDelay = rng.pick([0.05, 0.3, 1.0])
         authDelay = rng.pick([0.05, 0.4, 2.0])
@@ -347,13 +310,13 @@ final class SoakWorld {
         var configuration = SessionConfiguration()
         configuration.recovery = recovery
         let machine = SessionMachine(pairedPeers: [soakPhone], localTransports: everything, mode: mode,
-                                     configuration: configuration, random: SoakRandom(seed: seed ^ 0x5E55))
+                                     configuration: configuration, random: SplitMix64(seed: seed ^ 0x5E55))
         coordinator = TransportCoordinator(machine: machine, policy: TransportPolicy(),
-                                           random: SoakRandom(seed: seed ^ 0xC0DE))
+                                           random: SplitMix64(seed: seed ^ 0xC0DE))
         gateway = GatewayMachine(pairedClients: [soakMac], localTransports: gatewayTransports)
     }
 
-    private var machine: SessionMachine<SoakRandom> { coordinator.machine }
+    private var machine: SessionMachine<SplitMix64> { coordinator.machine }
 
     // MARK: Running
 
@@ -423,8 +386,7 @@ final class SoakWorld {
     // MARK: Scheduler
 
     private func schedule(at time: TimeInterval, _ action: SoakAction) {
-        order += 1
-        timers.append(SoakTimer(time: time, order: order, action: action))
+        timers.schedule(at: time, action)
     }
 
     private func soon(_ action: SoakAction) {
@@ -432,8 +394,7 @@ final class SoakWorld {
     }
 
     private func advance(to time: TimeInterval) throws {
-        while let index = nextTimer(notAfter: time) {
-            let timer = timers.remove(at: index)
+        while let timer = timers.next(notAfter: time) {
             now = max(now, timer.time)
             try perform(timer.action)
         }
@@ -442,21 +403,6 @@ final class SoakWorld {
 
     private func settle() throws {
         try advance(to: now)
-    }
-
-    private func nextTimer(notAfter limit: TimeInterval) -> Int? {
-        var best: Int?
-        for (index, timer) in timers.enumerated() where timer.time <= limit {
-            guard let current = best else {
-                best = index
-                continue
-            }
-            let other = timers[current]
-            if timer.time < other.time || (timer.time == other.time && timer.order < other.order) {
-                best = index
-            }
-        }
-        return best
     }
 
     private func perform(_ action: SoakAction) throws {
@@ -1427,8 +1373,6 @@ final class SoakTests: XCTestCase {
 // MARK: - Regressions for defects the soak found (D1.4)
 
 final class SoakRegressionTests: XCTestCase {
-    private let mac = PeerID("mac-A")
-
     private func connectedGateway() -> GatewayMachine {
         var gateway = GatewayMachine(pairedClients: [mac], localTransports: everything)
         _ = gateway.handle(.userStart, now: 0)
@@ -1445,9 +1389,7 @@ final class SoakRegressionTests: XCTestCase {
         // window alone; ControlDeadlineTests covers the default deadline in the same sequence.
         var configuration = SessionConfiguration()
         configuration.controlDeadlines.authentication = 120
-        var machine = makeMachine(configuration: configuration)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(configuration: configuration)
         XCTAssertEqual(machine.active, .peerWiFi)
         // P2.2: one wake per step, for the earliest deadline. The recovery attempt at 11 comes
         // first; once connected, the grace window's end at 40 is earlier than authentication's.
@@ -1473,9 +1415,7 @@ final class SoakRegressionTests: XCTestCase {
     }
 
     func testAuthenticationWithinTheGraceWindowKeepsTheLivePath() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         _ = machine.handle(.controlLost, now: 10)
         _ = machine.handle(.controlConnected(phone), now: 11)
         _ = machine.handle(.peerAuthenticated(phone), now: 20)
@@ -1489,16 +1429,11 @@ final class SoakRegressionTests: XCTestCase {
         var config = SessionConfiguration()
         config.controlRecoveryAttempts = 2
         config.controlLossGrace = 1000
-        var machine = makeMachine(configuration: config)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(configuration: config)
         var effects = machine.handle(.controlLost, now: 0)
         var connects = 0
         for _ in 0..<10 {
-            guard let wake = effects.compactMap({ effect -> TimeInterval? in
-                if case .wake(let at) = effect, at < 1000 { return at }
-                return nil
-            }).min() else { break }
+            guard let wake = wakes(effects).filter({ $0 < 1000 }).min() else { break }
             effects = machine.handle(.tick, now: wake)
             if effects.contains(.connectControl(phone)) {
                 connects += 1
@@ -1527,9 +1462,7 @@ final class SoakRegressionTests: XCTestCase {
     /// Defect 4: when the user left a mode and the replacement path failed or was rejected, the
     /// old path kept carrying data in a mode that does not allow it, indefinitely.
     func testDisallowedPathStopsWhenItsReplacementFails() {
-        var machine = makeMachine(mode: .peerWiFiOnly)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(mode: .peerWiFiOnly)
         XCTAssertEqual(machine.active, .peerWiFi)
         let switched = machine.handle(.userSelectMode(.bluetoothOnly), now: 1)
         XCTAssertEqual(proposals(switched).map(\.transport), [.bluetooth])
@@ -1546,10 +1479,7 @@ final class SoakRegressionTests: XCTestCase {
     }
 
     func testUSBStopsInAutoWhenEveryWirelessProposalIsRejected() {
-        var machine = makeMachine(mode: .usbOnly)
-        _ = machine.handle(.usbAttachment(true), now: 0)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(mode: .usbOnly, cable: true)
         XCTAssertEqual(machine.active, .usb)
         _ = machine.handle(.userSelectMode(.auto), now: 1)
         let wifi = machine.pendingProposal!
@@ -1566,9 +1496,7 @@ final class SoakRegressionTests: XCTestCase {
     /// Defect 5: a hard failure of the active path, or a mode change, while a candidate was
     /// already coming up proposed again, so the same transport was opened twice.
     func testActiveFailureDuringAPromotionDoesNotProposeAgain() {
-        var machine = makeMachine(mode: .bluetoothOnly)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(mode: .bluetoothOnly)
         _ = machine.handle(.userSelectMode(.auto), now: 1)
         XCTAssertEqual(proposals(machine.handle(.policyRecommends(.peerWiFi), now: 2)).map(\.transport), [.peerWiFi])
         let promotion = machine.pendingProposal!
@@ -1583,10 +1511,7 @@ final class SoakRegressionTests: XCTestCase {
     }
 
     func testModeChangeKeepsAnAllowedCandidateWithoutProposingAgain() {
-        var machine = makeMachine(mode: .usbOnly)
-        _ = machine.handle(.usbAttachment(true), now: 0)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(mode: .usbOnly, cable: true)
         _ = machine.handle(.userSelectMode(.peerWiFiOnly), now: 1)
         let wifi = machine.pendingProposal!
         _ = machine.handle(.received(.modeDecision(ModeDecision(proposalID: wifi.id, accepted: true))), now: 1)

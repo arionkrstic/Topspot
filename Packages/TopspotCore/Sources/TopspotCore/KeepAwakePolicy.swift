@@ -11,8 +11,7 @@ public struct KeepAwakePolicy: Equatable, Sendable {
     }
 
     public enum Decision: Equatable, Sendable {
-        case release
-        case hold
+        case release, hold
         /// Opted in, but held back for this reason; shown to the user.
         case blocked(String)
     }

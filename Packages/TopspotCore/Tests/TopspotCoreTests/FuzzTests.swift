@@ -4,8 +4,6 @@ import TopspotCore
 
 /// Fuzzing draws on `SplitMix64` (Support.swift) with a fixed seed per test.
 private extension SplitMix64 {
-    mutating func chance(_ percent: Int) -> Bool { below(100) < percent }
-
     mutating func byte() -> UInt8 { UInt8(truncatingIfNeeded: next()) }
 
     mutating func bytes(_ count: Int) -> Data {
@@ -19,8 +17,6 @@ private extension SplitMix64 {
         let count = below(maximum + 1)
         return bytes(count)
     }
-
-    mutating func pick(_ corpus: [Data]) -> Data { corpus[below(corpus.count)] }
 
     /// A mutation of a corpus entry picked at random.
     mutating func mutateAny(_ corpus: [Data]) -> Data {

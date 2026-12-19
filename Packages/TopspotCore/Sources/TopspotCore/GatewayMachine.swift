@@ -68,8 +68,16 @@ public struct GatewayMachine: Sendable {
     public private(set) var pairedClients: Set<PeerID>
     public private(set) var localTransports: Set<TransportKind>
     public private(set) var running = false
+    /// Every change of control link state (up, lost or dropped) starts unauthenticated and
+    /// forgets what the previous link learned about its client.
     public private(set) var controlUp = false {
-        didSet { if !controlUp { authenticationDeadline = nil } }
+        didSet {
+            authenticated = false
+            clientFeatures = []
+            demand.reset()
+            lastPongAt = nil
+            if !controlUp { authenticationDeadline = nil }
+        }
     }
     /// When the current control link is disconnected if its client has not authenticated
     /// (D1.6); nil unless control is up and not yet authenticated.
@@ -176,8 +184,6 @@ public struct GatewayMachine: Sendable {
         case .controlConnected:
             guard running else { return [.disconnectControl] }
             controlUp = true
-            authenticated = false
-            forgetControlLink()
             // D1.6: the client authenticates within its deadline or the link is disconnected.
             authenticationDeadline = now + controlDeadlines.authenticationSeconds
             return []
@@ -236,12 +242,8 @@ public struct GatewayMachine: Sendable {
             if armed == kind { armed = nil }
             return []
         case .demandSampled(let reading):
-            guard reportsDemand else {
-                demand.reset()
-                return []
-            }
-            guard let report = demand.next(reading) else { return [] }
-            return [.send(.gatewayDemand(report))]
+            guard reportsDemand else { demand.reset(); return [] }
+            return demand.next(reading).map { [GatewayEffect.send(.gatewayDemand($0))] } ?? []
         case .pairingInProgress(let inProgress):
             let wasPairing = pairingInProgress
             pairingInProgress = inProgress
@@ -251,13 +253,11 @@ public struct GatewayMachine: Sendable {
             authenticationDeadline = now + controlDeadlines.authenticationSeconds
             return []
         case .tick:
-            var effects = expireArm(now: now)
-            effects += expireAuthentication(now: now)
+            let effects = expireArm(now: now) + expireAuthentication(now: now)
             guard let lost = controlLostAt, now >= lost + controlLossGrace else { return effects }
             controlLostAt = nil
             client = nil
-            effects += closeAll()
-            return effects
+            return effects + closeAll()
         }
     }
 
@@ -281,8 +281,7 @@ public struct GatewayMachine: Sendable {
             }
             return []
         case .proposeMode(let proposal):
-            let reason = refusal(for: proposal)
-            guard reason == nil else {
+            if let reason = refusal(for: proposal) {
                 return [.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: false, reason: reason)))]
             }
             var effects: [GatewayEffect] = []
@@ -291,9 +290,8 @@ public struct GatewayMachine: Sendable {
             acceptedMode = proposal.mode
             // Each accepted proposal starts its own deadline, so a re-armed path gets a fresh one.
             armedDeadline = now + dataSetupDeadlines.seconds(for: proposal.transport)
-            effects.append(.armData(proposal.transport))
-            effects.append(.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
-            return effects
+            return effects + [.armData(proposal.transport),
+                              .send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true)))]
         case .goodbye:
             return dropClient()
         case .modeDecision, .gatewayStatus, .gatewayDemand, .pong:
@@ -317,8 +315,6 @@ public struct GatewayMachine: Sendable {
     /// bounded grace window, which runs from the first loss.
     private mutating func loseControl(now: TimeInterval) -> [GatewayEffect] {
         controlUp = false
-        authenticated = false
-        forgetControlLink()
         var effects: [GatewayEffect] = []
         if let armed { effects.append(.closeData(armed)) }
         armed = nil
@@ -355,17 +351,8 @@ public struct GatewayMachine: Sendable {
         var effects = closeAll()
         if controlUp { effects.append(.disconnectControl) }
         controlUp = false
-        authenticated = false
         client = nil
-        forgetControlLink()
         return effects
-    }
-
-    /// What one control link learned about its client ends with that link.
-    private mutating func forgetControlLink() {
-        clientFeatures = []
-        demand.reset()
-        lastPongAt = nil
     }
 
     private func refusal(for proposal: ModeProposal) -> String? {

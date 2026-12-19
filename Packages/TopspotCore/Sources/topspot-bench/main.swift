@@ -102,6 +102,42 @@ func noiseCase(size: Int, opening: Bool) throws {
     row(opening ? "noise seal+open" : "noise seal", "\(size) B", result)
 }
 
+/// NoiseTransport.open alone. One message is sealed once; each round opens it with a fresh copy of
+/// the receiving end taken before it opened anything, so every round opens the same message at the
+/// same counter, as a receiver would a replay. Nothing is sealed twice under one nonce. The copy
+/// costs a few reference-count operations (compare `timer overhead`). Against `noise seal` and
+/// `noise seal+open` this gives opening's cost directly instead of as a difference.
+func noiseOpenCase(size: Int) throws {
+    let pair = try linkPair()
+    var client = pair.client
+    let gateway = pair.gateway
+    let sealed = try client.seal(pattern(size))
+    let result = try run {
+        var receiver = gateway
+        guard try receiver.open(sealed).count == size else { throw BenchFailure("noise open lost bytes") }
+        return (size, 1)
+    }
+    row("noise open", "\(size) B", result)
+}
+
+/// SecureControlInitiator.seal, then SecureControlResponder.receive: one `[kind][sealed]` control
+/// message per round, the path of every BLE control message and credit grant.
+func controlCase(size: Int) throws {
+    let mac = DeviceIdentity(), phone = DeviceIdentity()
+    var client = try SecureControlInitiator(identity: mac, peerPublicKey: phone.publicKey)
+    var gateway = SecureControlResponder(identity: phone, pairedPublicKeys: [mac.publicKey])
+    guard case .reply(let reply) = try gateway.receive(try client.start()), try client.receive(reply) == nil,
+          client.isEstablished, gateway.isEstablished else { throw BenchFailure("control handshake") }
+    let payload = pattern(size, seed: 6)
+    let result = try run {
+        guard case .control(let opened) = try gateway.receive(try client.seal(payload)), opened.count == size else {
+            throw BenchFailure("control lost bytes")
+        }
+        return (size, 1)
+    }
+    row("control seal+receive", "\(size) B", result)
+}
+
 /// SecureStreamSession end to end: handshake once, then send and receive `size` bytes per
 /// round, delivered in reads of `readSize` bytes (0: the whole output in one read).
 func streamCase(size: Int, readSize: Int) throws {
@@ -193,10 +229,12 @@ do {
     // An empty round: what `run` itself costs per round (clock read, loop), to subtract from small records.
     let overhead = try run { (0, 1) }
     row("timer overhead", "-", overhead)
-    for size in [64, SealedRecordCodec.maximumPlaintext] {
+    for size in [64, 16 * 1024, SealedRecordCodec.maximumPlaintext] {
         try noiseCase(size: size, opening: false)
         try noiseCase(size: size, opening: true)
+        try noiseOpenCase(size: size)
     }
+    for size in [16, 1024] { try controlCase(size: size) }
     for size in [64, 1024, 16 * 1024, SealedRecordCodec.maximumPlaintext] { try codecCase(size: size) }
     for (size, read) in [(1024, 0), (64 * 1024, 0), (64 * 1024, 1448), (256 * 1024, 16 * 1024)] {
         try streamCase(size: size, readSize: read)

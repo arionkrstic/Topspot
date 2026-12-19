@@ -7,8 +7,6 @@ import TopspotSecurity
 /// real encrypted control channel and BLE framing at the minimum 20-byte write size.
 /// Simulated transport only: no radio, timing or lifecycle behavior is exercised.
 private final class ControlPlane {
-    struct Jitterless: RandomSource { mutating func nextUnit() -> Double { 0.5 } }
-
     final class ClientLink: ControlLinkAdapter, DataPathAdapter, WakeScheduler {
         unowned let plane: ControlPlane
         var secure: SecureControlInitiator?
@@ -43,8 +41,8 @@ private final class ControlPlane {
     /// the machine without a coordinator for any source but `SystemRandomSource`).
     lazy var driver = SessionDriver(machine: SessionMachine(pairedPeers: [phoneIdentity.peerID],
                                                             localTransports: [.bluetooth, .peerWiFi],
-                                                            random: Jitterless()),
-                                    random: Jitterless(),
+                                                            random: SteadyRandom()),
+                                    random: SteadyRandom(),
                                     control: client, data: client, scheduler: client, clock: { [unowned self] in self.now })
     var gateway: GatewayMachine
     var gatewaySecure: SecureControlResponder

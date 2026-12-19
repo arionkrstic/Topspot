@@ -2,40 +2,6 @@ import Foundation
 import XCTest
 import TopspotCore
 
-private final class FakeControl: ControlLinkAdapter {
-    var log: [String] = []
-    var sent: [ControlMessage] = []
-    var accepting = true
-    func connectControl(to peer: PeerID) { log.append("connect \(peer)") }
-    func authenticate(_ peer: PeerID) { log.append("authenticate \(peer)") }
-    func disconnectControl() { log.append("disconnect") }
-    func sendControl(_ bytes: Data) -> Bool {
-        guard accepting else { return false }
-        sent.append(try! ControlCodec.decode(bytes))
-        return true
-    }
-}
-
-private final class FakeData: DataPathAdapter {
-    var log: [String] = []
-    func openData(_ kind: TransportKind) { log.append("open \(kind.rawValue)") }
-    func closeData(_ kind: TransportKind) { log.append("close \(kind.rawValue)") }
-}
-
-private final class FakeScheduler: WakeScheduler {
-    var pending: [(TimeInterval, () -> Void)] = []
-    func schedule(at time: TimeInterval, _ fire: @escaping () -> Void) { pending.append((time, fire)) }
-    /// Fires everything due by `time`, in time order.
-    func run(until time: TimeInterval, setClock: (TimeInterval) -> Void) {
-        while let index = pending.indices.filter({ pending[$0].0 <= time }).min(by: { pending[$0].0 < pending[$1].0 }) {
-            let (at, fire) = pending.remove(at: index)
-            setClock(at)
-            fire()
-        }
-        setClock(time)
-    }
-}
-
 final class SessionDriverTests: XCTestCase {
     private var now: TimeInterval = 0
 

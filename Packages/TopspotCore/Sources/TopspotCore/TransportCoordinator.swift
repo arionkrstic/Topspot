@@ -85,7 +85,11 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// messages from the peer at that moment; the machine itself ignores both.
     public mutating func handle(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
         if case .received(let message) = event, machine.peerMessagesAccepted {
-            takeDemandInput(message, now: now)
+            switch message {
+            case .gatewayDemand(let report): meter.noteGatewayReport(report, receivedAt: now)
+            case .pong(let pong): if let roundTrip = probe.pongReceived(pong, now: now) { noteRoundTrip(roundTrip) }
+            default: break
+            }
         }
         let effects = apply(event, now: now)
         if !machine.peerMessagesAccepted {
@@ -153,29 +157,16 @@ public struct TransportCoordinator<Random: RandomSource> {
         guard mayRecommend, let current = machine.active,
               machine.pendingProposal == nil, machine.candidate == nil else { return [] }
         switch recommendation {
-        case .stay:
-            return []
-        case .promote:
-            guard current == .bluetooth else { return [] }
+        case .promote where current == .bluetooth:
             return apply(.policyRecommends(.peerWiFi), now: sample.time)
-        case .demote:
-            guard current == .peerWiFi, sample.time >= demotionRetryNotBefore else { return [] }
+        case .demote where current == .peerWiFi && sample.time >= demotionRetryNotBefore:
             return apply(.policyRecommends(.bluetooth), now: sample.time)
+        case .stay, .promote, .demote:
+            return []
         }
     }
 
     // MARK: - Private
-
-    private mutating func takeDemandInput(_ message: ControlMessage, now: TimeInterval) {
-        switch message {
-        case .gatewayDemand(let report):
-            meter.noteGatewayReport(report, receivedAt: now)
-        case .pong(let pong):
-            if let roundTrip = probe.pongReceived(pong, now: now) { noteRoundTrip(roundTrip) }
-        default:
-            break
-        }
-    }
 
     /// BLE control round trips stand for interactive latency only while BLE carries the data.
     private mutating func noteRoundTrip(_ roundTrip: TimeInterval) {
@@ -219,29 +210,22 @@ public struct TransportCoordinator<Random: RandomSource> {
         }
         if wasDemoting, !demotionInProgress, machine.active == .peerWiFi, machine.candidate == nil,
            Self.endsAttemptAsFailure(event) || unanswered == .bluetooth {
-            demotionFailed(at: now)
+            // D1.6: the next demotion waits for the backoff; once its budget is spent, demotions
+            // wait until the active transport changes.
+            failedDemotionCount += 1
+            demotionRetryNotBefore = demotionBackoff.nextDelay(using: &random).map { now + $0 } ?? .infinity
         }
         noteActivation(now: now)
         return effects
-    }
-
-    /// D1.6: the next demotion waits for the backoff; once its budget is spent, demotions wait
-    /// until the active transport changes.
-    private mutating func demotionFailed(at time: TimeInterval) {
-        failedDemotionCount += 1
-        demotionRetryNotBefore = demotionBackoff.nextDelay(using: &random).map { time + $0 } ?? .infinity
     }
 
     /// Control loss, a mode change or a disconnect also end an attempt, but say nothing
     /// about whether peer Wi-Fi works, so they do not back off.
     private static func endsAttemptAsFailure(_ event: SessionEvent) -> Bool {
         switch event {
-        case .received(.modeDecision(let decision)):
-            return !decision.accepted
-        case .dataFailed(.peerWiFi):
-            return true
-        default:
-            return false
+        case .received(.modeDecision(let decision)): return !decision.accepted
+        case .dataFailed(.peerWiFi): return true
+        default: return false
         }
     }
 

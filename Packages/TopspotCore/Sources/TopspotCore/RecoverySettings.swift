@@ -127,12 +127,7 @@ public struct RecoverySettings: Codable, Equatable, Hashable, Sendable {
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case version
-        case heartbeatSeconds
-        case listener
-        case rediscovery
-        case bleTrigger
-        case warmSession
+        case version, heartbeatSeconds, listener, rediscovery, bleTrigger, warmSession
     }
 
     public init(from decoder: Decoder) throws {

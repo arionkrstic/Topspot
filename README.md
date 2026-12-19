@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — Shared connection logic is about 140 lines shorter, and messages between the Mac and iPhone are packed and unpacked without building new helpers each time. Test code is about 200 lines shorter with all tests kept, and 12 new tests pin the exact encrypted bytes, checked against an independent reference, so later speed work cannot change what goes over the link unnoticed. The first same-runner benchmark comparison worked: on a commit with no code change every case stayed within about 6%. Not yet compiled; CI next.
+
 - 2026-12-19 · P2 — CI passed with 511 tests on the connection deadline, test consolidation and app pass. The first A/B benchmark stopped before running because git refused the checkout's ownership inside the CI container; the step now marks the checkout as safe.
 
 - 2026-12-19 · P2 — App code shrank from 3670 to 3566 lines with behaviour kept, and the Mac's demand sample reads the Bluetooth counters once instead of twice. CI now benchmarks each new commit against the previous one on the same runner, alternating runs, so the roughly 30% difference between runners no longer hides or fakes a gain (P2.6). The four efficiency documents are merged into docs/EFFICIENCY.md, and the old files point to it. Not compiled; the comparison runs for the first time on this push.

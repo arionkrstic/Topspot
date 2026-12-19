@@ -2,18 +2,12 @@ import Foundation
 
 /// Logical channels multiplexed over one BLE connection. Control always has priority.
 public enum BLEChannel: UInt8, CaseIterable, Sendable {
-    case control = 0
-    case data = 1
+    case control = 0, data = 1
 }
 
 public enum BLEFramingError: Error, Equatable, Sendable {
-    case writeLengthTooSmall(Int)
-    case messageTooLarge(Int)
-    case emptyFragment
-    case unknownChannel(UInt8)
-    case continuationWithoutStart(BLEChannel)
-    case interleavedMessage(BLEChannel)
-    case lengthMismatch(BLEChannel)
+    case writeLengthTooSmall(Int), messageTooLarge(Int), emptyFragment, unknownChannel(UInt8)
+    case continuationWithoutStart(BLEChannel), interleavedMessage(BLEChannel), lengthMismatch(BLEChannel)
 }
 
 /// Splits messages into BLE-sized fragments.
@@ -39,12 +33,8 @@ public enum BLEFragmenter {
     /// One allocation per fragment, sized exactly, and the result array sized once up front.
     public static func fragments(of message: Data, channel: BLEChannel, messageID: UInt8,
                                  maximumWriteLength: Int) throws -> [Data] {
-        guard maximumWriteLength >= minimumWriteLength else {
-            throw BLEFramingError.writeLengthTooSmall(maximumWriteLength)
-        }
-        guard message.count <= maximumMessageLength else {
-            throw BLEFramingError.messageTooLarge(message.count)
-        }
+        guard maximumWriteLength >= minimumWriteLength else { throw BLEFramingError.writeLengthTooSmall(maximumWriteLength) }
+        guard message.count <= maximumMessageLength else { throw BLEFramingError.messageTooLarge(message.count) }
         let laterRoom = maximumWriteLength - continuationHeaderLength
         let rest = max(0, message.count - (maximumWriteLength - firstHeaderLength))
         var result: [Data] = []
@@ -154,18 +144,10 @@ public struct BLEReassembler: Sendable {
         let messageID = fragment[start + 1]
 
         if isFirst {
-            guard fragment.count >= BLEFragmenter.firstHeaderLength else {
-                partials[slot] = nil
-                throw BLEFramingError.emptyFragment
-            }
-            if partials[slot] != nil {
-                partials[slot] = nil
-                throw BLEFramingError.interleavedMessage(channel)
-            }
+            guard fragment.count >= BLEFragmenter.firstHeaderLength else { partials[slot] = nil; throw BLEFramingError.emptyFragment }
+            if partials[slot] != nil { partials[slot] = nil; throw BLEFramingError.interleavedMessage(channel) }
             let expected = Int(fragment[start + 2]) << 8 | Int(fragment[start + 3])
-            guard expected <= maximumMessageLength else {
-                throw BLEFramingError.messageTooLarge(expected)
-            }
+            guard expected <= maximumMessageLength else { throw BLEFramingError.messageTooLarge(expected) }
             let payload = fragment[(start + BLEFragmenter.firstHeaderLength)...]
             guard payload.count <= expected else { throw BLEFramingError.lengthMismatch(channel) }
             if isLast {
@@ -180,21 +162,15 @@ public struct BLEReassembler: Sendable {
             return nil
         }
 
-        guard var partial = partials[slot] else {
-            throw BLEFramingError.continuationWithoutStart(channel)
-        }
+        guard var partial = partials[slot] else { throw BLEFramingError.continuationWithoutStart(channel) }
         // Taken out of its slot before the append, so the buffer has one owner and grows in
         // place. Appending while the slot still held a copy duplicated the whole partial
         // message on every fragment: O(n²) per message. Every path below either puts it back
         // or drops it, as before.
         partials[slot] = nil
-        guard partial.messageID == messageID else {
-            throw BLEFramingError.interleavedMessage(channel)
-        }
+        guard partial.messageID == messageID else { throw BLEFramingError.interleavedMessage(channel) }
         let payload = fragment[(start + BLEFragmenter.continuationHeaderLength)...]
-        guard partial.buffer.count + payload.count <= partial.expected else {
-            throw BLEFramingError.lengthMismatch(channel)
-        }
+        guard partial.buffer.count + payload.count <= partial.expected else { throw BLEFramingError.lengthMismatch(channel) }
         partial.buffer.append(payload)
         if isLast {
             guard partial.buffer.count == partial.expected else { throw BLEFramingError.lengthMismatch(channel) }
@@ -276,10 +252,7 @@ public struct BLEOutbox: Sendable {
 
     /// The next fragment to write when the link reports it can accept one. O(1) amortised.
     public mutating func next() -> Data? {
-        if let fragment = control.pop() {
-            controlBytes -= fragment.count
-            return fragment
-        }
+        if let fragment = control.pop() { controlBytes -= fragment.count; return fragment }
         guard let fragment = data.pop() else { return nil }
         dataBytes -= fragment.count
         return fragment

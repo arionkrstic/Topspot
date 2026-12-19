@@ -11,8 +11,6 @@ import TopspotCore
 // "establishing data" until control was lost or the mode changed. Logic only; no radio.
 
 final class CandidateDeadlineTests: XCTestCase {
-    private let mac = PeerID("mac-A")
-
     // MARK: Configuration
 
     func testDefaultsAreBoundedAndShorterForBLE() {
@@ -101,9 +99,7 @@ final class CandidateDeadlineTests: XCTestCase {
 
     /// A promotion that never binds leaves the working path alone (make before break).
     func testMissedDeadlineKeepsTheWorkingPath() {
-        var machine = makeMachine(mode: .bluetoothOnly)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(mode: .bluetoothOnly)
         _ = machine.handle(.userSelectMode(.auto), now: 0)
         XCTAssertEqual(machine.status, .online(.bluetooth))
         let promotion = proposals(machine.handle(.policyRecommends(.peerWiFi), now: 1))
@@ -191,19 +187,7 @@ final class CandidateDeadlineTests: XCTestCase {
     /// A peer Wi-Fi promotion that misses its deadline is a failed promotion (D13): the policy
     /// backs off instead of proposing peer Wi-Fi again at once.
     func testMissedPromotionDeadlineBacksOffInThePolicy() {
-        var coordinator = TransportCoordinator(machine: makeMachine(mode: .bluetoothOnly), random: FixedRandom(value: 0.5))
-        _ = coordinator.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = coordinator.handle(.userConnect(phone), now: 0)
-        _ = coordinator.handle(.controlConnected(phone), now: 0)
-        _ = coordinator.handle(.peerAuthenticated(phone), now: 0)
-        _ = coordinator.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 0)
-        _ = coordinator.handle(.received(.capabilities(CapabilityAdvert(dataTransports: allWireless))), now: 0)
-        let first = coordinator.machine.pendingProposal!
-        _ = coordinator.handle(.received(.modeDecision(ModeDecision(proposalID: first.id, accepted: true))), now: 0)
-        _ = coordinator.handle(.dataReady(.bluetooth), now: 0)
-        _ = coordinator.handle(.userSelectMode(.auto), now: 0)
-        XCTAssertEqual(coordinator.status, .online(.bluetooth))
-
+        var coordinator = coordinatorOnBluetoothInAuto()
         let promotion = proposals(coordinator.handle(.policyRecommends(.peerWiFi), now: 1))
         XCTAssertEqual(promotion.map(\.transport), [.peerWiFi])
         _ = coordinator.handle(.received(.modeDecision(ModeDecision(proposalID: promotion[0].id, accepted: true))), now: 1)

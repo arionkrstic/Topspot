@@ -11,22 +11,21 @@ final class SecureStreamSessionTests: XCTestCase {
     /// Moves bytes between the two ends in uneven pieces until both are quiet.
     private func exchange(_ client: inout SecureStreamSession, _ gateway: inout SecureStreamSession,
                           chunk: Int = 7) throws -> (toClient: Data, toGateway: Data) {
+        /// Feeds what `from` has queued to `to`; false when it had nothing.
+        func pump(_ from: inout SecureStreamSession, into to: inout SecureStreamSession, _ delivered: inout Data) throws -> Bool {
+            var out = from.takeOutput()
+            let moved = !out.isEmpty
+            while !out.isEmpty {
+                let piece = out.prefix(chunk); out = Data(out.dropFirst(piece.count))
+                for record in try to.receive(Data(piece)) { delivered.append(record) }
+            }
+            return moved
+        }
         var atClient = Data(), atGateway = Data()
         var moved = true
         while moved {
-            moved = false
-            var out = client.takeOutput()
-            while !out.isEmpty {
-                moved = true
-                let piece = out.prefix(chunk); out = Data(out.dropFirst(piece.count))
-                for record in try gateway.receive(Data(piece)) { atGateway.append(record) }
-            }
-            out = gateway.takeOutput()
-            while !out.isEmpty {
-                moved = true
-                let piece = out.prefix(chunk); out = Data(out.dropFirst(piece.count))
-                for record in try client.receive(Data(piece)) { atClient.append(record) }
-            }
+            let up = try pump(&client, into: &gateway, &atGateway)
+            moved = try pump(&gateway, into: &client, &atClient) || up
         }
         return (atClient, atGateway)
     }

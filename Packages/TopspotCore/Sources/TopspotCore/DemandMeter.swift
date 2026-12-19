@@ -126,8 +126,8 @@ public struct DemandMeter: Sendable {
     /// Quiet samples in a row, counted up to `quietSamplesBeforeIdle` (P2.2).
     public private(set) var quietSamples = 0
 
-    private var gatewayReport: GatewayDemandReport?
-    private var gatewayReportAt: TimeInterval?
+    /// The latest gateway report and when it was received, on the reading clock.
+    private var gateway: (report: GatewayDemandReport, at: TimeInterval)?
     /// Internet-side bytes per second from the latest report and the one before it.
     private var gatewayDownlinkRate: Double?
 
@@ -177,21 +177,19 @@ public struct DemandMeter: Sendable {
     /// from a new session is never compared with an old one.
     public mutating func noteGatewayReport(_ report: GatewayDemandReport, receivedAt time: TimeInterval) {
         guard time.isFinite else { return }
-        if let previous = gatewayReport, report.spanMilliseconds > 0,
+        if let previous = gateway?.report, report.spanMilliseconds > 0,
            report.bytesFromInternet >= previous.bytesFromInternet {
             gatewayDownlinkRate = Double(report.bytesFromInternet - previous.bytesFromInternet) / report.span
         } else {
             gatewayDownlinkRate = nil
         }
-        gatewayReport = report
-        gatewayReportAt = time
+        gateway = (report, time)
         gatewayReports += 1
     }
 
     /// Drops gateway reports; samples use the Mac's counters until the next one arrives.
     public mutating func forgetGatewayReports() {
-        gatewayReport = nil
-        gatewayReportAt = nil
+        gateway = nil
         gatewayDownlinkRate = nil
     }
 
@@ -204,16 +202,9 @@ public struct DemandMeter: Sendable {
     /// Takes one reading. Returns a measurement when a grid point is due.
     public mutating func record(_ reading: DemandReading) -> DemandMeasurement? {
         guard reading.time.isFinite else { return nil }
-        guard let last = previous else {
-            start(at: reading)
-            return nil
-        }
+        guard let last = previous else { start(at: reading); return nil }
         let step = reading.time - last.time
-        if step < 0 || step > configuration.maximumGap {
-            gaps += 1
-            start(at: reading)
-            return nil
-        }
+        guard step >= 0, step <= configuration.maximumGap else { gaps += 1; start(at: reading); return nil }
         let upDelta = delta(from: last.bytesFromApps, to: reading.bytesFromApps)
         let downDelta = delta(from: last.bytesForApps, to: reading.bytesForApps)
         windowUp &+= upDelta
@@ -229,14 +220,13 @@ public struct DemandMeter: Sendable {
         var age = queued > 0 ? max(0, reading.oldestQueuedAge.isFinite ? reading.oldestQueuedAge : 0) : 0
         var gatewayQueued = 0
         var includesGateway = false
-        if let report = gatewayReport, let at = gatewayReportAt,
-           abs(reading.time - at) <= configuration.gatewayReportMaximumAge {
+        if let gateway, abs(reading.time - gateway.at) <= configuration.gatewayReportMaximumAge {
             includesGateway = true
             if let rate = gatewayDownlinkRate { down = rate }
-            gatewayQueued = Int(report.queuedBytes)
+            gatewayQueued = Int(gateway.report.queuedBytes)
             if gatewayQueued > 0 {
                 queued = queued > Int.max - gatewayQueued ? Int.max : queued + gatewayQueued
-                age = max(age, report.oldestQueuedAge)
+                age = max(age, gateway.report.oldestQueuedAge)
             }
         }
         var latency = windowLatency
@@ -248,9 +238,7 @@ public struct DemandMeter: Sendable {
             bytes: windowUp &+ windowDown, window: window, oldestQueuedAge: age, counterReset: windowReset,
             includesGatewayReport: includesGateway, gatewayQueuedBytes: gatewayQueued)
 
-        let sample = measurement.sample
-        let quiet = sample.offeredBytesPerSecond < configuration.quietRate && sample.queuedBytes == 0
-            && sample.interactiveLatency == nil
+        let quiet = up + down < configuration.quietRate && queued == 0 && latency == nil
         quietSamples = quiet ? min(quietSamples + 1, configuration.quietSamplesBeforeIdle) : 0
         windowStart = reading.time
         // The first later grid point this reading is not already due for.
@@ -271,10 +259,7 @@ public struct DemandMeter: Sendable {
     }
 
     private mutating func clearWindow() {
-        windowUp = 0
-        windowDown = 0
-        windowReset = false
-        windowLatency = nil
+        (windowUp, windowDown, windowReset, windowLatency) = (0, 0, false, nil)
     }
 
     /// A counter below its last value restarted from zero since then: everything it shows now

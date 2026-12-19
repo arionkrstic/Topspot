@@ -104,19 +104,6 @@ private struct AdversaryRandom {
     }
 }
 
-private func fixedKey(_ byte: UInt8) -> Curve25519.KeyAgreement.PrivateKey {
-    try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: byte, count: 32))
-}
-
-/// `[length:2][message]`, the stream framing of a data-link handshake message or record.
-private func frame(_ message: Data) -> Data {
-    Data([UInt8(message.count >> 8), UInt8(message.count & 0xFF)]) + message
-}
-
-private struct SteadyRandom: RandomSource {
-    mutating func nextUnit() -> Double { 0.5 }
-}
-
 /// One of every control message, including a stale decision and settings a hostile peer might push.
 private let everyControlMessage: [ControlMessage] = [
     .capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi, .usb])),
@@ -134,9 +121,9 @@ private let everyControlMessage: [ControlMessage] = [
 /// links, swapped roles, truncation, bit flips, control before authentication).
 /// TopspotCore's own decoders are fuzzed in `FuzzTests`. See docs/SECURITY.md.
 final class AdversarialTests: XCTestCase {
-    private let mac = DeviceIdentity(privateKey: fixedKey(0x11))
-    private let phone = DeviceIdentity(privateKey: fixedKey(0x22))
-    private let otherMac = DeviceIdentity(privateKey: fixedKey(0x33))
+    private let mac = DeviceIdentity(privateKey: repeatedKey(0x11))
+    private let phone = DeviceIdentity(privateKey: repeatedKey(0x22))
+    private let otherMac = DeviceIdentity(privateKey: repeatedKey(0x33))
     private let sessionHash = Data(repeating: 0xA5, count: 32)
 
     /// A data-link transport pair from fixed static and ephemeral keys, so sealed records
@@ -144,9 +131,9 @@ final class AdversarialTests: XCTestCase {
     private func fixedLinks(transport: TransportKind = .peerWiFi) throws -> (client: NoiseTransport, gateway: NoiseTransport) {
         let prologue = DataLinkBinding.prologue(sessionHash: sessionHash, transport: transport)
         var initiator = try NoiseKKHandshake(role: .initiator, localStatic: mac.privateKey, remoteStatic: phone.publicKey,
-                                             prologue: prologue, ephemeral: fixedKey(0x44))
+                                             prologue: prologue, ephemeral: repeatedKey(0x44))
         var responder = try NoiseKKHandshake(role: .responder, localStatic: phone.privateKey, remoteStatic: mac.publicKey,
-                                             prologue: prologue, ephemeral: fixedKey(0x55))
+                                             prologue: prologue, ephemeral: repeatedKey(0x55))
         let first = try initiator.writeFirst()
         _ = try responder.readFirst(first)
         let (reply, gateway) = try responder.writeSecond()
@@ -236,13 +223,13 @@ final class AdversarialTests: XCTestCase {
     /// on every run, so mutations reach both stages.
     func testStreamResponderEstablishesOnlyOnTheGenuineFirstMessage() throws {
         var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: sessionHash,
-                                             transport: .peerWiFi, ephemeral: fixedKey(0x44))
+                                             transport: .peerWiFi, ephemeral: repeatedKey(0x44))
         let first = client.takeOutput()
         var initiator = try SecureDataInitiator(identity: mac, peerPublicKey: phone.publicKey, sessionHash: sessionHash,
-                                                transport: .peerWiFi, ephemeral: fixedKey(0x44))
-        XCTAssertEqual(first, frame(try initiator.start()), "the session frames the bare handshake message")
+                                                transport: .peerWiFi, ephemeral: repeatedKey(0x44))
+        XCTAssertEqual(first, framed(try initiator.start()), "the session frames the bare handshake message")
         var reference = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
-                                                armed: .peerWiFi, ephemeral: fixedKey(0x55))
+                                                armed: .peerWiFi, ephemeral: repeatedKey(0x55))
         XCTAssertEqual(try reference.receive(first), [])
         XCTAssertEqual(try client.receive(reference.takeOutput()), [])
         let confirmation = client.takeOutput()
@@ -251,17 +238,17 @@ final class AdversarialTests: XCTestCase {
         let genuine = first + confirmation
         var random = AdversaryRandom(seed: 0xDA7A_11)
         let noise = random.bytes(48)
-        let corpus = [genuine, frame(noise)]
+        let corpus = [genuine, framed(noise)]
         var established = 0
         for iteration in 0..<1_500 {
             let input: Data
             switch iteration % 5 {
             case 0: input = random.bytes(upTo: 79)
-            case 1: input = frame(random.bytes(upTo: 119))
+            case 1: input = framed(random.bytes(upTo: 119))
             default: input = random.mutateAny(corpus)
             }
             var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
-                                                  armed: .peerWiFi, ephemeral: fixedKey(0x55))
+                                                  armed: .peerWiFi, ephemeral: repeatedKey(0x55))
             var failed = false
             var offset = input.startIndex
             while offset < input.endIndex {
@@ -295,7 +282,7 @@ final class AdversarialTests: XCTestCase {
         }
         XCTAssertGreaterThan(established, 0, "the genuine first message must still be accepted")
         var plain = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
-                                            armed: .peerWiFi, ephemeral: fixedKey(0x55))
+                                            armed: .peerWiFi, ephemeral: repeatedKey(0x55))
         XCTAssertEqual(try plain.receive(genuine), [])
         XCTAssertTrue(plain.isEstablished, "the genuine message 1 and confirmation in one read")
     }
@@ -305,10 +292,10 @@ final class AdversarialTests: XCTestCase {
     /// it fail the session for good and deliver nothing (S1.4, SECURITY gap 11).
     func testStreamResponderBecomesReadyOnlyOnTheGenuineConfirmation() throws {
         var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: sessionHash,
-                                             transport: .usb, ephemeral: fixedKey(0x44))
+                                             transport: .usb, ephemeral: repeatedKey(0x44))
         let first = client.takeOutput()
         var answered = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
-                                               armed: .usb, ephemeral: fixedKey(0x55))
+                                               armed: .usb, ephemeral: repeatedKey(0x55))
         XCTAssertEqual(try answered.receive(first), [])
         XCTAssertTrue(answered.isAwaitingConfirmation)
         XCTAssertFalse(answered.isEstablished)
@@ -375,7 +362,7 @@ final class AdversarialTests: XCTestCase {
             if iteration % 2 == 0 {
                 let replyLength = 48 + random.below(64)
                 let reply = random.bytes(replyLength)
-                input = frame(reply) + random.bytes(upTo: 63)
+                input = framed(reply) + random.bytes(upTo: 63)
             } else {
                 input = random.bytes(upTo: 199)
             }
@@ -388,7 +375,7 @@ final class AdversarialTests: XCTestCase {
     }
 
     func testControlResponderEstablishesOnlyOnTheGenuineHandshake() throws {
-        var client = try SecureControlInitiator(identity: mac, peerPublicKey: phone.publicKey, ephemeral: fixedKey(0x44))
+        var client = try SecureControlInitiator(identity: mac, peerPublicKey: phone.publicKey, ephemeral: repeatedKey(0x44))
         let genuine = try client.start()
         var random = AdversaryRandom(seed: 0xC0_47_20_1)
         for iteration in 0..<1_000 {
@@ -473,9 +460,9 @@ final class AdversarialTests: XCTestCase {
     }
 
     func testReplayedPairingMessagesAreRefused() throws {
-        var macSide = PairingInitiator(localStatic: mac.privateKey, ephemeral: fixedKey(0x61),
+        var macSide = PairingInitiator(localStatic: mac.privateKey, ephemeral: repeatedKey(0x61),
                                        nonce: Data(repeating: 1, count: 16))
-        var phoneSide = PairingResponder(localStatic: phone.privateKey, ephemeral: fixedKey(0x62),
+        var phoneSide = PairingResponder(localStatic: phone.privateKey, ephemeral: repeatedKey(0x62),
                                          nonce: Data(repeating: 2, count: 16))
         let commit = try macSide.commit()
         let offer = try phoneSide.respond(toCommitment: commit)
@@ -491,7 +478,7 @@ final class AdversarialTests: XCTestCase {
 
         // A recorded commit and reveal replayed into a later pairing pass the commitment check,
         // but the attacker cannot derive that pairing's keys, so the old confirmation fails.
-        var laterPhone = PairingResponder(localStatic: phone.privateKey, ephemeral: fixedKey(0x63),
+        var laterPhone = PairingResponder(localStatic: phone.privateKey, ephemeral: repeatedKey(0x63),
                                           nonce: Data(repeating: 3, count: 16))
         _ = try laterPhone.respond(toCommitment: commit)
         let laterOutcome = try laterPhone.finish(reveal: reveal)
@@ -504,9 +491,9 @@ final class AdversarialTests: XCTestCase {
         XCTAssertEqual(confirmation.state, .failed(.badPeerConfirmation))
 
         // An old reveal does not open a new commitment.
-        var freshPhone = PairingResponder(localStatic: phone.privateKey, ephemeral: fixedKey(0x64),
+        var freshPhone = PairingResponder(localStatic: phone.privateKey, ephemeral: repeatedKey(0x64),
                                           nonce: Data(repeating: 4, count: 16))
-        var attacker = PairingInitiator(localStatic: otherMac.privateKey, ephemeral: fixedKey(0x65),
+        var attacker = PairingInitiator(localStatic: otherMac.privateKey, ephemeral: repeatedKey(0x65),
                                         nonce: Data(repeating: 5, count: 16))
         let attackerCommit = try attacker.commit()
         _ = try freshPhone.respond(toCommitment: attackerCommit)
@@ -516,7 +503,7 @@ final class AdversarialTests: XCTestCase {
 
         // A recorded phone offer replayed to a later Mac pairing gives keys the old phone
         // confirmation does not match.
-        var laterMac = PairingInitiator(localStatic: mac.privateKey, ephemeral: fixedKey(0x66),
+        var laterMac = PairingInitiator(localStatic: mac.privateKey, ephemeral: repeatedKey(0x66),
                                         nonce: Data(repeating: 6, count: 16))
         _ = try laterMac.commit()
         let (_, laterMacOutcome) = try laterMac.reveal(after: offer)
@@ -528,9 +515,9 @@ final class AdversarialTests: XCTestCase {
     // MARK: - Reflection and swapped roles
 
     func testReflectedConfirmationsAreRefused() throws {
-        var macSide = PairingInitiator(localStatic: mac.privateKey, ephemeral: fixedKey(0x71),
+        var macSide = PairingInitiator(localStatic: mac.privateKey, ephemeral: repeatedKey(0x71),
                                        nonce: Data(repeating: 7, count: 16))
-        var phoneSide = PairingResponder(localStatic: phone.privateKey, ephemeral: fixedKey(0x72),
+        var phoneSide = PairingResponder(localStatic: phone.privateKey, ephemeral: repeatedKey(0x72),
                                          nonce: Data(repeating: 8, count: 16))
         let offer = try phoneSide.respond(toCommitment: try macSide.commit())
         let (reveal, macOutcome) = try macSide.reveal(after: offer)
@@ -565,9 +552,9 @@ final class AdversarialTests: XCTestCase {
     func testSwappedRolesAndReflectedMessagesAreRefused() throws {
         // Noise: each role performs only its own steps, and reflected messages do not open.
         var initiator = try NoiseKKHandshake(role: .initiator, localStatic: mac.privateKey, remoteStatic: phone.publicKey,
-                                             prologue: topspotPrologue, ephemeral: fixedKey(0x44))
+                                             prologue: topspotPrologue, ephemeral: repeatedKey(0x44))
         var responder = try NoiseKKHandshake(role: .responder, localStatic: phone.privateKey, remoteStatic: mac.publicKey,
-                                             prologue: topspotPrologue, ephemeral: fixedKey(0x55))
+                                             prologue: topspotPrologue, ephemeral: repeatedKey(0x55))
         XCTAssertThrowsError(try responder.writeFirst()) { XCTAssertEqual($0 as? NoiseError, .wrongState) }
         XCTAssertThrowsError(try initiator.readFirst(Data(count: 48))) { XCTAssertEqual($0 as? NoiseError, .wrongState) }
         let first = try initiator.writeFirst()
@@ -761,21 +748,21 @@ final class AdversarialTests: XCTestCase {
         XCTAssertEqual(waiting.bufferedBytes, record.count - 1)
 
         var shortened = SealedRecordCodec(link: gatewayLink)
-        XCTAssertThrowsError(try shortened.decode(frame(Data(body.dropLast())))) {
+        XCTAssertThrowsError(try shortened.decode(framed(Data(body.dropLast())))) {
             XCTAssertEqual($0 as? NoiseError, .decryptFailed)
         }
         var extended = SealedRecordCodec(link: gatewayLink)
-        XCTAssertThrowsError(try extended.decode(frame(body + Data([0])))) {
+        XCTAssertThrowsError(try extended.decode(framed(body + Data([0])))) {
             XCTAssertEqual($0 as? NoiseError, .decryptFailed)
         }
         var tagless = SealedRecordCodec(link: gatewayLink)
-        XCTAssertThrowsError(try tagless.decode(frame(Data(body.prefix(15))))) {
+        XCTAssertThrowsError(try tagless.decode(framed(Data(body.prefix(15))))) {
             XCTAssertEqual($0 as? NoiseError, .invalidMessage)
         }
         var empty = SealedRecordCodec(link: gatewayLink)
         XCTAssertThrowsError(try empty.decode(Data([0, 0]))) { XCTAssertEqual($0 as? NoiseError, .invalidMessage) }
         var trailing = SealedRecordCodec(link: gatewayLink)
-        XCTAssertThrowsError(try trailing.decode(record + frame(Data(repeating: 0, count: 16))),
+        XCTAssertThrowsError(try trailing.decode(record + framed(Data(repeating: 0, count: 16))),
                              "a forged record after a genuine one fails the whole read")
 
         var oversized = gatewayLink
@@ -796,7 +783,7 @@ final class AdversarialTests: XCTestCase {
         var sender = SealedRecordCodec(link: clientLink)
         let first = try sender.encode(Data("one".utf8))
         let second = try sender.encode(Data("two".utf8))
-        let forged = frame(Data(repeating: 0x5A, count: 19))
+        let forged = framed(Data(repeating: 0x5A, count: 19))
         var receiver = SealedRecordCodec(link: gatewayLink)
         XCTAssertEqual(try receiver.decode(first), [Data("one".utf8)])
         XCTAssertThrowsError(try receiver.decode(forged)) { XCTAssertEqual($0 as? NoiseError, .decryptFailed) }

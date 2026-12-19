@@ -222,11 +222,20 @@ public enum ControlMessage: Codable, Equatable, Sendable {
     case pong(ControlPing)
 }
 
+/// The module's one JSON encoder (sorted keys, so equal values give equal bytes) and decoder,
+/// made once instead of per control message (P2.2). Neither is configured after creation, and
+/// neither keeps state between calls.
+enum TopspotJSON {
+    static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }()
+    static let decoder = JSONDecoder()
+}
+
 public enum ControlCodecError: Error, Equatable {
-    case empty
-    case tooLarge(Int)
-    case unsupportedVersion(UInt8)
-    case malformed
+    case empty, tooLarge(Int), unsupportedVersion(UInt8), malformed
 }
 
 /// Versioned control encoding: `[version:1][JSON]`. Size-bounded before parsing so a
@@ -237,10 +246,8 @@ public enum ControlCodec {
     public static let maximumEncodedLength = 4096
 
     public static func encode(_ message: ControlMessage) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
         var data = Data([UInt8(version)])
-        data.append(try encoder.encode(message))
+        data.append(try TopspotJSON.encoder.encode(message))
         guard data.count <= maximumEncodedLength else { throw ControlCodecError.tooLarge(data.count) }
         return data
     }
@@ -250,7 +257,7 @@ public enum ControlCodec {
         guard data.count <= maximumEncodedLength else { throw ControlCodecError.tooLarge(data.count) }
         guard Int(first) == version else { throw ControlCodecError.unsupportedVersion(first) }
         do {
-            return try JSONDecoder().decode(ControlMessage.self, from: data.dropFirst())
+            return try TopspotJSON.decoder.decode(ControlMessage.self, from: data.dropFirst())
         } catch {
             throw ControlCodecError.malformed
         }

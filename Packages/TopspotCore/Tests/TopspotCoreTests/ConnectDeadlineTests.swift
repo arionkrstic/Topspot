@@ -11,13 +11,6 @@ import TopspotCore
 // the bounded recovery budget, and once that is spent the session is offline with `.controlLost`.
 // Logic only; no radio.
 
-private func wakeTimes(_ effects: [SessionEffect]) -> [TimeInterval] {
-    effects.compactMap { effect in
-        if case .wake(let at) = effect { return at }
-        return nil
-    }
-}
-
 final class ConnectDeadlineTests: XCTestCase {
 
     func testDefaultIsThirtySecondsAndBounded() {
@@ -79,7 +72,7 @@ final class ConnectDeadlineTests: XCTestCase {
         for _ in 0..<20 {
             if effects.contains(.connectControl(phone)) { connects.append(now) }
             if effects.contains(.disconnectControl) { stops.append(now) }
-            guard let wake = wakeTimes(effects).min() else { break }
+            guard let wake = wakes(effects).min() else { break }
             now = wake
             effects = machine.handle(.tick, now: now)
         }
@@ -95,9 +88,7 @@ final class ConnectDeadlineTests: XCTestCase {
     /// Live data keeps the grace window from the first loss (D19), and the attempt's deadline and
     /// the window's end share one wake at a time (P2.2).
     func testGraceRunsFromTheFirstLossThroughConnectionTimeouts() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         XCTAssertEqual(machine.handle(.controlLost, now: 10), [.wake(at: 11)])
         // The attempt's deadline at 41 is later than the grace window's end at 40.
         XCTAssertEqual(machine.handle(.tick, now: 11), [.connectControl(phone), .wake(at: 40)])

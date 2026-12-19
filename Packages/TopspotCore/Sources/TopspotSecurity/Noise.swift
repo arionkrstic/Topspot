@@ -84,6 +84,14 @@ struct CipherState {
 
     init(key: SymmetricKey? = nil) { self.key = key }
 
+    /// A cipher whose counter starts at `testingNonce` instead of zero. Only tests use it, to
+    /// reach the exhaustion bound (`DataPathAllocationTests`); every cipher Topspot builds starts at
+    /// zero through `init(key:)`, and nothing ever sets a counter back.
+    init(key: SymmetricKey, testingNonce: UInt64) {
+        self.key = key
+        nonce = testingNonce
+    }
+
     mutating func encrypt(associated: Data, plaintext: Data) throws -> Data {
         guard key != nil else { return plaintext }
         var output = Data()

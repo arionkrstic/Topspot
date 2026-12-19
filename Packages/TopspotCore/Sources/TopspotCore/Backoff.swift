@@ -53,7 +53,7 @@ public enum Deadline {
 
     /// The earliest of `times`, ignoring nils; nil when every one is nil.
     public static func earliest(_ times: TimeInterval?...) -> TimeInterval? {
-        times.compactMap { $0 }.min()
+        times.lazy.compactMap { $0 }.min()
     }
 }
 
@@ -80,10 +80,7 @@ public struct WakePlan: Equatable, Sendable {
     /// Takes the machine's earliest pending deadline after an event. Returns the time of the one
     /// wake to request, or nil when the wake already requested covers it or nothing is pending.
     public mutating func update(earliest: TimeInterval?) -> TimeInterval? {
-        guard let earliest else {
-            requested = nil
-            return nil
-        }
+        // A nil `earliest` (nothing pending) clears `requested` and returns nil.
         guard earliest != requested else { return nil }
         requested = earliest
         return earliest

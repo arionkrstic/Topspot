@@ -360,9 +360,7 @@ final class RecoverySwitchMachineTests: XCTestCase {
     private func onlineWithHeartbeat(_ heartbeat: RecoveryExperiment.Heartbeat,
                                      features: ControlFeatures = .supported) -> (machine: Machine, authenticated: [SessionEffect]) {
         var machine = makeMachine(mode: .auto, configuration: configuration(RecoverySettings(heartbeat: heartbeat)))
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        _ = machine.handle(.controlConnected(phone), now: 0)
+        machine.bringUpControl()
         let authenticated = machine.handle(.peerAuthenticated(phone), now: 0)
         _ = machine.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 0)
         let advert = CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi], features: features)
@@ -427,9 +425,7 @@ final class RecoverySwitchMachineTests: XCTestCase {
 
     func testSilenceBeforeTheAdvertIsCaughtWithoutPinging() {
         var machine = makeMachine(mode: .auto, configuration: configuration(RecoverySettings(heartbeat: .every15s)))
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        _ = machine.handle(.controlConnected(phone), now: 0)
+        machine.bringUpControl()
         XCTAssertEqual(machine.handle(.peerAuthenticated(phone), now: 0).last, .wake(at: 15))
         XCTAssertEqual(machine.handle(.tick, now: 15), [.wake(at: 30)])
         XCTAssertEqual(machine.handle(.tick, now: 30), [.wake(at: 45)])
@@ -445,9 +441,7 @@ final class RecoverySwitchMachineTests: XCTestCase {
         // authentication deadline (D1.6) the link would be dropped first (ControlDeadlineTests).
         settings.controlDeadlines.authentication = ControlDeadlines.maximum
         var machine = makeMachine(mode: .auto, configuration: settings)
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        _ = machine.handle(.controlConnected(phone), now: 0)
+        machine.bringUpControl()
         // Connected but not authenticated: ticks never ping and never declare loss.
         for second in stride(from: 5, through: 100, by: 5) {
             XCTAssertEqual(machine.handle(.tick, now: TimeInterval(second)), [])
@@ -462,43 +456,13 @@ final class RecoverySwitchMachineTests: XCTestCase {
 
 // MARK: - Through the driver: label and heartbeat loss in the trace
 
-private final class RecoveryFakeControl: ControlLinkAdapter {
-    var log: [String] = []
-    var sent: [ControlMessage] = []
-    func connectControl(to peer: PeerID) { log.append("connect") }
-    func authenticate(_ peer: PeerID) { log.append("authenticate") }
-    func disconnectControl() { log.append("disconnect") }
-    func sendControl(_ bytes: Data) -> Bool {
-        sent.append(try! ControlCodec.decode(bytes))
-        return true
-    }
-}
-
-private final class RecoveryFakeData: DataPathAdapter {
-    func openData(_ kind: TransportKind) {}
-    func closeData(_ kind: TransportKind) {}
-}
-
-private final class RecoveryFakeScheduler: WakeScheduler {
-    var pending: [(TimeInterval, () -> Void)] = []
-    func schedule(at time: TimeInterval, _ fire: @escaping () -> Void) { pending.append((time, fire)) }
-    func run(until time: TimeInterval, setClock: (TimeInterval) -> Void) {
-        while let index = pending.indices.filter({ pending[$0].0 <= time }).min(by: { pending[$0].0 < pending[$1].0 }) {
-            let (at, fire) = pending.remove(at: index)
-            setClock(at)
-            fire()
-        }
-        setClock(time)
-    }
-}
-
 final class RecoverySwitchDriverTests: XCTestCase {
     private var now: TimeInterval = 0
 
     func testDriverRecordsTheLabelAtSessionStartAndTheHeartbeatLoss() {
         var configuration = SessionConfiguration()
         configuration.recovery = RecoverySettings(heartbeat: .every5s)
-        let control = RecoveryFakeControl(), data = RecoveryFakeData(), scheduler = RecoveryFakeScheduler()
+        let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = SessionDriver(machine: makeMachine(configuration: configuration), random: FixedRandom(value: 0.5),
                                    control: control, data: data, scheduler: scheduler, clock: { [unowned self] in self.now })
         var trace: [TraceEvent] = []
@@ -520,13 +484,13 @@ final class RecoverySwitchDriverTests: XCTestCase {
             return nil
         }
         XCTAssertEqual(pings, [0x8000_0000, 0x8000_0001, 0x8000_0002])
-        XCTAssertEqual(control.log, ["connect", "authenticate", "disconnect", "connect"])
+        XCTAssertEqual(control.log, ["connect phone-A", "authenticate phone-A", "disconnect", "connect phone-A"])
         XCTAssertEqual(trace.filter { $0 == .heartbeat(interval: 5) }.count, 1)
         XCTAssertEqual(driver.machine.heartbeatLosses, 1)
     }
 
     func testControlDriverTracesOnlyTheControlLabel() {
-        let control = RecoveryFakeControl(), data = RecoveryFakeData(), scheduler = RecoveryFakeScheduler()
+        let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = SessionDriver(machine: makeMachine(), random: FixedRandom(value: 0.5),
                                    control: control, data: data, scheduler: scheduler, clock: { [unowned self] in self.now })
         var trace: [TraceEvent] = []

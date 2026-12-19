@@ -130,9 +130,10 @@ public struct SealedRecordCodec {
             var offset = plaintext.startIndex
             repeat {
                 let end = plaintext.index(offset, offsetBy: min(Self.maximumPlaintext, plaintext.endIndex - offset))
-                let sealed = end - offset + NoiseKK.tagLength
-                output.append(UInt8(sealed >> 8))
-                output.append(UInt8(sealed & 0xFF))
+                // Chunk plus tag is at most 65535, so it fits the two-byte prefix; written big-endian
+                // in one append (two single-byte appends each went through `replaceSubrange`).
+                let prefix = UInt16(end - offset + NoiseKK.tagLength).bigEndian
+                withUnsafeBytes(of: prefix) { output.append(contentsOf: $0) }
                 try link.seal(plaintext[offset..<end], appendingTo: &output)
                 offset = end
             } while offset < plaintext.endIndex

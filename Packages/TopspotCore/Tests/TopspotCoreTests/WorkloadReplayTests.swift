@@ -66,15 +66,8 @@ final class CoordinatorRig {
         case linkFailed(TransportKind, TimeInterval)
     }
 
-    private struct Scheduled {
-        let time: TimeInterval
-        let order: Int
-        let action: Action
-    }
-
     private var queue: [Action] = []
-    private var timers: [Scheduled] = []
-    private var timerOrder = 0
+    private var timers = TimerQueue<Action>()
     private var pendingLinks: [TransportKind: TimeInterval] = [:]
     private var heldAdverts: [ControlMessage] = []
     private var heldAuthentication: PeerID?
@@ -174,8 +167,7 @@ final class CoordinatorRig {
     /// Fires every link event and wake due by `time`, in time order, then sets the clock.
     func advance(to time: TimeInterval) {
         precondition(time >= now, "the fake clock only moves forward")
-        while let index = nextTimer(notAfter: time) {
-            let timer = timers.remove(at: index)
+        while let timer = timers.next(notAfter: time) {
             now = max(now, timer.time)
             queue.append(timer.action)
             pump()
@@ -352,23 +344,7 @@ final class CoordinatorRig {
     }
 
     private func schedule(at time: TimeInterval, _ action: Action) {
-        timerOrder += 1
-        timers.append(Scheduled(time: time, order: timerOrder, action: action))
-    }
-
-    private func nextTimer(notAfter limit: TimeInterval) -> Int? {
-        var best: Int?
-        for (index, timer) in timers.enumerated() where timer.time <= limit {
-            guard let current = best else {
-                best = index
-                continue
-            }
-            let other = timers[current]
-            if timer.time < other.time || (timer.time == other.time && timer.order < other.order) {
-                best = index
-            }
-        }
-        return best
+        timers.schedule(at: time, action)
     }
 
     private func noteTransition() {

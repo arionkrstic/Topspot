@@ -15,10 +15,7 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
     /// silence declared as control loss after a bounded number of intervals (`ControlHeartbeat`).
     /// The control sends none.
     public enum Heartbeat: Int, CaseIterable, Equatable, Hashable, Sendable {
-        case every5s = 5
-        case every15s = 15
-        case every30s = 30
-        case every60s = 60
+        case every5s = 5, every15s = 15, every30s = 30, every60s = 60
 
         public var seconds: TimeInterval { TimeInterval(rawValue) }
     }
@@ -101,9 +98,7 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
     }
 
     public enum ValidationError: Error, Equatable, Sendable {
-        case changesMoreThanOneVariable([Variable])
-        case nonPositiveDuration
-        case durationExceedsLimit
+        case changesMoreThanOneVariable([Variable]), nonPositiveDuration, durationExceedsLimit
     }
 
     /// Thirty minutes: the length of each control and variant run (step 4).

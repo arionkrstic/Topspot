@@ -113,26 +113,18 @@ public struct GatewayDemand: Sendable {
     /// Starts a new series: the next reading produces a baseline report. Call when the client
     /// changes or control is lost; `GatewayMachine` does this itself.
     public mutating func reset() {
-        lastReport = nil
-        lastSentAt = nil
-        lastReadingAt = nil
-        spanStart = nil
-        downloadRunning = false
-        quietReadings = 0
+        (lastReport, lastSentAt, lastReadingAt, spanStart) = (nil, nil, nil, nil)
+        (downloadRunning, quietReadings) = (false, 0)
     }
 
     /// Takes one reading. Returns the report to send, if one is due.
     public mutating func next(_ reading: GatewayDemandReading) -> GatewayDemandReport? {
         let now = reading.time
         guard now.isFinite else { return nil }
-        if let previous = lastReadingAt {
-            if now < previous {
-                // The clock went backwards: nothing measured against it holds.
-                spanStart = nil
-                lastSentAt = nil
-            } else if now - previous > configuration.maximumGap {
-                spanStart = nil
-            }
+        if let previous = lastReadingAt, now < previous || now - previous > configuration.maximumGap {
+            spanStart = nil
+            // The clock went backwards: nothing measured against it holds.
+            if now < previous { lastSentAt = nil }
         }
         lastReadingAt = now
 
@@ -148,11 +140,11 @@ public struct GatewayDemand: Sendable {
         let ageMilliseconds = queued == 0 ? 0 : UInt32(min((age * 1000).rounded(), Double(GatewayDemandReport.maximumAgeMilliseconds)))
         let candidate = GatewayDemandReport(queuedBytes: queued, oldestQueuedAgeMilliseconds: ageMilliseconds,
                                             bytesFromInternet: counter, spanMilliseconds: 0)
-        let quiet = queued == 0 && lastReport.map { counter == $0.bytesFromInternet } == true
-        quietReadings = quiet ? min(quietReadings + 1, configuration.quietReadingsBeforeIdle) : 0
+        let unchangedCounter = lastReport.map { counter == $0.bytesFromInternet } == true
+        quietReadings = queued == 0 && unchangedCounter ? min(quietReadings + 1, configuration.quietReadingsBeforeIdle) : 0
 
         guard shouldSend(candidate, now: now) else {
-            if let last = lastReport, counter == last.bytesFromInternet { spanStart = now }
+            if unchangedCounter { spanStart = now }
             return nil
         }
 
@@ -163,8 +155,7 @@ public struct GatewayDemand: Sendable {
                 span = UInt32(milliseconds)
             }
         }
-        let report = GatewayDemandReport(queuedBytes: candidate.queuedBytes,
-                                         oldestQueuedAgeMilliseconds: candidate.oldestQueuedAgeMilliseconds,
+        let report = GatewayDemandReport(queuedBytes: queued, oldestQueuedAgeMilliseconds: ageMilliseconds,
                                          bytesFromInternet: counter, spanMilliseconds: span)
         downloadRunning = lastReport.map { counter > $0.bytesFromInternet } ?? false
         lastReport = report
@@ -179,12 +170,10 @@ public struct GatewayDemand: Sendable {
             return false
         }
         guard let last = lastReport, let sentAt = lastSentAt else { return true }
-        if candidate.bytesFromInternet != last.bytesFromInternet { return true }
-        if candidate.queuedBytes != last.queuedBytes { return true }
-        if candidate.oldestQueuedAgeMilliseconds != last.oldestQueuedAgeMilliseconds { return true }
-        // The counter stopped: say so once, so the client's rate falls to zero now.
-        if downloadRunning { return true }
-        let live = candidate.queuedBytes > 0
-        return live && now - sentAt >= configuration.heartbeatInterval - configuration.timerSlack
+        // Any change; once more after the counter stops (`downloadRunning`), so the client's
+        // rate falls to zero now; or the heartbeat while something is queued.
+        return candidate.bytesFromInternet != last.bytesFromInternet || candidate.queuedBytes != last.queuedBytes
+            || candidate.oldestQueuedAgeMilliseconds != last.oldestQueuedAgeMilliseconds || downloadRunning
+            || (candidate.queuedBytes > 0 && now - sentAt >= configuration.heartbeatInterval - configuration.timerSlack)
     }
 }

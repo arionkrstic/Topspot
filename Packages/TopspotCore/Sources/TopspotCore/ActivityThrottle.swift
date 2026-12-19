@@ -48,23 +48,17 @@ public struct ActivityThrottle: Sendable {
 
     /// Returns true when `summary` should be pushed now, and records it as pushed.
     public mutating func shouldPush(_ summary: GatewaySummary, now: TimeInterval) -> Bool {
-        guard let last = lastPushed else { return push(summary, now) }
-        if last.clients != summary.clients || last.transport != summary.transport || last.health != summary.health {
-            return push(summary, now)
+        // The first summary and any change of clients, transport or health go out at once.
+        if let last = lastPushed, last.clients == summary.clients, last.transport == summary.transport,
+           last.health == summary.health {
+            guard now - lastPushAt >= minimumInterval, last.throughputBucket != summary.throughputBucket
+                    || last.sessionBytes != summary.sessionBytes else { return false }
         }
-        guard now - lastPushAt >= minimumInterval else { return false }
-        if last.throughputBucket != summary.throughputBucket || last.sessionBytes != summary.sessionBytes {
-            return push(summary, now)
-        }
-        return false
-    }
-
-    /// When the shown data should be marked stale if no update arrives.
-    public func staleDate(now: TimeInterval) -> TimeInterval { now + staleAfter }
-
-    private mutating func push(_ summary: GatewaySummary, _ now: TimeInterval) -> Bool {
         lastPushed = summary
         lastPushAt = now
         return true
     }
+
+    /// When the shown data should be marked stale if no update arrives.
+    public func staleDate(now: TimeInterval) -> TimeInterval { now + staleAfter }
 }

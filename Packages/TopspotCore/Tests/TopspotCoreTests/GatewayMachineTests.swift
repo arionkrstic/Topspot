@@ -3,7 +3,6 @@ import XCTest
 import TopspotCore
 
 final class GatewayMachineTests: XCTestCase {
-    private let mac = PeerID("mac-A")
     private let other = PeerID("mac-B")
 
     /// Started with the control link up, before authentication.

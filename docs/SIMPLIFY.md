@@ -889,3 +889,308 @@ that no attempt outlives its deadline and that each miss stops the attempt on a 
   this worker's files).
 - Risks for the first build: the ternary `effects += bluetooth == .poweredOn ? [connect(…)] :
   scheduleRecovery(…)` and `active.map { [SessionEffect.closeData($0)] } ?? []`.
+
+## P2.3 · Test consolidation, round 2 (worker BB)
+
+2026-12-19, Claude worker BB. Scope: every test file under `Packages/TopspotCore/Tests`. No source
+file was touched. Nothing was compiled or run: this host has no Swift toolchain. The integrator
+must run `swift test` in `Packages/TopspotCore` before relying on it.
+
+### Counts
+
+Counted with `wc -l` over each target's `*.swift` files and `grep -c 'func test'`, before against
+`HEAD`.
+
+| Target | Lines before | Lines after | `func test` before | after |
+| --- | --- | --- | --- | --- |
+| TopspotCoreTests | 10,852 | 10,667 (−185) | 405 | 405 |
+| TopspotSecurityTests | 2,706 | 2,695 (−11) | 106 | 106 |
+| **All test files** | **13,558** | **13,362 (−196)** | **511** | **511** |
+
+No test was removed or renamed, and no test's inputs changed.
+
+### Leftovers from round 1
+
+- **AdversarialTests**: `fixedKey` and `frame` are gone; the call sites use `repeatedKey` and
+  `framed` from TopspotSecurityTests/Support.swift (same 32-byte key, same 2-byte length prefix).
+- **SoakTests**: `SoakRandom` is gone. `SplitMix64` (TopspotCoreTests/Support.swift) now conforms
+  to `RandomSource` and carries `chance`, `unit`, `nextUnit` and a generic `pick`, copied from
+  `SoakRandom` expression for expression: `next` is the same three xor-shift-multiply steps,
+  `below` is `next() % bound` (0 for a non-positive bound), `chance(p)` is `below(100) < p`,
+  `unit` is `Double(next() >> 11) * 0x1p-53`, `nextUnit` returns `unit()`, and `pick` indexes with
+  `below(count)`. Every seed therefore draws the same sequence. FuzzTests dropped its private
+  `chance` and `pick(_: [Data])`, which were the same expressions.
+- **RecoverySettingsTests**: `RecoveryFake*` are gone; `FakeControl`, `FakeData` and
+  `FakeScheduler` move from SessionDriverTests to Support. The shared `FakeControl` logs the peer
+  (`"connect phone-A"`), so one assertion in
+  `testDriverRecordsTheLabelAtSessionStartAndTheHeartbeatLoss` now expects
+  `["connect phone-A", "authenticate phone-A", "disconnect", "connect phone-A"]`. That is the same
+  sequence with the peer named, so the check is stricter, not weaker. `FakeData` now logs too; the
+  recovery tests never read it.
+
+### Other shared helpers (TopspotCoreTests/Support.swift)
+
+- `wakes(_:)`, `sessionWake(_:)` and `gatewayWake(_:)` replace private copies in
+  ControlDeadlineTests (`wakes`), ConnectDeadlineTests (`wakeTimes`) and PowerTests. Three inline
+  closures that filtered wake times (SessionMachineTests twice, SoakRegressionTests once) read
+  `wakes(effects).filter { $0 < limit }.min()` or `.first(where:)`, the same values.
+- `SessionHandling`, a test-only protocol that `SessionMachine` and `TransportCoordinator` adopt
+  with their existing `handle(_:now:)`. Its extension holds `bringUpControl(_:now:)` (Bluetooth
+  on, connect, control connected; returns the last step's effects) and `establishControl`, which
+  moved here from the `SessionMachine` extension unchanged apart from calling `bringUpControl`.
+  Nineteen hand-written copies of these sequences on machines and coordinators now call them,
+  each with the same events, peer and times; where a test asserted on the control-connected
+  effects it now asserts on `bringUpControl`'s result.
+- `onlineMachine(mode:local:configuration:cable:)` is `makeMachine`, an optional cable at t = 0,
+  `establishControl()` and `acceptPendingAndReady()`: the opening of 30 tests in
+  SessionMachineTests, SoakTests, PowerTests and the deadline tests.
+- `coordinatorOnBluetoothInAuto(gatewayFeatures:)` replaces the two private `onBluetoothInAuto`
+  helpers (TransportCoordinatorTests, ControlDeadlineTests) and one inline copy in
+  CandidateDeadlineTests. It is TransportCoordinatorTests' version: it accepts the pending
+  proposal if there is one and reports that proposal's transport ready, then asserts
+  `.online(.bluetooth)` at the caller's line. The other two force-unwrapped the proposal and
+  reported `.bluetooth` ready; with a BLE-only start both are the same, and a missing or different
+  proposal still fails the status assertion.
+- `TimerQueue<Action>` replaces the identical fake-clock timer lists in SoakWorld and
+  CoordinatorRig (earliest time first, ties in scheduling order, same comparison). SoakWorld's
+  per-step check reads it through `contains(where:)`.
+- `mac` (`PeerID("mac-A")`) replaces six identical private properties.
+
+### Security target
+
+- `SteadyRandom` (always 0.5) moves to TopspotSecurityTests/Support.swift; ControlPlaneSimulation's
+  nested `Jitterless`, which was the same, is gone.
+- SecureStreamSessionTests' `exchange` pumps both directions through one nested function instead
+  of two copied loops, client to gateway first, as before.
+
+### Left alone on purpose
+
+- `AdversaryRandom` repeats SplitMix64, but it lives in the security target, which cannot see the
+  core target's Support file. A copy there would save nothing.
+- The trace fixtures in TraceAnalysisTests and TraceReportTests differ by one event.
+- Gateway bring-ups (three copies of start, connect, authenticate), the PowerTests `post` closures
+  and the ControlPlane bring-ups: a helper would cost about as many lines as it saves.
+
+### Risks for the first build
+
+- Retroactive conformances `extension SessionMachine: SessionHandling {}` and
+  `extension TransportCoordinator: SessionHandling {}` depend on both keeping
+  `mutating func handle(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect]`.
+- New module-level names in TopspotCoreTests: `mac`, `wakes`, `sessionWake`, `gatewayWake`,
+  `onlineMachine`, `coordinatorOnBluetoothInAuto`, `SessionHandling`, `TimerQueue`, `FakeControl`,
+  `FakeData`, `FakeScheduler`. In TopspotSecurityTests: `SteadyRandom`. A new file that declares
+  any of these at top level will clash.
+- `timers.contains { timer in … }` in SoakWorld infers `TimerQueue.Entry` from
+  `contains(where:)`.
+- `moved = try pump(&gateway, into: &client, &atClient) || up` in SecureStreamSessionTests.
+
+## P2.3 · Core pass four (worker BA)
+
+2026-12-19, Claude worker BA. Scope: the TopspotCore sources other than SessionMachine, BLEFlow,
+SessionDriver, Trace and TraceReport (other workers held those). No test file was changed and no
+public or `@testable` symbol was renamed, removed or given a new signature; only private helpers
+went. Goal: fewer lines and fewer allocations on per-event paths, with the same effects and effect
+order, wake times, encoded bytes, errors and trace text. Nothing was compiled or run: this host has
+no Swift toolchain. The integrator must run `swift build` and `swift test` in
+`Packages/TopspotCore` before relying on it.
+
+### Line counts
+
+Counted with `wc -l` at the start and end of this pass.
+
+| File | Before | After |
+|---|---|---|
+| RouteJournal.swift | 453 | 438 |
+| DemandMeter.swift | 373 | 358 |
+| GatewayMachine.swift | 387 | 374 |
+| GatewayDemand.swift | 190 | 179 |
+| TransportCoordinator.swift | 271 | 255 |
+| TransportPolicy.swift | 145 | 140 |
+| PeerCandidates.swift | 280 | 269 |
+| BLEFraming.swift | 293 | 266 |
+| ControlMessage.swift | 258 | 265 |
+| RecoverySettings.swift | 248 | 243 |
+| RecoveryExperiment.swift | 190 | 185 |
+| TraceAnalysis.swift | 660 | 658 |
+| KeepAwakePolicy.swift | 33 | 32 |
+| ActivityThrottle.swift | 70 | 64 |
+| ResumeRecord.swift | 50 | 44 |
+| Backoff.swift | 91 | 88 |
+| Heartbeat.swift | 120 | 114 |
+| StatusPresentation, PathClassifier, Transport (unchanged) | 214 | 214 |
+| **Sources in scope** | **4326** | **4186** (−140) |
+
+### Speed and power (P2.2)
+
+- **One JSON encoder and decoder.** `ControlCodec` built a `JSONEncoder` for every control message
+  sent and a `JSONDecoder` for every one received. A new internal `TopspotJSON` holds one sorted-keys
+  encoder and one decoder, made once; `ControlCodec`, `ResumeRecord` and `RouteJournal` use them.
+  Same configuration (`.sortedKeys`, decoder defaults), so the bytes and the accepted inputs are
+  unchanged. Neither object is configured after creation, and `encode`/`decode` keep no state
+  between calls, so sharing them is safe from any thread.
+- **`ResumeRecord.decode`** passes the record's body slice to the decoder instead of copying it
+  into a new `Data` first, as `ControlCodec.decode` already does with `data.dropFirst()`.
+- **`Deadline.earliest`**, called after every machine event, finds the minimum through a lazy
+  `compactMap` instead of building a second array. Same result: same order, same comparison.
+- **`TraceAnalysis`** takes peak queue figures and the recovered count through lazy views instead
+  of temporary arrays; `censoredCount` is `outageCount - recoveredCount` (every outage either
+  recovered or not).
+- **`DemandMeter`** keeps the gateway report and its receive time in one optional pair, so a
+  sample reads one optional instead of two; its quiet check reads the figures it has just computed
+  instead of going back through the measurement.
+
+### What changed and why it is identical
+
+- **`GatewayMachine`.** `controlUp`'s `didSet` now does what every assignment of it was followed
+  by: `authenticated = false` and forgetting what the link learned (client features, the demand
+  series, the last pong), then the existing deadline reset. The three assignments (`controlConnected`,
+  `loseControl`, `dropClient`) each did exactly that right after, so the private
+  `forgetControlLink` is gone. The tick, the accepted proposal and the demand sample build their
+  effect lists in one expression each, in the same order; the refusal is an `if let`.
+- **`GatewayDemand`.** The clock checks are one condition (a gap or a backwards clock clears the
+  span start; only a backwards clock clears the send time). "Counter unchanged since the last
+  report" is computed once and used both for the quiet count and for moving the span start, as
+  both read `lastReport` at the same point. The sent report is built from the same queued bytes
+  and age the candidate was built from; the initializer clamps the same way. `shouldSend` is one
+  `||` chain in the old check order. `reset` uses tuple assignment.
+- **`TransportCoordinator`.** The one-use `takeDemandInput` and `demotionFailed` are inlined
+  (their D1.6 rationale stays as a comment); the policy switch forwards with `where` clauses and
+  every other case returns nothing, as before.
+- **`TransportPolicy.promotionFailed`** maps the backoff delay once: the same retry time is stored
+  and returned, and `infinity`/nil when the budget is spent.
+- **`PeerCandidates`.** A dial updates the picked entry once and stores it, instead of three
+  dictionary writes. A failure clears the in-flight mark, sets the retry time and keeps the entry
+  only if it is still advertised (an unadvertised entry was dropped before, so its retry time was
+  never read). The rejection ring trims in one line.
+- **`ActivityThrottle.shouldPush`.** One condition decides when an unchanged state is held back;
+  every other path pushes. Same three outcomes; the private `push` helper is gone.
+- **`RouteJournal`.** The restore plan reads the observed value before checking readability (a pure
+  dictionary read), so the loop is one `if`/`else` chain in the same order. Route and zone
+  validation are single expressions with the same checks.
+- **`WakePlan.update`.** `guard earliest != requested` already covers "nothing pending": a nil
+  `earliest` clears `requested` and returns nil, exactly as the removed branch did.
+- **`ControlHeartbeat`** `start`/`stop`, `DemandMeter.clearWindow` and `GatewayDemand.reset` set
+  their fields with one tuple assignment each.
+- **`BLEFraming`.** Guards that only throw are on one line; the outbox's control pop is one line.
+  The check order, the slot clearing before each throw and every error case are unchanged.
+- Simple enum cases share a line (`BLEChannel` keeps raw values 0 and 1; `allCases` order and
+  every raw value are unchanged).
+
+### Left alone on purpose
+
+- `StatusPresentation`, `PathClassifier` and `Transport`: one table or one switch per rule already.
+- Hand-written Codable in `CapabilityAdvert`, `GatewayDemandReport` and `RecoverySettings` (see
+  round 1), and every validation range and error case.
+- `PeerCandidates` kept eager `filter` where the closure reads `configuration` or `isEligible`:
+  a lazy filter's closure escapes, and an escaping closure cannot capture `self` in a mutating
+  method.
+- `DemandMeter.record` keeps its two `let` deltas rather than `windowUp &+= delta(...)`, which
+  mixes an inout access with a mutating call on `self` in one expression and could not be checked
+  for exclusivity without a compiler.
+
+### Risks for the first compile
+
+- `GatewayMachine.controlUp`'s `didSet` calls the mutating `demand.reset()` and writes four other
+  stored properties; allowed in a struct, but it is new here.
+- Tuple assignments with `nil` and with an element converted to an optional
+  (`(isRunning, misses, probeAnsweredThisInterval, nextDue) = (true, 0, false, now + interval)`,
+  `(pick.inFlightSince, pick.attempts, pick.retryAt) = (now, pick.attempts + 1, nil)`).
+- `if let gateway` shorthand on a stored tuple property in `DemandMeter.record`.
+- `case .promote where current == .bluetooth:` followed by `case .stay, .promote, .demote:` for
+  exhaustiveness in `TransportCoordinator.observe`.
+- `static let` of `JSONEncoder`/`JSONDecoder` in `TopspotJSON`: fine in Swift 5 mode; if strict
+  concurrency is ever turned on and Foundation's coders are not `Sendable` there, mark the two
+  properties `nonisolated(unsafe)`.
+
+### For the integrator
+
+- `Trace.swift` (not in this worker's files) still builds a sorted-keys `JSONEncoder` per export;
+  it can use `TopspotJSON.encoder`.
+
+## P2 · Network and BLE adapters, two app fixes (worker BC)
+
+Round 5, 2026-12-19, worker BC. Scope: `TopspotNetwork/PeerWiFiLink.swift`, the four files in
+`TopspotBluetooth/`, and three app files for the two defects listed under "Found, not changed" in
+the app third pass. Nothing was compiled or run: this host has no Swift toolchain or Apple SDK, and
+none of these files has ever been built. The power and speed changes are in docs/EFFICIENCY.md
+[Network adapters](EFFICIENCY.md#network-adapters) (N1 to N3).
+
+### Line counts
+
+Counted with `wc -l` at the start and end of this pass.
+
+| File | Before | After |
+|---|---|---|
+| TopspotNetwork/PeerWiFiLink.swift | 743 | 768 |
+| TopspotBluetooth/BLELinkCore.swift | 168 | 230 |
+| TopspotBluetooth/ControlCentral.swift | 383 | 302 |
+| TopspotBluetooth/ControlPeripheral.swift | 300 | 218 |
+| TopspotBluetooth/GATT.swift | 35 | 35 |
+| **Adapters** | **1629** | **1553** (−76) |
+| macOS/ClientController.swift | 896 | 901 |
+| iOS/GatewayView.swift | 293 | 294 |
+| Shared/RecordByteStream.swift | 130 | 136 |
+
+PeerWiFiLink grew by the two power changes (N1 frame tracking, N2 write batching: +45 with their
+comments) and shrank by the listener change below (−20). The BLE adapters lost 101 lines.
+
+### What changed
+
+- **BLE flow API written once.** `BLELinkCore` was a protocol whose extension held the shared
+  pump, with every public flow method written twice as a forwarder (`send`, `canQueueControl`,
+  `sendSealedControl`, `cancelPendingData`, `cutPendingData`, `discardInboundData`,
+  `queuedDataBytes`, `flowMetrics`, `creditMode`, `negotiateCredit`, `receiveSealedCredit`) and
+  the `onMessage`, `onProtocolError`, `onDataSpace`, `sealCredit`, `flow` and `clock` properties
+  declared in both adapters. It is now their `NSObject` base class: it owns those properties and
+  implements those methods once, and `ControlCentral` and `ControlPeripheral` override only
+  `isLinkOpen`, `canWrite` and `write(_:on:)`. Every public name, signature, default and doc
+  contract is unchanged for callers; the per-side wording ("the gateway's reassembly", "the Mac
+  must call") now reads "the peer". The bodies are the old extension bodies, moved: same pump,
+  same checks and order, same calls into `BLEFlowEndpoint`.
+- **Listeners.** `HandshakeListener` became the public base class of `PeerWiFiListener` and
+  `USBDataListener` instead of an object each one held and forwarded to. The three callback
+  forwarders and `stop()` in each are gone (inherited); `PeerWiFiListener.acceptNext()` stays
+  public as an override that calls the base. Same rule, same limits, same generations.
+- **`PendingLinks.cancelAll`** cancels from the dictionary's values without building an array.
+- **Mac pairing (defect, behaviour change on purpose).** A `.store` whose `store.addPaired`
+  throws (the Keychain refused the write) now does what the iPhone does: it sends `.abort` and
+  ends pairing with "Pairing could not be saved on this Mac. Nothing was paired." The phone list,
+  the selected phone and the session driver are left as they were, so no half pairing is used.
+  Before, the error was ignored: the menu said "Paired.", the phone was listed and selected and a
+  driver was built for a key that was never saved, so the pairing vanished at the next launch.
+  The iPhone may already have saved the Mac (its confirmation crossed first); it then lists a Mac
+  that cannot connect until the user pairs again or removes it, the same as the reverse case
+  already present on the iPhone.
+- **iPhone rate text (defect).** `GatewayView.rate` turns a non-finite rate, or one at or above
+  10^18 B/s, into zero instead of trapping in `Int64(_:)`, as the Mac's `MenuView.rate` does. The
+  user sees the iPhone's usual zero text for those values ("Zero KB/s" from `ByteCountFormatter`'s
+  `.file` style), where the app used to crash; every finite rate shows as before (negative still
+  reads as zero, fractions still truncate).
+
+### Why behaviour is identical (adapters)
+
+- BLE: the pump, the sealed-grant staging, the channel-bits check, credit negotiation and the
+  receive dispatch are the same code, moved from a protocol extension into the base class. The
+  flow is now a stored property of the base class instead of a protocol requirement, so there is
+  no witness table or modify accessor in between; no copy is added. Callbacks still run outside
+  any flow access.
+- Listeners: the base class holds the same state the held object did and runs the same code.
+  Closures capture the listener object itself instead of the held core, both weakly.
+- Wire bytes and order (N1, N2, N3): see docs/EFFICIENCY.md. N1 changes only how many bytes a
+  read waits for; N2 only how many `connection.send` calls carry the session's output; N3 only
+  whether a buffer is copied.
+
+### Risks for the first Xcode build
+
+- `public class BLELinkCore: NSObject` with internal `init(clock:)` and internal overridable
+  `isLinkOpen`, `canWrite`, `write(_:on:)`; the overrides must stay in the class bodies (Swift
+  does not allow overriding a non-`@objc` member from an extension).
+- `public override func acceptNext()` raising the access of an internal base method (allowed).
+- `try run(NWListener(using:on:), generation:)` in `USBDataListener.start`.
+- `waiting = (waiting.sends + 1, waiting.bytes + bytes.count)` and `waiting = (0, 0)`: an
+  unlabeled tuple assigned to a labeled tuple property.
+- `let all = links.values; links = [:]` in `PendingLinks.cancelAll` keeps the old storage alive
+  through the values view, as intended.
+- `RecordByteStream` now hands the mux the delivered `Data` itself when a read takes all of it.
+  Records come from `ChaChaPoly.open` and start at index 0; a caller that ever delivered a slice
+  would pass a non-zero `startIndex` on to the mux, which indexes from `startIndex`.

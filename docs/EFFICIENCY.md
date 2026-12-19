@@ -12,6 +12,7 @@ What is proven, as of 2026-12-19:
 | [Wakeups](#wakeups) (P2.2) | `TopspotCore` machines; `WakeTimer` in both apps (P2.3) | Core logic in Linux CI (`PowerTests`, `SoakTests`); app code not compiled | Nothing; counts are computed from the logic |
 | [Apps](#apps) (P2.5) | `Topspot/` | Not compiled | Nothing; counts are computed from the code |
 | [Radio](#radio) (P2.4) | `TopspotBluetooth` (empty off Apple platforms), `GatewayController` | Not compiled | Nothing; expectations from Apple's documented behaviour |
+| [Network adapters](#network-adapters) (worker BC) | `TopspotNetwork` `SecureConnection`, `RecordByteStream` | Not compiled | Nothing; counts are computed from the code |
 
 ## Data path
 
@@ -69,6 +70,34 @@ Topspot cannot remove these allocations within swift-crypto's public API. Sealin
 | 13 | `CipherState.nonce` | 12 zero bytes in `Data`, eight checked subscript writes. | Three `UInt32` words on the stack, copied once. | A few tens of nanoseconds per seal and open. Small. |
 | 14 | `SealedRecordCodec.encode` | Two placeholder bytes, length patched after sealing. | Length (chunk plus 16-byte tag, always so for ChaCha20-Poly1305) written before sealing. | Two checked writes fewer per record, less code. |
 | 15 | `SecureControlInitiator`/`Responder` | `Data(bytes.dropFirst())` copied every incoming control message; `Data([kind]) + sealed` every outgoing one. | The body is a view; the sealed message is appended after the kind byte (`NoiseTransport.sealedEnvelope`). | One copy and one allocation fewer per control message each way. |
+
+### P2.1 second pass (2026-12-19, not compiled)
+
+A second read of every per-record step in `Noise.swift`, `SecureDataLink.swift`, `SecureStreamSession.swift` and `SecureControl.swift`, against swift-crypto 3.15.1 (`ChaChaPoly.swift`, `ChaChaPoly_boring.swift`, `BoringSSLAEAD.swift`, `Nonces.swift`) and swift-foundation `release/6.2` (`Data.swift`). Most of the usual suspects were already gone after #5 to #15; what was left is small:
+
+| # | Where | Before | After | Expected effect |
+|---|---|---|---|---|
+| 16 | `SealedRecordCodec.encode` | The length prefix as two single-byte appends; `Data` has no single-byte append of its own, so each went `append` → `insert` → `replaceSubrange` with a `CollectionOfOne`. | The prefix as one `UInt16`, big-endian, appended from its bytes in one call. | One generic replace path fewer per record: tens of nanoseconds against about 5.6 µs for a 64 B record. Within runner noise. |
+| 17 | `NoiseTransport.sealedEnvelope` (every control message and BLE credit grant, both apps) | `Data([kind])` (an array literal, then a one-byte inline `Data`), then the sealed bytes appended: the inline value moved to a heap storage sized for one byte, which then grew with headroom (a `malloc` and a `realloc`). | `Data(capacity:)` at the final size (kind, message, tag; capped at 1 + 65535, so an oversized message that `seal` refuses reserves no more than the largest valid one), then the kind byte and the sealed bytes. | One exact allocation instead of the array, a small `malloc` and a `realloc`. A few percent on `control seal+receive 16 B` at most. |
+| 18 | `CipherState.init(key:testingNonce:)` | - | An internal initializer that starts the counter elsewhere than zero, used only by `DataPathAllocationTests` to reach the exhaustion bound. Production ciphers still start at zero through `init(key:)`. | None at run time. |
+
+Why the output is identical: #16 writes the same two bytes (high then low of the same value, which is at most 65535: a chunk of at most 65519 bytes plus the 16-byte tag), and `UInt16(_:)` traps on exactly the values on which the old `UInt8(sealed >> 8)` did, which never occur; the prefix is still written before sealing and removed with the rest of the send if sealing throws. #17 produces the same bytes starting at index 0; capacity is not observable. Neither touches a key, nonce, associated data or the order of the checks, and `seal` still refuses an oversized message before anything is sealed or the counter moves. `DataPathAllocationTests` pins the bytes (below).
+
+Looked at and kept, with the reason:
+
+- **Nonce.** Already three `UInt32` words on the stack and one copy (#13). swift-crypto's `ChaChaPoly.Nonce` keeps a private `Data` and has no way to update it in place, so one 12-byte inline nonce per record is the floor.
+- **Opening through `SealedBox(combined:)`.** That initializer is `@inlinable` and does `Data(combined)`, which always copies (swift-foundation's `Data.init<S: Sequence>` has no fast path for a `Data` argument): two whole-record copies and two allocations. The current `SealedBox(nonce:ciphertext:tag:)` copies the record once into a buffer that starts as the 12-byte inline nonce and grows once with headroom that also takes the tag. Kept.
+- **Sealing.** Ciphertext and tag are already appended in one copy (#12). swift-crypto's own `malloc`s, its `Data(nonce) + ciphertext + tag` and the per-call `AEADContext` (the key schedule) sit behind its public API; `SymmetricKey` is built once per direction.
+- **`[UInt8]` and `Data` conversions.** None left per record; the remaining ones (`readFirst`, `readSecond`, `frame`) run once per handshake.
+- **Repeated length checks.** The codec's `length >= 16`, `NoiseTransport`'s bound, `CipherState`'s `count >= 16` and the counter guard each guard a separate entry point and cost nanoseconds. Kept.
+- **`SecureStreamSession.send` copying the codec out of `phase`.** No buffer is written while both references exist, so nothing is copied, only retained. Writing the codec back only on success is what leaves the send counter unchanged when a multi-record send fails; the `phase = .failed` trick of #3 would lose that. Kept.
+- **16 KiB records.** Still the owner's decision ([P2.2 (b)](#p22-where-a-sealed-records-time-goes-linux)); not done.
+
+Tests (`Tests/TopspotSecurityTests/DataPathAllocationTests.swift`, 12 tests, `@testable`): known answers for codec records at counters 0 to 2 and the reverse direction, appending after existing bytes, a two-record send (prefixes `ffff` and `03f8`, SHA-256 of all 66,555 bytes) read back in 1448-byte reads, 512 records of 0 to 96 bytes (SHA-256 of the 32,847-byte stream) read back in 1001-byte reads, a whole `SecureStreamSession` transcript over USB with fixed identities and ephemerals (both handshake messages, the key confirmation, one record each way), the control envelope (handshake bytes, two sealed messages, an oversized one refused without spending a counter, the largest one that fits), the nonce layout at nine counter values up to 2^64 - 1, a fixed-key cipher at counters 0, 1 and 2^64 - 2 with `nonceExhausted` after it on both ends, and the codec at that bound leaving the caller's buffer untouched. Also round trips with tampering and truncation for control and data, and the codec failing closed. Expected values come from an independent Python reference of Noise KK on pyca `cryptography` 50.0.1, which first reproduced all six vectors of `NoiseTests.testMatchesIndependentImplementationVectors`; the `pong` record equals that test's vector, since handshake payloads change the hash but not the transport keys.
+
+New benchmark rows (`topspot-bench`; existing names and columns unchanged): `noise seal` and `noise seal+open` at 16384 B, `noise open` at 64, 16384 and 65519 B, and `control seal+receive` at 16 and 1024 B. `noise open` opens one sealed message per round with a fresh copy of the receiving end (a few reference-count operations), so nothing is ever sealed twice under one nonce.
+
+What the next A/B run should show: no `faster` or `slower` flag on the existing rows (#16 is far below the 10% threshold); `control seal+receive` new on both sides (bench-ab copies HEAD's benchmark into the base build) and, if anything, a few percent faster at 16 B; `noise open` close to `noise seal+open` minus `noise seal` at each size, and the 16384 B rows placing the per-byte jump of (b) between 16 KiB and 64 KiB without the codec in the way. A flagged slowdown on any codec or stream row would mean #16 cost more than it saved: revert it.
 
 ## Wakeups
 
@@ -173,6 +202,23 @@ Not changed, with the reason: advertisement content (the service UUID alone, no 
 
 Integration state: R6's app line, the privacy policy's advertising sentence and D27 are applied. Kept: `central.stopScanning()` before `central.connect(device)` in `ClientController.connectGateway(_:)`, because `ControlCentral.connect` returns early without stopping the scan when it cannot retrieve the peripheral. Open: a line on the iPhone pairing screen that another Mac can pair after the connected one disconnects (optional).
 
+## Network adapters
+
+Worker BC, 2026-12-19: `SecureConnection` in `PeerWiFiLink.swift` (peer Wi-Fi and USB data links), `Topspot/Shared/RecordByteStream.swift` (link to mux, every data link) and a review of the BLE adapters. Nothing was compiled or measured. In every item the bytes on the wire and their order are unchanged: the session seals and opens exactly the same bytes, and only the number of calls, wakes and copies that carry them changes. TCP segment boundaries may differ; they carry no meaning in the protocol.
+
+| # | Change | Where | Expected effect | How a device check confirms it |
+|---|---|---|---|---|
+| N1 | Reads are sized to the frame. Every frame on the wire, handshake message or sealed record, is `[length:2][body]`; `receive(minimumIncompleteLength:)` now asks for the rest of the current frame (2 at a frame boundary, 1 after a split length prefix) instead of 1. `maximumLength` stays 64 KiB, so a read still takes several records when they are there. | `SecureConnection.receive`, `track` | One callback per record instead of one per arriving chunk. A 16 KiB mux record over 1,448-byte segments could take up to 12 callbacks, each a main-queue block, a `session.receive` and a reassembly append; now one. Worst case per MB received: about 724 callbacks before, about 64 after (fewer when records arrive together). A read that starts on a record boundary is opened straight from the read, so a record also skips the codec's tail buffer (one copy in and one out). Failure timing is the same: each length prefix reaches the session in the read that completes it, so an oversized handshake frame or a record shorter than 16 bytes fails at once; a ready deadline still fails a link whose handshake frame is incomplete. | Count `receive` callbacks per MB (a signpost or counter in a test build) during a 100 MB peer Wi-Fi download, before and after; Instruments Energy Log and Time Profiler on the Mac app's main thread (fewer wakes, less time in `receive`). Throughput equal or higher. |
+| N2 | Writes coalesce while one is with the stack. A record sealed while a `connection.send` has not yet reported `.contentProcessed` waits in the session's output and goes out with any others in one write when that completes; at 64 KiB of held plaintext it goes at once anyway (`batchLimit`), so a bulk transfer keeps the stack fed and a write stays small. With nothing in flight a record goes at once, as before. `close()` hands held records over before the cancel, as each was before; only app sends are ever held, so a rejected path still never gets handshake message 1. | `SecureConnection.send`, `flush`, `close` | Under load, fewer `connection.send` calls and fewer `.contentProcessed` completions (each a main-queue block). Small records (mux window updates and acknowledgements, about 40 to 60 bytes sealed) share a segment instead of each going out alone under `noDelay`, so fewer packets and less airtime on AWDL. Cost: a record held behind a write waits until that write's completion runs on the main queue, normally well under a millisecond; a lone record (a ping, a keystroke) is never held. | Packets per MB on the Mac's `awdl0` (`tcpdump -i awdl0`) and sends per MB during a download with many parallel small streams, before and after; the round trip of a small request through the proxy (p50 and p99) must not grow. |
+| N3 | No copies between the link and the mux. A record delivered into an empty buffer is kept as is, and a read that takes everything gets the buffer itself; only a partial read copies. Before, every received byte was copied twice on the main queue (appended to `pending`, then copied out by `prefix`) before the mux copied it into its own buffer. | `RecordByteStream.deliver`, `drainLocked` | Two fewer copies of every byte received over peer Wi-Fi, USB and BLE data, on both ends. | Time Profiler during a sustained download: memmove time under `RecordByteStream` drops to near zero. |
+
+Looked at and left alone:
+
+- **`.contentProcessed` per write.** `.idempotent` would drop the completion block, but a send error would then be seen only if the connection's state also failed. Kept, one per write (fewer writes since N2).
+- **Queue hops.** Each link runs on its owner's queue (`.main` in both apps), and `RecordByteStream` moves each mux write to the main queue with its own `DispatchQueue.main.async`. Folding a burst of those into one block saves block allocations but not thread wakes (libdispatch wakes the main thread when its queue goes from empty to non-empty), and it would reorder a mux record against another main-queue sender on the same link (the Mac's resume reply has its own `main.async`). Running a link and its crypto on its own serial queue would take sealing off the main thread, but both controllers touch `dataLinks` and the streams on the main queue; that is an app restructuring to make only if a profile shows the main thread is the limit.
+- **Timers that fire after being cancelled.** A `DispatchWorkItem` scheduled with `asyncAfter` still wakes its queue when cancelled: the ready deadline (10 s), a listener attempt's limit (6 s), the non-peer interface read (1 s) and the dialer's re-evaluations. That is three to five main-queue wakes per link set-up, a few an hour even when Auto opens and closes peer Wi-Fi. Not worth new timer code; if traces show frequent link churn, use a `DispatchSourceTimer` and cancel it.
+- **BLE adapters.** Per fragment they already do the minimum: one `canSendWriteWithoutResponse` check and one write, at the negotiated MTU (R5), received values passed on without a copy, no timers or retries (readiness callbacks drive the pump). `updateValue(_:for:onSubscribedCentrals: [client])` builds a one-element array per fragment and stays: nil would send to every subscribed central, including refused ones. The adapters were compressed only (docs/SIMPLIFY.md).
+
 ## Measurements
 
 ### Benchmark
@@ -184,12 +230,14 @@ swift run -c release --package-path Packages/TopspotCore topspot-bench          
 swift run -c release --package-path Packages/TopspotCore topspot-bench 1         # 1 s per case
 ```
 
-Payloads are a fixed byte pattern; keys are fresh per run, which does not change the work per record. Each case runs one untimed warm-up round, repeats until its time is spent, checks that every byte arrived (exit 1 if not) and prints one row: `records` counted in the timed rounds, `records/s`, and `MB/s` of payload (10^6 bytes per second). About five seconds at the default.
+Payloads are a fixed byte pattern; keys are fresh per run, which does not change the work per record. Each case runs one untimed warm-up round, repeats until its time is spent, checks that every byte arrived (exit 1 if not) and prints one row: `records` counted in the timed rounds, `records/s`, and `MB/s` of payload (10^6 bytes per second). About seven seconds at the default.
 
 | Case | Parameter | One round |
 |---|---|---|
 | `timer overhead` | - | An empty round: the harness cost (one clock read and the loop), to subtract from small-record rows. MB/s is 0. |
-| `noise seal`, `noise seal+open` | 64 B, 65519 B | `NoiseTransport.seal`, or `seal` then `open`, without framing. |
+| `noise seal`, `noise seal+open` | 64 B, 16384 B, 65519 B | `NoiseTransport.seal`, or `seal` then `open`, without framing. |
+| `noise open` | 64 B, 16384 B, 65519 B | `NoiseTransport.open` alone: one message sealed once, opened each round by a fresh copy of the receiving end (same counter, nothing sealed twice). |
+| `control seal+receive` | 16 B, 1024 B | `SecureControlInitiator.seal` then `SecureControlResponder.receive`: one `[kind][sealed]` control message, the path of BLE control messages and credit grants. |
 | `codec encode+decode` | 64 B, 1 KiB, 16 KiB, 65519 B (largest record) | `SealedRecordCodec.encode` on one link end, `decode` on the other: one record. |
 | `stream send+receive` | bytes / read size | `SecureStreamSession.send`, `takeOutput`, then `receive` in reads of that size (`all`: one read): 1 KiB and 64 KiB in one read, 64 KiB in 1448-byte reads (a TCP segment), 256 KiB in 16 KiB reads. |
 | `ble fragment+reassemble` | write length 20, 185, 512 | One 4 KiB data message through `BLEFragmenter` and `BLEReassembler`; records are fragments. |
@@ -229,6 +277,8 @@ GitHub-hosted ubuntu-latest, swift:6.2-noble container, release build, 0.5 s per
 New rows at ceb1bd6: noise seal 64 B 36.95 MB/s (577k/s), 65519 B 1332.83 MB/s; noise seal+open 64 B 18.33 MB/s, 65519 B 669.61 MB/s; timer overhead about 36 ns per round.
 
 Reading: the BLE rows rose about 30% with no Linux-compiled BLE change between these commits, so the second run landed on a faster runner. Only the two multi-read stream rows (+50%, +56%) gained clearly beyond that, which fits the partial-record reservation (#11); the codec and single-read stream rows show no clear gain beyond runner variance. At dfc89ae one 65519-byte record (417 MB/s) was slower than one 16 KiB record (748 MB/s), see (b). Seal alone is about twice as fast as seal+open at both sizes, so opening costs about as much as sealing, and most of the 64 B cost is inside swift-crypto.
+
+First same-runner comparison (P2.6), run 50459617645: base 59ba374 against HEAD 24be9b6, a commit that changed only the CI workflow, so it measures the tool's own noise. Every case stayed within ±6.4% (largest: ble fragment+reassemble w=512 +6.4%, spread 8% on the base side), the timer-overhead control moved +0.1%, and no case was flagged. The step took about 3 minutes (two release builds of about 60 s each plus the runs), and the whole job about 5 minutes. A flag on a later commit therefore means a real change of more than 10% on that runner.
 
 To fill from real runs, with commit, machine and toolchain per column. "Before" is the P2.1 parent with the same benchmark source; Linux CI "after" is the dfc89ae column above.
 

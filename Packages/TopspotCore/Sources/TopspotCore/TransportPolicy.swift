@@ -50,9 +50,7 @@ public enum PolicyRecommendation: Equatable, Sendable {
 }
 
 public enum PromotionCause: Equatable, Sendable {
-    case sustainedDemand
-    case queueBacklog
-    case interactiveLatency
+    case sustainedDemand, queueBacklog, interactiveLatency
 }
 
 /// Demand-driven choice between BLE and peer Wi-Fi in Auto mode. Hard link failures
@@ -93,12 +91,9 @@ public struct TransportPolicy: Sendable {
     @discardableResult
     public mutating func promotionFailed<R: RandomSource>(at time: TimeInterval, random: inout R) -> TimeInterval? {
         highSince = nil
-        guard let delay = promotionBackoff.nextDelay(using: &random) else {
-            promotionRetryNotBefore = .infinity
-            return nil
-        }
-        promotionRetryNotBefore = time + delay
-        return promotionRetryNotBefore
+        let retry = promotionBackoff.nextDelay(using: &random).map { time + $0 }
+        promotionRetryNotBefore = retry ?? .infinity
+        return retry
     }
 
     /// When a demand-based demotion falls due if demand stays low (P2.2): peer Wi-Fi is active

@@ -9,15 +9,12 @@ import Foundation
 
 /// The address family of a journaled route.
 public enum JournalFamily: String, Codable, Hashable, Sendable {
-    case ipv4
-    case ipv6
+    case ipv4, ipv6
 }
 
 /// Which proxy setting of a network service Topspot changed.
 public enum JournalProxyKind: String, Codable, Hashable, Sendable {
-    case socks
-    case web
-    case secureWeb
+    case socks, web, secureWeb
 }
 
 /// One piece of network state Topspot may own: what was changed, not its value.
@@ -174,13 +171,8 @@ public struct RestorePlan: Equatable, Sendable {
 }
 
 public enum RouteJournalError: Error, Equatable, Sendable {
-    case malformed
-    case unsupportedVersion(Int)
-    case tooManyEntries(Int)
-    case sequenceNotIncreasing(UInt64)
-    case invalidTarget(UInt64)
-    case valueMismatch(UInt64)
-    case invalidValue(UInt64)
+    case malformed, unsupportedVersion(Int), tooManyEntries(Int)
+    case sequenceNotIncreasing(UInt64), invalidTarget(UInt64), valueMismatch(UInt64), invalidValue(UInt64)
 }
 
 /// The record of network state Topspot changed. Write-ahead: the adapter records
@@ -236,14 +228,12 @@ public struct RouteJournal: Equatable, Sendable {
     }
 
     public func encode() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(Wire(format: Self.format, version: Self.formatVersion, policy: policy, entries: entries))
+        try TopspotJSON.encoder.encode(Wire(format: Self.format, version: Self.formatVersion, policy: policy, entries: entries))
     }
 
     /// Reads a persisted journal, checking every entry as `record` does.
     public static func decode(_ data: Data) throws -> RouteJournal {
-        let decoder = JSONDecoder()
+        let decoder = TopspotJSON.decoder
         guard let header = try? decoder.decode(Header.self, from: data), header.format == format else {
             throw RouteJournalError.malformed
         }
@@ -306,12 +296,10 @@ public struct RouteJournal: Equatable, Sendable {
         }
         for ownership in owned {
             let target = ownership.target
+            let current = observed.values[target]
             if observed.unreadable.contains(target) {
                 plan.unresolved.append(target)
-                continue
-            }
-            let current = observed.values[target]
-            if current == ownership.restoreTo {
+            } else if current == ownership.restoreTo {
                 plan.alreadyRestored.append(target)
             } else if current == ownership.applied {
                 plan.steps.append(RestoreStep(target: target, expectedCurrent: current, restoreTo: ownership.restoreTo))
@@ -362,9 +350,8 @@ public struct RouteJournal: Equatable, Sendable {
         switch value {
         case .route(let route):
             guard case .route(let family, _) = target, route.gateway != nil || route.interface != nil else { return false }
-            if let gateway = route.gateway, !AddressSyntax.isAddress(gateway, family: family, allowZone: true) { return false }
-            if let interface = route.interface, !AddressSyntax.isInterfaceName(interface) { return false }
-            return true
+            return (route.gateway.map { AddressSyntax.isAddress($0, family: family, allowZone: true) } ?? true)
+                && (route.interface.map(AddressSyntax.isInterfaceName) ?? true)
         case .resolvers(let servers):
             return servers.count <= maximumResolvers && servers.allSatisfy {
                 AddressSyntax.isAddress($0, family: .ipv4, allowZone: false) || AddressSyntax.isAddress($0, family: .ipv6, allowZone: true)
@@ -412,9 +399,7 @@ enum AddressSyntax {
     static func isAddress(_ text: String, family: JournalFamily, allowZone: Bool) -> Bool {
         let parts = text.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         guard let address = parts.first else { return false }
-        if parts.count == 2 {
-            guard allowZone, family == .ipv6, isInterfaceName(parts[1]) else { return false }
-        }
+        if parts.count == 2, !(allowZone && family == .ipv6 && isInterfaceName(parts[1])) { return false }
         return family == .ipv4 ? isIPv4(address) : isIPv6(address)
     }
 

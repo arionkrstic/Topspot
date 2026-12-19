@@ -53,8 +53,7 @@ public enum TraceAnalysis {
 
     /// How a client status counts for outage accounting.
     public enum StatusClass: Equatable, Sendable {
-        case online
-        case notOnline
+        case online, notOnline
         /// The session was stopped by the user; neither online nor an outage.
         case stopped
     }
@@ -75,8 +74,7 @@ public enum TraceAnalysis {
     }
 
     public enum OutageEnd: String, Equatable, Sendable {
-        case recovered
-        case stoppedByUser
+        case recovered, stoppedByUser
         /// Still out when observation ended: a censored sample, not a reconnect time.
         case observationEnded
     }
@@ -142,8 +140,8 @@ public enum TraceAnalysis {
         public let timeline: [AlignedEntry]
 
         public var outageCount: Int { outages.count }
-        public var recoveredCount: Int { outages.filter { $0.endReason == .recovered }.count }
-        public var censoredCount: Int { outages.filter { $0.endReason != .recovered }.count }
+        public var recoveredCount: Int { outages.lazy.filter { $0.endReason == .recovered }.count }
+        public var censoredCount: Int { outageCount - recoveredCount }
     }
 
     // MARK: - Parsing and alignment
@@ -611,8 +609,8 @@ extension TraceAnalysis {
                            controlBytesSent: sum(all) { $0.grants?.controlBytesSent ?? 0 },
                            controlBytesReceived: sum(all) { $0.grants?.controlBytesReceived ?? 0 },
                            creditStalls: sum(all) { $0.stalls },
-                           peakQueuedBytes: points.map { $0.flow.queued }.max() ?? 0,
-                           peakOldestQueuedAge: points.map { $0.flow.oldestQueuedAge }.max() ?? 0,
+                           peakQueuedBytes: points.lazy.map { $0.flow.queued }.max() ?? 0,
+                           peakOldestQueuedAge: points.lazy.map { $0.flow.oldestQueuedAge }.max() ?? 0,
                            runs: runs, paths: paths)
     }
 
@@ -654,7 +652,7 @@ extension TraceAnalysis {
                           controlBytesSent: grants { $0.controlBytesSent },
                           controlBytesReceived: grants { $0.controlBytesReceived },
                           creditStalls: sum(run) { $0.stalls },
-                          peakQueuedBytes: window.map { $0.flow.queued }.max() ?? 0,
-                          peakOldestQueuedAge: window.map { $0.flow.oldestQueuedAge }.max() ?? 0)
+                          peakQueuedBytes: window.lazy.map { $0.flow.queued }.max() ?? 0,
+                          peakOldestQueuedAge: window.lazy.map { $0.flow.oldestQueuedAge }.max() ?? 0)
     }
 }

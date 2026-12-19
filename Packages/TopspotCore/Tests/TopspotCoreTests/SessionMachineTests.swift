@@ -40,9 +40,7 @@ final class SessionMachineTests: XCTestCase {
         XCTAssertEqual(machine.status, .stopped)
 
         // Even with control up, a cable before authentication and agreement is refused.
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 1)
-        _ = machine.handle(.userConnect(phone), now: 1)
-        _ = machine.handle(.controlConnected(phone), now: 1)
+        machine.bringUpControl(now: 1)
         XCTAssertEqual(machine.handle(.dataReady(.usb), now: 2), [.closeData(.usb)])
         XCTAssertEqual(machine.status, .authenticating)
     }
@@ -57,9 +55,7 @@ final class SessionMachineTests: XCTestCase {
 
     func testAuthenticationOfAnotherPeerIsIgnored() {
         var machine = makeMachine()
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        _ = machine.handle(.controlConnected(phone), now: 0)
+        machine.bringUpControl()
         XCTAssertEqual(machine.handle(.peerAuthenticated(stranger), now: 0), [])
         XCTAssertFalse(machine.authorized)
         // Messages before authentication do nothing.
@@ -69,9 +65,7 @@ final class SessionMachineTests: XCTestCase {
 
     func testFailedAuthenticationEndsSessionAndRequiresPairing() {
         var machine = makeMachine()
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        _ = machine.handle(.controlConnected(phone), now: 0)
+        machine.bringUpControl()
         XCTAssertEqual(machine.handle(.peerAuthenticationFailed(phone), now: 0), [.disconnectControl])
         XCTAssertEqual(machine.status, .authenticationRequired)
         XCTAssertEqual(machine.handle(.tick, now: 100), [])
@@ -93,9 +87,7 @@ final class SessionMachineTests: XCTestCase {
 
     func testControlAloneIsNotInternet() {
         var machine = makeMachine()
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        _ = machine.handle(.controlConnected(phone), now: 0)
+        machine.bringUpControl()
         _ = machine.handle(.peerAuthenticated(phone), now: 0)
         XCTAssertEqual(machine.status, .controlConnected)
         XCTAssertFalse(machine.status.hasInternet)
@@ -137,9 +129,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testNoCellularIsReportedOffline() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         _ = machine.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: false))), now: 3)
         XCTAssertEqual(machine.status, .offline(.noCellular))
         XCTAssertFalse(machine.status.hasInternet)
@@ -161,9 +151,7 @@ final class SessionMachineTests: XCTestCase {
     func testExplicitUSBWorksOnlyAfterAuthorization() {
         var machine = makeMachine(mode: .usbOnly)
         _ = machine.handle(.usbAttachment(true), now: 0)
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        _ = machine.handle(.controlConnected(phone), now: 0)
+        machine.bringUpControl()
         XCTAssertNil(machine.pendingProposal, "nothing proposed before authentication")
         _ = machine.handle(.peerAuthenticated(phone), now: 0)
         let effects = machine.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything))), now: 0)
@@ -183,10 +171,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testUSBDetachInUSBOnlyGoesOfflineWithoutWirelessFallback() {
-        var machine = makeMachine(mode: .usbOnly)
-        _ = machine.handle(.usbAttachment(true), now: 0)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(mode: .usbOnly, cable: true)
         let effects = machine.handle(.usbAttachment(false), now: 4)
         XCTAssertTrue(proposals(effects).isEmpty, "manual USB must not silently move to wireless")
         XCTAssertEqual(machine.status, .offline(.cableDetached))
@@ -209,9 +194,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testManualModeIsNotOverriddenWhenUnavailable() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         // USB only without a cable: stop using Wi-Fi and say why, rather than keep it silently.
         let effects = machine.handle(.userSelectMode(.usbOnly), now: 3)
         XCTAssertTrue(effects.contains(.closeData(.peerWiFi)))
@@ -221,9 +204,7 @@ final class SessionMachineTests: XCTestCase {
     // MARK: Adaptive moves
 
     func testNegligibleDemandMigratesToBLEMakeBeforeBreak() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         let proposal = machine.handle(.policyRecommends(.bluetooth), now: 100)
         XCTAssertEqual(proposals(proposal).map(\.transport), [.bluetooth])
         XCTAssertEqual(machine.active, .peerWiFi, "old path keeps carrying data during negotiation")
@@ -233,9 +214,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testRenewedDemandPromotesBackToPeerWiFi() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         _ = machine.handle(.policyRecommends(.bluetooth), now: 100)
         machine.acceptPendingAndReady(now: 101)
         let effects = machine.handle(.policyRecommends(.peerWiFi), now: 200)
@@ -245,16 +224,12 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testPolicyCannotMoveAManualSelection() {
-        var machine = makeMachine(mode: .peerWiFiOnly)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(mode: .peerWiFiOnly)
         XCTAssertEqual(machine.handle(.policyRecommends(.bluetooth), now: 100), [])
     }
 
     func testPeerWiFiFailureFallsBackToBLEImmediately() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         let effects = machine.handle(.dataFailed(.peerWiFi), now: 10)
         XCTAssertEqual(proposals(effects).map(\.transport), [.bluetooth])
         // The only wake is the proposal's own answer deadline (D1.6), not a retry timer.
@@ -266,9 +241,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testFailedTransitionKeepsWorkingPath() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         _ = machine.handle(.policyRecommends(.bluetooth), now: 100)
         let proposal = machine.pendingProposal!
         _ = machine.handle(.received(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))), now: 100)
@@ -284,9 +257,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testAllTransportsFailingIsOfflineWithBoundedRetry() {
-        var machine = makeMachine(local: [.peerWiFi])
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(local: [.peerWiFi])
         let effects = machine.handle(.dataFailed(.peerWiFi), now: 10)
         XCTAssertEqual(machine.status, .offline(.dataPathFailed(.peerWiFi)))
         guard case .wake(let at)? = effects.last else { return XCTFail("expected a retry wake, got \(effects)") }
@@ -301,9 +272,7 @@ final class SessionMachineTests: XCTestCase {
     func testControlLossFreezesChangesAndBoundsLiveTraffic() {
         var config = SessionConfiguration()
         config.controlLossGrace = 30
-        var machine = makeMachine(configuration: config)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(configuration: config)
 
         let lost = machine.handle(.controlLost, now: 50)
         // P2.2: one wake, for the earliest deadline: the recovery attempt at 51, before the grace
@@ -321,9 +290,7 @@ final class SessionMachineTests: XCTestCase {
         var config = SessionConfiguration()
         config.controlLossGrace = 30
         config.controlRecoveryAttempts = 100
-        var machine = makeMachine(configuration: config)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(configuration: config)
         _ = machine.handle(.bluetoothChanged(.poweredOff), now: 50)
         let effects = machine.handle(.tick, now: 80)
         XCTAssertTrue(effects.contains(.closeData(.peerWiFi)))
@@ -335,14 +302,12 @@ final class SessionMachineTests: XCTestCase {
         var config = SessionConfiguration()
         config.controlRecoveryAttempts = 2
         config.controlLossGrace = 1000
-        var machine = makeMachine(configuration: config)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(configuration: config)
         var effects = machine.handle(.controlLost, now: 0)
         var connects = 0
         var now: TimeInterval = 0
         for _ in 0..<10 {
-            guard let wake = effects.compactMap({ e -> TimeInterval? in if case .wake(let at) = e, at < 1000 { return at }; return nil }).min() else { break }
+            guard let wake = wakes(effects).filter({ $0 < 1000 }).min() else { break }
             now = wake
             effects = machine.handle(.tick, now: now)
             if effects.contains(.connectControl(phone)) {
@@ -356,11 +321,9 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testControlRecoveryKeepsSessionAndAppliesModeChosenWhileDown() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         let lost = machine.handle(.controlLost, now: 10)
-        guard let wake = lost.compactMap({ e -> TimeInterval? in if case .wake(let at) = e, at < 40 { return at }; return nil }).first else {
+        guard let wake = wakes(lost).first(where: { $0 < 40 }) else {
             return XCTFail("expected a recovery wake")
         }
         _ = machine.handle(.userSelectMode(.bluetoothOnly), now: 10.5)
@@ -376,9 +339,7 @@ final class SessionMachineTests: XCTestCase {
     // MARK: Stop and revoke
 
     func testUserDisconnectStopsFurtherReconnection() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         XCTAssertEqual(machine.handle(.userDisconnect, now: 5), [.send(.goodbye), .closeData(.peerWiFi), .disconnectControl])
         XCTAssertEqual(machine.status, .stopped)
         XCTAssertEqual(machine.handle(.controlLost, now: 6), [])
@@ -389,9 +350,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testRevocationEndsSessionAndBlocksReconnect() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         let effects = machine.handle(.peerRevoked(phone), now: 5)
         XCTAssertEqual(effects, [.closeData(.peerWiFi), .disconnectControl])
         XCTAssertEqual(machine.status, .authenticationRequired)
@@ -399,9 +358,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testGatewayGoodbyeIsReportedAndNotRetried() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         _ = machine.handle(.received(.goodbye), now: 5)
         XCTAssertEqual(machine.status, .offline(.gatewayStopped))
         XCTAssertEqual(machine.handle(.tick, now: 500), [])
@@ -426,9 +383,7 @@ final class SessionMachineTests: XCTestCase {
     }
 
     func testDemandMessagesLeaveTheSessionUnchanged() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         let report = GatewayDemandReport(queuedBytes: 70_000, oldestQueuedAgeMilliseconds: 900,
                                          bytesFromInternet: 1 << 40, spanMilliseconds: 1_000)
         let messages: [ControlMessage] = [.gatewayDemand(report), .ping(ControlPing(id: 1)), .pong(ControlPing(id: 1))]

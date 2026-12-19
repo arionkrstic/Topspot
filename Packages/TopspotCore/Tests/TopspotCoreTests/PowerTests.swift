@@ -45,19 +45,7 @@ private struct OneTimer<Effect: Equatable> {
     }
 }
 
-private func sessionWake(_ effect: SessionEffect) -> TimeInterval? {
-    if case .wake(let at) = effect { return at }
-    return nil
-}
-
-private func gatewayWake(_ effect: GatewayEffect) -> TimeInterval? {
-    if case .wake(let at) = effect { return at }
-    return nil
-}
-
 final class WakeCoalescingTests: XCTestCase {
-    private let mac = PeerID("mac-A")
-
     /// RecoverySwitchMachineTests' Auto script under a one-timer scheduler. Before P2.2 the
     /// machine asked for six wakes here (10, 10, 21, 40, 11, 21) and the Mac's scheduler, one
     /// timer per request, woke six times; five of those found nothing to do. Now it asks for seven
@@ -102,9 +90,7 @@ final class WakeCoalescingTests: XCTestCase {
     /// the eight wakeups does work. The eleventh request is the connection deadline (D1.6) of the
     /// attempt started at 51.5, after this test's window.
     func testEveryDeadlineFiresOnTimeWithOneTimer() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         var timer = OneTimer<SessionEffect>(wakeTime: sessionWake)
         func post(_ event: SessionEvent, at time: TimeInterval) {
             timer.advance(to: time) { machine.handle(.tick, now: $0) }
@@ -153,9 +139,7 @@ final class WakeCoalescingTests: XCTestCase {
 
     /// A tick with nothing due changes nothing and asks for nothing, however often it comes.
     func testTickIsIdempotentWhenNothingIsDue() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         _ = machine.handle(.controlLost, now: 10)
         XCTAssertEqual(machine.handle(.tick, now: 11), [.connectControl(phone), .wake(at: 40)])
         XCTAssertEqual(machine.handle(.tick, now: 11), [])
@@ -193,8 +177,6 @@ final class WakeCoalescingTests: XCTestCase {
 // MARK: - Idle sampling (P2.2)
 
 final class IdleSamplingTests: XCTestCase {
-    private let mac = PeerID("mac-A")
-
     private func reading(_ time: TimeInterval, _ bytes: UInt64, queued: Int = 0) -> DemandReading {
         DemandReading(time: time, bytesFromApps: bytes, bytesForApps: 0, queuedBytes: queued,
                       oldestQueuedAge: queued > 0 ? 0.2 : 0)

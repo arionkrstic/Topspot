@@ -69,19 +69,13 @@ public struct ControlHeartbeat: Equatable, Sendable {
 
     /// Starts (or restarts) the heartbeat when the peer authenticates. Returns the first wake time.
     public mutating func start(now: TimeInterval) -> TimeInterval {
-        isRunning = true
-        misses = 0
-        probeAnsweredThisInterval = false
-        nextDue = now + interval
+        (isRunning, misses, probeAnsweredThisInterval, nextDue) = (true, 0, false, now + interval)
         return now + interval
     }
 
     /// Stops the heartbeat, for example when control is lost or the session ends.
     public mutating func stop() {
-        isRunning = false
-        misses = 0
-        probeAnsweredThisInterval = false
-        nextDue = nil
+        (isRunning, misses, probeAnsweredThisInterval, nextDue) = (false, 0, false, nil)
     }
 
     /// A control message arrived from the authenticated peer.

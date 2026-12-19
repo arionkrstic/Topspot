@@ -12,16 +12,7 @@ import TopspotCore
 // the first loss), and an unanswered proposal is dropped and handled like a rejection. Logic
 // only; no radio.
 
-private func wakes(_ effects: [SessionEffect]) -> [TimeInterval] {
-    effects.compactMap { effect in
-        if case .wake(let at) = effect { return at }
-        return nil
-    }
-}
-
 final class ControlDeadlineTests: XCTestCase {
-    private let mac = PeerID("mac-A")
-
     // MARK: Configuration
 
     func testDefaultsAreTenSecondsAndBounded() {
@@ -43,9 +34,7 @@ final class ControlDeadlineTests: XCTestCase {
         var configuration = SessionConfiguration()
         configuration.controlDeadlines = ControlDeadlines(authentication: 2, proposalAnswer: 3)
         var machine = makeMachine(configuration: configuration)
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 1)
-        _ = machine.handle(.userConnect(phone), now: 1)
-        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 1), [.authenticate(phone), .wake(at: 3)])
+        XCTAssertEqual(machine.bringUpControl(now: 1), [.authenticate(phone), .wake(at: 3)])
         _ = machine.handle(.peerAuthenticated(phone), now: 1)
         let advert = machine.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything))), now: 1)
         XCTAssertEqual(wakes(advert), [4])
@@ -64,9 +53,7 @@ final class ControlDeadlineTests: XCTestCase {
     /// adapter can tell this loss apart to skip that peripheral when it rediscovers.
     func testPeripheralThatNeverAnswersTheHandshakeIsDroppedAtItsDeadline() {
         var machine = makeMachine()
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 0), [.authenticate(phone), .wake(at: 10)])
+        XCTAssertEqual(machine.bringUpControl(), [.authenticate(phone), .wake(at: 10)])
         XCTAssertEqual(machine.authenticationDeadline, 10)
         XCTAssertEqual(machine.handle(.tick, now: 9.9), [])
         XCTAssertEqual(machine.status, .authenticating)
@@ -92,9 +79,7 @@ final class ControlDeadlineTests: XCTestCase {
     /// Authentication of another peer is ignored, so it cannot stop the deadline either.
     func testAnotherPeersAuthenticationDoesNotStopTheDeadline() {
         var machine = makeMachine()
-        _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = machine.handle(.userConnect(phone), now: 0)
-        _ = machine.handle(.controlConnected(phone), now: 0)
+        machine.bringUpControl()
         XCTAssertEqual(machine.handle(.peerAuthenticated(stranger), now: 1), [])
         XCTAssertEqual(machine.handle(.tick, now: 10).first, .disconnectControl)
         XCTAssertEqual(machine.authenticationTimeouts, 1)
@@ -129,9 +114,7 @@ final class ControlDeadlineTests: XCTestCase {
     /// P2.2: each step requests one wake, for the earliest deadline; the grace window's end at 40
     /// is requested whenever it becomes the earliest, so it is never missed.
     func testGraceRunsFromTheFirstLossThroughAuthenticationTimeouts() {
-        var machine = makeMachine()
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine()
         XCTAssertEqual(machine.active, .peerWiFi)
         XCTAssertEqual(machine.handle(.controlLost, now: 10), [.wake(at: 11)], "recovery first; grace ends at 40")
         XCTAssertEqual(machine.handle(.tick, now: 11), [.connectControl(phone), .wake(at: 40)])
@@ -154,18 +137,14 @@ final class ControlDeadlineTests: XCTestCase {
 
     func testLossOrAuthenticationEndsTheDeadline() {
         var lost = makeMachine()
-        _ = lost.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = lost.handle(.userConnect(phone), now: 0)
-        _ = lost.handle(.controlConnected(phone), now: 0)
+        lost.bringUpControl()
         _ = lost.handle(.controlLost, now: 5)
         XCTAssertNil(lost.authenticationDeadline)
         XCTAssertFalse(lost.handle(.tick, now: 10).contains(.disconnectControl))
         XCTAssertEqual(lost.authenticationTimeouts, 0)
 
         var stopped = makeMachine()
-        _ = stopped.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = stopped.handle(.userConnect(phone), now: 0)
-        _ = stopped.handle(.controlConnected(phone), now: 0)
+        stopped.bringUpControl()
         _ = stopped.handle(.userDisconnect, now: 5)
         XCTAssertEqual(stopped.handle(.tick, now: 10), [])
         XCTAssertEqual(stopped.authenticationTimeouts, 0)
@@ -243,9 +222,7 @@ final class ControlDeadlineTests: XCTestCase {
     /// A mode change the gateway never answers: the path the new mode does not allow stays only
     /// while a replacement is negotiated, then stops with a reason (D19).
     func testUnansweredModeChangeRetiresTheDisallowedPath() {
-        var machine = makeMachine(mode: .peerWiFiOnly)
-        machine.establishControl()
-        machine.acceptPendingAndReady()
+        var machine = onlineMachine(mode: .peerWiFiOnly)
         XCTAssertEqual(proposals(machine.handle(.userSelectMode(.bluetoothOnly), now: 1)).map(\.transport), [.bluetooth])
         XCTAssertEqual(machine.active, .peerWiFi, "make before break while the proposal is pending")
         let expired = machine.handle(.tick, now: 11)
@@ -268,26 +245,10 @@ final class ControlDeadlineTests: XCTestCase {
 
     // MARK: Coordinator
 
-    private func onBluetoothInAuto() -> TransportCoordinator<FixedRandom> {
-        var coordinator = TransportCoordinator(machine: makeMachine(mode: .bluetoothOnly), random: FixedRandom(value: 0.5))
-        _ = coordinator.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = coordinator.handle(.userConnect(phone), now: 0)
-        _ = coordinator.handle(.controlConnected(phone), now: 0)
-        _ = coordinator.handle(.peerAuthenticated(phone), now: 0)
-        _ = coordinator.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 0)
-        _ = coordinator.handle(.received(.capabilities(CapabilityAdvert(dataTransports: allWireless))), now: 0)
-        let first = coordinator.machine.pendingProposal!
-        _ = coordinator.handle(.received(.modeDecision(ModeDecision(proposalID: first.id, accepted: true))), now: 0)
-        _ = coordinator.handle(.dataReady(.bluetooth), now: 0)
-        _ = coordinator.handle(.userSelectMode(.auto), now: 0)
-        XCTAssertEqual(coordinator.status, .online(.bluetooth))
-        return coordinator
-    }
-
     /// An unanswered promotion is a failed promotion (D13): the working path stays and the policy
     /// backs off instead of proposing peer Wi-Fi again at the next sample.
     func testUnansweredPromotionKeepsBLEAndBacksOff() {
-        var coordinator = onBluetoothInAuto()
+        var coordinator = coordinatorOnBluetoothInAuto()
         let promotion = proposals(coordinator.handle(.policyRecommends(.peerWiFi), now: 1))
         XCTAssertEqual(promotion.map(\.transport), [.peerWiFi])
         XCTAssertEqual(coordinator.handle(.tick, now: 11), [])
@@ -306,12 +267,7 @@ final class ControlDeadlineTests: XCTestCase {
     /// demotion succeeds.
     func testUnansweredDemotionBacksOffUntilTheActiveTransportChanges() {
         var coordinator = TransportCoordinator(machine: makeMachine(), random: FixedRandom(value: 0.5))
-        _ = coordinator.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = coordinator.handle(.userConnect(phone), now: 0)
-        _ = coordinator.handle(.controlConnected(phone), now: 0)
-        _ = coordinator.handle(.peerAuthenticated(phone), now: 0)
-        _ = coordinator.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 0)
-        _ = coordinator.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything))), now: 0)
+        coordinator.establishControl()
         let first = coordinator.machine.pendingProposal!
         _ = coordinator.handle(.received(.modeDecision(ModeDecision(proposalID: first.id, accepted: true))), now: 0)
         _ = coordinator.handle(.dataReady(.peerWiFi), now: 0)
@@ -349,9 +305,7 @@ final class ControlDeadlineTests: XCTestCase {
     /// A rejected demotion backs off the same way; before D1.6 it was proposed again every sample.
     func testRejectedDemotionBacksOff() {
         var coordinator = TransportCoordinator(machine: makeMachine(), random: FixedRandom(value: 0.5))
-        _ = coordinator.handle(.bluetoothChanged(.poweredOn), now: 0)
-        _ = coordinator.handle(.userConnect(phone), now: 0)
-        _ = coordinator.handle(.controlConnected(phone), now: 0)
+        coordinator.bringUpControl()
         _ = coordinator.handle(.peerAuthenticated(phone), now: 0)
         _ = coordinator.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything))), now: 0)
         let first = coordinator.machine.pendingProposal!

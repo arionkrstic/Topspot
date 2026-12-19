@@ -203,10 +203,9 @@ public struct PeerCandidates<ID: Hashable> {
         if now >= deadlineTime { return finish(.exhausted(.deadline)) }
         let flying = entries.values.lazy.filter { $0.inFlightSince != nil }.count
         if flying < configuration.maximumConcurrent, attemptsMade < configuration.maximumAttempts,
-           let pick = entries.values.filter({ isEligible($0, now: now) }).min(by: Self.precedes) {
-            entries[pick.id]?.inFlightSince = now
-            entries[pick.id]?.attempts += 1
-            entries[pick.id]?.retryAt = nil
+           var pick = entries.values.filter({ isEligible($0, now: now) }).min(by: Self.precedes) {
+            (pick.inFlightSince, pick.attempts, pick.retryAt) = (now, pick.attempts + 1, nil)
+            entries[pick.id] = pick
             attemptsMade += 1
             return .dial(pick.id)
         }
@@ -246,27 +245,17 @@ public struct PeerCandidates<ID: Hashable> {
     private mutating func record(_ id: ID, _ failure: PeerCandidateFailure, now: TimeInterval) {
         guard var entry = entries[id] else { return }
         failureCounts[failure, default: 0] += 1
-        entry.inFlightSince = nil
-        if failure.isPermanent || entry.attempts >= configuration.attemptsPerCandidate {
-            reject(id)
-            return
-        }
-        guard entry.advertised else {
-            entries[id] = nil
-            return
-        }
-        entry.retryAt = now + configuration.retryDelay
-        entries[id] = entry
+        if failure.isPermanent || entry.attempts >= configuration.attemptsPerCandidate { return reject(id) }
+        // A retryable failure waits `retryDelay`; one no longer advertised is dropped.
+        (entry.inFlightSince, entry.retryAt) = (nil, now + configuration.retryDelay)
+        entries[id] = entry.advertised ? entry : nil
     }
 
     private mutating func reject(_ id: ID) {
         entries[id] = nil
         guard configuration.maximumRemembered > 0, rejectedSet.insert(id).inserted else { return }
         rejected.append(id)
-        while rejected.count > configuration.maximumRemembered {
-            let oldest = rejected.removeFirst()
-            rejectedSet.remove(oldest)
-        }
+        while rejected.count > configuration.maximumRemembered { rejectedSet.remove(rejected.removeFirst()) }
     }
 
     private func isEligible(_ entry: Entry, now: TimeInterval) -> Bool {
