@@ -757,3 +757,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: XcodeGen 2.49.1 generated one privacy copy per target and exactly one widget embed. Combined candidate compiled unsigned in macOS, generic iOS Simulator and generic iOS using Xcode 27.2. Mac and Simulator bundles passed executable, privacy and exact notice-byte checks; device-SDK app/widget platform, iOS 17.5 and iPhone family checked. Twelve Python fixtures passed. No claims of binary linkage or legal clearance.
 - Blockers: No signed provisioning or physical pairing, route, or egress proof.
 - Next: Run python3 tools/apple-smoke.py on a clean authorized Mac checkout. Continue physical W1 only with owner permission. Revert this packaging/checker commit to roll back.
+
+## 2026-12-19 · W1.1 · Mac client · feature/topspot-continuation · active
+- Work: Re-seed Bluetooth and USB availability without carrying session keys or link state into a new driver. Require an accessible durable identity and known peer inventory before constructing any radio or USB client; offer explicit retry.
+- Evidence: Swift 6.2 adapter-side synthetic fixtures covered forty state combinations and persistent store failures. Xcode 27.2 unsigned combined Mac build succeeded. No real Keychain or pairing fixture has been run.
+- Blockers: W1 requires signed matching apps and a physical phone.
+- Next: On authorized devices pair once, then connect without toggling Bluetooth. Confirm preserved USB-only behavior separately. Revert this app commit if necessary.

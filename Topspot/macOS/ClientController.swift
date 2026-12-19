@@ -126,10 +126,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private let wake = WakeTimer()
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    init(store: DeviceStore = KeychainDeviceStore(service: (Bundle.main.bundleIdentifier ?? "topspot") + ".keys")) {
+    // Only construct a controller after persistent state has loaded. The stored property
+    // initializers above create real adapters, so a failure inside init would be too late.
+    init(store: DeviceStore, startup: MacStartupIdentity) {
         self.store = store
-        identity = (try? store.identity()) ?? DeviceIdentity()
-        let peers = (try? store.pairedPeers()) ?? []
+        self.identity = startup.identity
+        let peers = startup.peers
         pairedPhones = Array(peers).sorted { $0.raw < $1.raw }
         selectedPhone = pairedPhones.first
         driver = makeDriver(pairedPeers: peers)
@@ -155,7 +157,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         var configuration = SessionConfiguration()
         configuration.recovery = Self.recovery  // heartbeat, BLE trigger and the trace label
         let machine = SessionMachine<SystemRandomSource>(pairedPeers: pairedPeers, localTransports: [.bluetooth, .peerWiFi, .usb],
-                                                         configuration: configuration)
+                                                         mode: mode, configuration: configuration)
         let driver = SessionDriver(machine: machine, random: SystemRandomSource(), control: self, data: self, scheduler: self,
                                    clock: { ProcessInfo.processInfo.systemUptime })
         driver.onStatus = { [weak self] in self?.statusChanged($0) }
@@ -961,8 +963,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 let peer = DeviceIdentity.peerID(for: remoteStatic)
                 if !pairedPhones.contains(peer) { pairedPhones.append(peer) }
                 selectedPhone = peer
+                // Rebuild the authorized peer set, not the live connection. CoreBluetooth
+                // need not send another state callback after pairing: preserve its actual last
+                // observation (including off/unknown), the selected mode and cable presence.
+                let observedBluetooth = driver.machine.bluetooth
                 driver = makeDriver(pairedPeers: Set(pairedPhones))
-                // A new machine starts with no cable; tell it what usbmuxd reports.
+                driver.post(.bluetoothChanged(observedBluetooth))
                 driver.post(.usbAttachment(usb.attachment.isAttached))
                 endPairing("Paired.")
             case .abort:
