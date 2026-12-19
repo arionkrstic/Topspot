@@ -8,6 +8,7 @@
 - `M1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/ResumeRecord.swift, Topspot/ | resume protocol wired, uncompiled | M1.2 byte-exact transfers across Wi-Fi to BLE fallback on devices | Apple toolchain and devices`
 - `T1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/Trace.swift | recorder written and hooked into the Mac client; test compile fix pushed | confirm CI, then W2 trial use | devices`
 - `R1.2 (keep-awake) | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/KeepAwakePolicy.swift, Topspot/macOS/KeepAwake.swift | idle-sleep assertion only, uncompiled | decide on closed-lid helper | needs authorization for privileged helper`
+- `I1.2 | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/ActivityThrottle.swift, Topspot/Activity/, Topspot/Widgets/, Topspot/iOS/GatewayActivity.swift | throttle tested; widget uncompiled | device check of updates and stale state | Apple toolchain`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
 **Next:** N1 Topspot app targets linking the Topspot packages without Vendor/VPNEngines (Mac needed). Linux-only fallback: pairing attempt limits and confirmation state machine. M1 per D09.

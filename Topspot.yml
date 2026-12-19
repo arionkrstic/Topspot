@@ -70,7 +70,9 @@ targets:
     sources:
       - path: Topspot/iOS
       - path: Topspot/Shared
+      - path: Topspot/Activity
     dependencies:
+      - target: TopspotWidgets
       - package: PassthroughCore
         product: PassthroughCore
       - package: TopspotCore
@@ -94,10 +96,29 @@ targets:
         # CoreBluetooth documents for peripherals. Not a keepalive for Wi-Fi data;
         # locked-screen data behavior is unverified (W2).
         UIBackgroundModes: [bluetooth-peripheral]
+        # Status only (I1.2); ActivityKit does not extend execution.
+        NSSupportsLiveActivities: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).ios
         PRODUCT_NAME: Topspot
+        TARGETED_DEVICE_FAMILY: "1"
+
+  TopspotWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Topspot/Widgets
+      - path: Topspot/Activity
+    info:
+      path: Topspot/Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Topspot
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).ios.widgets
         TARGETED_DEVICE_FAMILY: "1"
 
 schemes:

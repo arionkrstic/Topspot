@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1 — Added a throttled, non-sensitive iPhone Live Activity and Dynamic Island that ends when the gateway stops. Throttle tested on Linux (141 tests, 0 failures before this change); widget code not yet compiled.
+
 - 2026-12-19 · T1 — Two CI runs failed to compile the new trace test (missing public initializer); fixed. No tests ran in those runs.
 
 - 2026-12-19 · R1 — Added opt-in Mac keep-awake that only prevents idle sleep while traffic flows and releases on low battery or heat; closed-lid support left for a separate decision. Diagnostics export wired to the trace. Policy tested on Linux; Mac code not yet compiled.

@@ -181,3 +181,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: CI runs 50435729476 (83f0bdb) and 50435801215 (1a85a91) failed at compile with "missing argument for parameter 'from'" at TraceTests.swift line 22; no tests ran in those two runs, so the KeepAwakePolicy tests are also unverified until the next run.
 - Blockers: none.
 - Next: Confirm the next CI run executes all suites.
+
+## 2026-12-19 · I1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added the iPhone Live Activity (I1.2). GatewaySummary and ActivityThrottle in TopspotCore decide what is shown (client count, transport, health, coarse throughput bucket, session bytes; no destinations or names) and when: state changes at once, numbers at most every 30 s, stale after 120 s. Added GatewayActivityAttributes, a TopspotWidgets extension target with Lock Screen and Dynamic Island views that dim when stale, and GatewayActivity, which starts with the gateway, updates through the throttle and always ends on Stop. Topspot.yml gains the widget extension and NSSupportsLiveActivities, with a note that it is status only.
+- Evidence: CI run 50435982099 on b32e9fa: Executed 141 tests, with 0 failures (TraceTests and KeepAwakePolicyTests now compiled and passing). ActivityThrottleTests (3) added here. ActivityKit and WidgetKit code uncompiled.
+- Blockers: Apple toolchain; device check of update budget and stale display.
+- Next: Arion asked for parallel workers. Split the next work across up to four isolated workers with non-overlapping files and integrate their patches here.

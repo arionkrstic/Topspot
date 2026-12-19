@@ -48,6 +48,8 @@ final class GatewayController: ObservableObject {
         return SOCKS5Server(configuration: configuration, authenticator: nil)
     }()
     private var window = PairingWindow()
+    private let activity = GatewayActivity()
+    private var lastRateSample: (at: TimeInterval, bytes: Int64) = (0, 0)
     private var pairing: (responder: PairingResponder, confirmation: PairingConfirmation?)?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -78,6 +80,7 @@ final class GatewayController: ObservableObject {
         try? socks.start()
         apply(gateway.handle(.userStart, now: now))
         running = true
+        activity.start()
     }
 
     /// Ends every client session and data path.
@@ -88,6 +91,7 @@ final class GatewayController: ObservableObject {
         mux = nil
         socks.stop()
         running = false
+        activity.end()
     }
 
     func openPairingWindow() {
@@ -187,6 +191,24 @@ final class GatewayController: ObservableObject {
             }
         }
         status = gateway.status
+        activity.update(summary())
+    }
+
+    private func summary() -> GatewaySummary {
+        let health: GatewaySummary.Health
+        switch gateway.status {
+        case .serving: health = cellularAvailable ? .serving : .offline
+        case .controlRecovering: health = .reconnecting
+        case .stopped: health = .offline
+        default: health = .waiting
+        }
+        let snapshot = socks.counter.snapshot()
+        let total = snapshot.rx + snapshot.tx
+        let elapsed = max(now - lastRateSample.at, 0.001)
+        let rate = Double(max(0, total - lastRateSample.bytes)) / elapsed
+        lastRateSample = (now, total)
+        return GatewaySummary(clients: gateway.client == nil ? 0 : 1, transport: gateway.active, health: health,
+                              bytesPerSecond: rate, sessionBytes: total)
     }
 
     private func arm(_ kind: TransportKind) {
