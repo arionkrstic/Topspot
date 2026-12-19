@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 733 tests on round 25, first time. The same-runner benchmark confirmed another large Bluetooth gain: putting received packets back together is about twice as fast, and the whole Bluetooth send-and-receive path is 43 to 66% faster on top of the previous round's doubling. The tests now run 99.1% of the shared code's lines.
+
 - 2026-12-19 · S1 — Added 34 tests for pairing, retry timing and session-control paths the tests were not running yet, and fixed three cases where a broken clock reading or a bad random number could leave pairing open forever, keep a pairing prompt from ever timing out, or stall reconnection; they now refuse safely. Bluetooth reassembly of received packets does less work per packet, and the trial-report tool and network-change record are 138 lines shorter with identical output. Not yet compiled; CI and the benchmark next.
 
 - 2026-12-19 · P2 — CI passed with 692 tests on round 24, first time. The same-runner benchmark confirmed the largest gain so far: the Bluetooth data path now moves 2.1 to 2.6 times as much data for the same processor time, and splitting messages into Bluetooth packets is up to 10 times as fast. Less processor time per Bluetooth packet means less battery used on both devices whenever Bluetooth carries data.

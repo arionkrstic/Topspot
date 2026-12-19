@@ -643,3 +643,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled locally. CP's failing inputs: `PairingWindow().open(now: .infinity)` returned true; `PairingConfirmation(outcome:, now: .nan)` never timed out; RetryBackoff with a `.nan` draw returned NaN. Expected 732 tests.
 - Blockers: CI and A/B. CO's revert rules: ble reassemble slower, revert #44 then #43; flow rows only, #46 then #45. CQ's overflow-row literals are not covered by older tests (CP's new path-table test covers one).
 - Next: CI, A/B and coverage against run 50486495946.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 25 and added its row to docs/EFFICIENCY.md#results-linux-ci.
+- Evidence: Run 50490177502 on a04cc36: Executed 733 tests, with 0 failures (first compile of round 25; CP's TraceReport tests pass against CQ's rewritten tables). Coverage: TopspotCore 99.0% of lines, TopspotSecurity 99.6%, all 99.1% lines and 97.6% functions; lowest GatewayDemand 96.5%, Heartbeat 96.7%. A/B base 517f1b1, 13 rows confirmed faster in every run: ble reassemble +113.2/+99.8/+81.0%, ble fragment+reassemble +72.1/+61.8/+49.9%, ble flow send+receive +66.1/+55.2/+43.2%, ble flow peek+commit +39.7%, ble flow receive +135.7/+110.0/+84.3%; ble fragment unchanged.
+- Blockers: None.
+- Next: Round 26.

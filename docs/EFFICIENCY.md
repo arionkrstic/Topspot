@@ -484,6 +484,7 @@ Same-runner A/B rounds ([Comparing two commits](#comparing-two-commits-p26); HEA
 | 22 | 50483728271 | 921b2e7 → 7fca59c | `ControlPeripheral` flow reset, test helpers | none | 0 changed, 0 median-only, 0 noisy. |
 | 23 | 50486495946 | e88df5b → 405a3ff | Decoder fuzzing, RouteJournal fix, coverage step | none | 0 changed, 0 median-only, 0 noisy; coverage 98.2% of lines. |
 | 24 | 50487871839 | 405a3ff → 2e4fa6b | BLE path pass #36–#42, TopspotSecurity compression | ble fragment+reassemble w=20 +179.1% (34.80→97.11), w=185 +138.6% (346.13→825.91), w=512 +98.2% (858.14→1700.68); ble flow send+receive w=20 +163.9% (23.41→61.78), w=185 +138.5% (226.01→538.96), w=512 +107.5% (549.43→1140.12); new rows ble fragment +956.8%/+511.8%/+299.5%, ble reassemble +35.1%/+29.8%/+19.2%, ble flow peek+commit w=185 +89.9% | 13 confirmed in every run, all above CK's forecast; `data append array/65519` +12.3% median only, noisy base, unchanged code. #36–#42 stay. |
+| 25 | 50490177502 | 517f1b1 → a04cc36 | BLE receive pass #43–#47, trace trimming, coverage tests | ble reassemble w=20 +113.2% (180.38→384.60), w=185 +99.8%, w=512 +81.0%; ble fragment+reassemble +72.1/+61.8/+49.9%; ble flow send+receive w=20 +66.1% (108.62→180.41), w=185 +55.2%, w=512 +43.2%; ble flow peek+commit +39.7%; new ble flow receive +135.7/+110.0/+84.3% | 13 confirmed in every run, above CO's forecast; ble fragment unchanged (±1.3%) as expected. Coverage 99.1% of lines (from 98.2%). #43–#47 stay. |
 
 **Noise lessons.** Runners differ by about 30% between runs (the BLE rows from dfc89ae to ceb1bd6; round 12's runner 30% slower, round 13's the fastest), so only a same-runner `change` counts, never MB/s across runs. Through round 18 the 64 KiB-record rows (`codec 65519 B`, `65519/1448`, `65519/kept`, `codec encode 65519 B`, `stream 65536/all`, `65536/1448`, `data append array/65519` and `copy/65519`) swung 30–60% on one side of a run with their code unchanged, because glibc's trimming and faulting depends on heap layout and case order; round 17's −33% medians could not be told from that. The round 19 [allocator settings](#comparing-two-commits-p26) brought those spreads to 0–2% and most rows to a ±1% floor; absolute MB/s from round 19 on (a heap that is never trimmed) are higher and steadier and not comparable with earlier rounds. A runner can still change speed within a run (round 20); require a flag in every run, not a median move.
 
@@ -523,6 +524,6 @@ Radio (compare a build with R6's app line against the same commit with `prefersL
 
 ### Next
 
-- Record each `claude/**` push's A/B round in [Results](#results-linux-ci) (done through round 24); produce the Mac columns and the P2.1 Linux "before".
+- Record each `claude/**` push's A/B round in [Results](#results-linux-ci) (done through round 25); produce the Mac columns and the P2.1 Linux "before".
 - Device checks above (B2.2, B1.2); decide `.high` or `.medium` for control-only links from RT5.
 - X1: advertise while there is room for another client.
