@@ -1217,6 +1217,46 @@ private final class DuoWorld {
 // MARK: - Runs
 
 final class DriverPairSoakTests: XCTestCase {
+
+    /// A deliberate reconnect replaces both ends without relying on an unnegotiated BLE close.
+    /// Late callbacks for the old endpoints must not erase a replacement of the same kind.
+    /// This is a generation-scoped local-adapter/control fixture, not a remote-close signal.
+    func testManualReconnectFencesDuplicateOldBLEEndCallbacks() throws {
+        let world = DuoWorld(seed: 0xB1_E0)
+        world.quiet = true
+        world.profile = 0
+        world.cable = false
+        world.macDriver.post(.userSelectMode(.bluetoothOnly))
+        world.start()
+        world.advance(to: 10)
+        let oldMac = try XCTUnwrap(world.macEnds[.bluetooth])
+        let oldPhone = try XCTUnwrap(world.phoneEnds[.bluetooth])
+        let oldControl = try XCTUnwrap(world.macLink)
+        let oldData = try XCTUnwrap(oldMac.link)
+        XCTAssertEqual(oldData, oldPhone.link)
+
+        world.phoneLinkFailed(.bluetooth)
+        world.reconnect()
+        world.advance(to: 25)
+        let current = try XCTUnwrap(world.macEnds[.bluetooth]?.link)
+        XCTAssertNotEqual(current, oldData)
+        XCTAssertNotEqual(world.macLink, oldControl)
+        XCTAssertEqual(world.phoneEnds[.bluetooth]?.link, current)
+
+        // Old endpoint callbacks and an old cellular report arrive twice after a new bind.
+        let obsolete = try ControlCodec.encode(.gatewayStatus(GatewayStatus(cellularAvailable: false)))
+        for delay in [0.25, 1.0] {
+            world.enqueue(at: 25 + delay, .macPeerClosed(.bluetooth, oldMac.id))
+            world.enqueue(at: 25 + delay, .phonePeerClosed(.bluetooth, oldPhone.id))
+            world.enqueue(at: 25 + delay, .toMac(oldControl, obsolete))
+        }
+        world.advance(to: 27)
+        XCTAssertNil(world.failure)
+        XCTAssertEqual(world.macEnds[.bluetooth]?.link, current)
+        XCTAssertEqual(world.phoneEnds[.bluetooth]?.link, current)
+        XCTAssertEqual(world.macDriver.status, .online(.bluetooth))
+        XCTAssertEqual(world.phoneDriver.machine.status, .serving(duoMacID, .bluetooth))
+    }
     /// Runs one world per seed; reports at most three failures.
     private func runDuo(seeds: Range<UInt64>, options: DuoOptions = DuoOptions(),
                         _ body: (DuoWorld) -> String?) -> DuoStats {

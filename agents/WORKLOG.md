@@ -721,3 +721,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Production pure Swift fixtures for Pocket Mode and stale widget readouts passed on Swift 6.2 Linux and on Mac. Xcode 27.2 unsigned iPhone Simulator build passed after patches. Device behavior was not tested.
 - Blockers: No simulator radio proof, signed install, lock trial or live ActivityKit display observation.
 - Next: Rebuild TopspotPhone unsigned, then in the authorized W1/W2 device test record entered/refused/restored states separately. Revert this commit to roll back both presentation changes.
+
+## 2026-12-19 · D1.11 · Session correctness · feature/topspot-continuation · active
+- Work: Exercise explicit reconnect and delayed duplicate old endpoints and status. Keep the two deliberately failing R10 one-sided closure probes outside the main suite.
+- Evidence: Focused Swift 6.2 Linux test run passed all seven DriverPairSoakTests plus two BLE pump tests. A separate local Mux test saw data watchdog suspension at 30 seconds with an outstanding stream; not physical evidence.
+- Blockers: R10 still requires matched physical measurement before a wire decision.
+- Next: After W1 run the data-only interruption on each side while keeping authenticated control alive. Revert this test-only commit if needed; do not alter protocol behavior.
