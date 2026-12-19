@@ -571,3 +571,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Run 50478952089: BluetoothDataChannelQueueTests.swift:233 "invalid conversion from throwing function of type '(Data) throws -> Void' to non-throwing function type '(Data) -> Void'"; no other compile error reported.
 - Blockers: None.
 - Next: CI rerun.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on the round 19 fix and recorded the A/B steadiness result and the soak's BLE divergence counts.
+- Evidence: Run 50479133536 on d4149e7: Executed 642 tests, with 0 failures (625 + 6 DriverPairSoakTests + 5 BluetoothDataChannelQueueTests + 6 CopyFixTests). DriverPairSoak lines: default run 11,617 messages, 436 binds, 129 refused sends, 462 re-entrant posts, BLE divergences 61 (longest 36.3 s); convergence run BLE divergences 27 (longest 2.0 s). A/B base 7b608a5 (test-only difference) under GLIBC_TUNABLES: every row within ±3.6%, 40 of 44 within ±1%, spreads at most 9%, nothing flagged or noisy.
+- Blockers: Owner decision on BUILD-RISKS R10 (BLE data close signal).
+- Next: Final handoff or round 20 if credit remains.

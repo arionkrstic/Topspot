@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 642 tests, including the new Mac-and-iPhone soak test. The benchmark comparison with fixed memory settings is now steady: on a change that touched only tests, every speed case stayed within 3.6% and most within 1%, where large-message cases used to swing by 30 to 60%. The soak also showed Bluetooth data paths disagreeing between the two devices for up to 36 seconds, which is the open design question R10.
+
 - 2026-12-19 · P2 — The round 19 CI build stopped on one compile error in a new test file; it is fixed and the tests are rerunning.
 
 - 2026-12-19 · D1 — A new simulated test runs the Mac and iPhone logic against each other with dropped messages, failures and user actions. Building it found and fixed two cases where a connection could stay open after it should have closed: after a Disconnect or mode change whose message could not be sent, and when the iPhone dropped a pending switch onto the path it was already using. It also found an open design question: when one device closes its Bluetooth data path, the other is not told (docs/BUILD-RISKS.md R10). Four more copying slowdowns were removed, and the benchmark now runs both versions with fixed memory settings so large-message results stop jumping. Not yet compiled; CI next.
