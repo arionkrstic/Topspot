@@ -745,3 +745,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Two simulated one-sided shutdowns still diverged at 11 seconds. A separate in-memory mux fixture suspended after 30 seconds on one run. The passing suite covers stale callbacks but does not demonstrate physical recovery.
 - Blockers: W1 and a sanctioned data-only fault are prerequisites. Actual hardware timing is unknown.
 - Next: After W1 run each controlled foreground case three times with BLE control intact; report old-path retirement time, stream outcome and any fallback. Revert this evidence-only commit if the document needs withdrawal.
+
+## 2026-12-19 · Q1.2 · Trust and evidence · feature/topspot-continuation · active
+- Work: Remove generated Python bytecode while retaining all source and dependency notices.
+- Evidence: The Git index contains no .pyc; representative cache paths are ignored. No runtime or crypto source changed.
+- Blockers: None for cache hygiene. W1 remains open.
+- Next: Recreate any local caches normally from source; revert this commit only if a specific tracked fixture is needed.
