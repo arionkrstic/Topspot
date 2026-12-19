@@ -240,29 +240,30 @@ final class RecoverySwitchMachineTests: XCTestCase {
 
     /// Peer Wi-Fi only: online, the link fails, a timed retry is rejected, BLE control drops and
     /// recovers, and the user disconnects. Expected effects are those of the machine before the
-    /// W2.3 switches existed (derived from SessionMachine at 4109208, plus the D1.5 setup-deadline wake when a path is accepted).
+    /// W2.3 switches existed (derived from SessionMachine at 4109208, plus the D1.5 setup-deadline
+    /// wake when a path is accepted and the D1.6 authentication and proposal answer wakes).
     private var peerWiFiOnlyScript: [Step] {
         let caps = SessionEffect.send(.capabilities(CapabilityAdvert(dataTransports: everything)))
         let settings = SessionEffect.send(.settings(SessionSettings(mode: .peerWiFiOnly)))
         return [
             step(0, .bluetoothChanged(.poweredOn), []),
             step(0, .userConnect(phone), [.connectControl(phone)]),
-            step(0, .controlConnected(phone), [.authenticate(phone)]),
+            step(0, .controlConnected(phone), [.authenticate(phone), .wake(at: 10)]),
             step(0, .peerAuthenticated(phone), [caps, settings]),
             step(0, .received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), []),
             step(0, .received(.capabilities(Self.peerAdvert)),
-             [.send(.proposeMode(ModeProposal(id: 1, mode: .peerWiFiOnly, transport: .peerWiFi)))]),
+             [.send(.proposeMode(ModeProposal(id: 1, mode: .peerWiFiOnly, transport: .peerWiFi))), .wake(at: 10)]),
             step(1, .received(.modeDecision(ModeDecision(proposalID: 1, accepted: true))), [.openData(.peerWiFi), .wake(at: 21)]),
             step(2, .dataReady(.peerWiFi), []),
             step(3, .received(.pong(ControlPing(id: 7))), []),
             step(3, .received(.gatewayDemand(GatewayDemandReport(queuedBytes: 0, oldestQueuedAgeMilliseconds: 0,
                                                              bytesFromInternet: 10, spanMilliseconds: 0))), []),
             step(4, .dataFailed(.peerWiFi), [.wake(at: 5)]),
-            step(5, .tick, [.send(.proposeMode(ModeProposal(id: 2, mode: .peerWiFiOnly, transport: .peerWiFi)))]),
+            step(5, .tick, [.send(.proposeMode(ModeProposal(id: 2, mode: .peerWiFiOnly, transport: .peerWiFi))), .wake(at: 15)]),
             step(5, .received(.modeDecision(ModeDecision(proposalID: 2, accepted: false, reason: "busy"))), []),
             step(6, .controlLost, [.wake(at: 7)]),
             step(7, .tick, [.connectControl(phone)]),
-            step(7, .controlConnected(phone), [.authenticate(phone)]),
+            step(7, .controlConnected(phone), [.authenticate(phone), .wake(at: 17)]),
             step(8, .peerAuthenticated(phone), [caps, settings]),
             step(8, .received(.capabilities(Self.peerAdvert)), []),
             step(9, .userDisconnect, [.send(.goodbye), .disconnectControl]),
@@ -277,16 +278,16 @@ final class RecoverySwitchMachineTests: XCTestCase {
         return [
             step(0, .bluetoothChanged(.poweredOn), []),
             step(0, .userConnect(phone), [.connectControl(phone)]),
-            step(0, .controlConnected(phone), [.authenticate(phone)]),
+            step(0, .controlConnected(phone), [.authenticate(phone), .wake(at: 10)]),
             step(0, .peerAuthenticated(phone), [caps, settings]),
             step(0, .received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), []),
             step(0, .received(.capabilities(Self.peerAdvert)),
-             [.send(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi)))]),
+             [.send(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), .wake(at: 10)]),
             step(1, .received(.modeDecision(ModeDecision(proposalID: 1, accepted: true))), [.openData(.peerWiFi), .wake(at: 21)]),
             step(2, .dataReady(.peerWiFi), []),
             step(10, .controlLost, [.wake(at: 40), .wake(at: 11)]),
             step(11, .tick, [.connectControl(phone)]),
-            step(11, .controlConnected(phone), [.authenticate(phone)]),
+            step(11, .controlConnected(phone), [.authenticate(phone), .wake(at: 21)]),
             step(12, .peerAuthenticated(phone), [caps, settings]),
             step(12, .received(.capabilities(Self.peerAdvert)), []),
             step(40, .tick, []),
@@ -321,7 +322,8 @@ final class RecoverySwitchMachineTests: XCTestCase {
         var steps = peerWiFiOnlyScript
         let index = 17
         guard case .received(.capabilities) = steps[index].event else { return XCTFail("script changed") }
-        steps[index].expected = [.send(.proposeMode(ModeProposal(id: 3, mode: .peerWiFiOnly, transport: .peerWiFi)))]
+        steps[index].expected = [.send(.proposeMode(ModeProposal(id: 3, mode: .peerWiFiOnly, transport: .peerWiFi))),
+                                 .wake(at: 18)]
         let machine = replay(steps, mode: .peerWiFiOnly, settings: RecoverySettings(bleTriggeredReconnection: true))
         XCTAssertEqual(machine.status, .stopped)
         // With a usable path up, the advert after re-authentication changes nothing.
@@ -429,7 +431,11 @@ final class RecoverySwitchMachineTests: XCTestCase {
     }
 
     func testHeartbeatNeverRunsWithoutAuthenticatedControl() {
-        var machine = makeMachine(mode: .auto, configuration: configuration(RecoverySettings(heartbeat: .every5s)))
+        var settings = configuration(RecoverySettings(heartbeat: .every5s))
+        // Longer than this test's 100 s, so it sees the heartbeat alone: with the default 10 s
+        // authentication deadline (D1.6) the link would be dropped first (ControlDeadlineTests).
+        settings.controlDeadlines.authentication = ControlDeadlines.maximum
+        var machine = makeMachine(mode: .auto, configuration: settings)
         _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
         _ = machine.handle(.userConnect(phone), now: 0)
         _ = machine.handle(.controlConnected(phone), now: 0)
@@ -523,7 +529,12 @@ final class RecoverySwitchDriverTests: XCTestCase {
         driver.post(.peerAuthenticated(phone))
         driver.receiveControl(try! ControlCodec.encode(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
         scheduler.run(until: 120) { self.now = $0 }
-        XCTAssertEqual(trace, [.bluetooth(.poweredOn), .recovery(.control), .proposal(.auto, .peerWiFi)])
+        XCTAssertEqual(Array(trace.prefix(3)), [.bluetooth(.poweredOn), .recovery(.control), .proposal(.auto, .peerWiFi)])
+        // D1.6: nothing answers, so each proposal is dropped at its answer deadline and the next
+        // allowed transport, then a bounded data retry, is proposed. Still one label, no heartbeat.
+        XCTAssertEqual(trace.filter { if case .recovery = $0 { return true } else { return false } }, [.recovery(.control)])
+        XCTAssertFalse(trace.contains { if case .heartbeat = $0 { return true } else { return false } })
+        XCTAssertGreaterThan(driver.machine.proposalTimeouts, 1)
         XCTAssertFalse(control.sent.contains { if case .ping = $0 { return true } else { return false } })
     }
 }

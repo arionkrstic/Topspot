@@ -22,6 +22,13 @@ public enum GatewayEvent: Equatable, Sendable {
     /// report goes to the client only when it is authenticated on this control link and
     /// advertised `ControlFeatures.gatewayDemand`.
     case demandSampled(GatewayDemandReading)
+    /// A pairing exchange started (true) or ended (false) on the current control link. While
+    /// one runs, the authentication deadline (D1.6) is suspended: pairing waits for both users
+    /// to compare a code, under its own bounded timeouts. When it ends on a link that is still
+    /// up and unauthenticated, that link gets a full authentication deadline from then. An
+    /// end with no pairing running changes nothing. Pairing attempts are limited by the app's
+    /// pairing window, so this cannot hold a link without bound.
+    case pairingInProgress(Bool)
     case tick
 }
 
@@ -50,11 +57,26 @@ public enum GatewaySessionStatus: Equatable, Sendable {
 /// An armed path that does not bind within its setup deadline (D1.5) is disarmed: the
 /// gateway closes it (`closeData`, which stops the dialer or listener) and counts it in
 /// `dataSetupTimeouts`, so nothing waits forever for a link that never arrives.
+/// A control link whose client has not authenticated within `controlDeadlines.authentication`
+/// (D1.6) is disconnected and handled as a control loss, and counted in
+/// `authenticationTimeouts`, so a central that connects and never finishes the Noise
+/// handshake cannot hold the gateway; a pairing exchange suspends this deadline.
 public struct GatewayMachine: Sendable {
     public private(set) var pairedClients: Set<PeerID>
     public private(set) var localTransports: Set<TransportKind>
     public private(set) var running = false
-    public private(set) var controlUp = false
+    public private(set) var controlUp = false {
+        didSet { if !controlUp { authenticationDeadline = nil } }
+    }
+    /// When the current control link is disconnected if its client has not authenticated
+    /// (D1.6); nil unless control is up and not yet authenticated.
+    public private(set) var authenticationDeadline: TimeInterval?
+    /// Control links disconnected because the client did not authenticate in time, in this
+    /// machine's lifetime.
+    public private(set) var authenticationTimeouts = 0
+    /// A pairing exchange holds the current control link (`GatewayEvent.pairingInProgress`).
+    public private(set) var pairingInProgress = false
+    public let controlDeadlines: ControlDeadlines
     public private(set) var client: PeerID?
     public private(set) var armed: TransportKind? = nil {
         didSet { if armed == nil { armedDeadline = nil } }
@@ -87,11 +109,13 @@ public struct GatewayMachine: Sendable {
 
     public init(pairedClients: Set<PeerID>, localTransports: Set<TransportKind>, controlLossGrace: TimeInterval = 30,
                 demand: GatewayDemandConfiguration = GatewayDemandConfiguration(),
-                dataSetupDeadlines: DataSetupDeadlines = DataSetupDeadlines()) {
+                dataSetupDeadlines: DataSetupDeadlines = DataSetupDeadlines(),
+                controlDeadlines: ControlDeadlines = ControlDeadlines()) {
         self.pairedClients = pairedClients
         self.localTransports = localTransports
         self.controlLossGrace = controlLossGrace
         self.dataSetupDeadlines = dataSetupDeadlines
+        self.controlDeadlines = controlDeadlines
         self.demand = GatewayDemand(configuration: demand)
     }
 
@@ -128,24 +152,13 @@ public struct GatewayMachine: Sendable {
             controlUp = true
             authenticated = false
             forgetControlLink()
-            return []
+            // D1.6: the client authenticates within its deadline or the link is disconnected.
+            let deadline = now + controlDeadlines.authenticationSeconds
+            authenticationDeadline = deadline
+            return [.wake(at: deadline)]
         case .controlLost:
-            controlUp = false
-            authenticated = false
-            forgetControlLink()
-            var effects: [GatewayEffect] = []
-            if let armed { effects.append(.closeData(armed)) }
-            armed = nil
-            if active != nil {
-                // The window runs from the first loss: a control link that connects and drops
-                // again without authenticating does not extend it (D1.4).
-                let lost = controlLostAt ?? now
-                controlLostAt = lost
-                effects.append(.wake(at: lost + controlLossGrace))
-            } else {
-                client = nil
-            }
-            return effects
+            pairingInProgress = false
+            return loseControl(now: now)
         case .clientAuthenticated(let peer):
             guard running, controlUp, pairedClients.contains(peer) else { return [] }
             if let previous = client, previous != peer {
@@ -160,6 +173,7 @@ public struct GatewayMachine: Sendable {
             }
             client = peer
             authenticated = true
+            authenticationDeadline = nil
             controlLostAt = nil
             return [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
                     .send(.gatewayStatus(GatewayStatus(cellularAvailable: cellularAvailable)))]
@@ -219,8 +233,18 @@ public struct GatewayMachine: Sendable {
             }
             guard let report = demand.next(reading) else { return [] }
             return [.send(.gatewayDemand(report))]
+        case .pairingInProgress(let inProgress):
+            let wasPairing = pairingInProgress
+            pairingInProgress = inProgress
+            // Only the end of a pairing that was running restarts the deadline, so a stray end
+            // (an abort with no exchange) cannot extend an unauthenticated link.
+            guard wasPairing, !inProgress, running, controlUp, !authenticated else { return [] }
+            let deadline = now + controlDeadlines.authenticationSeconds
+            authenticationDeadline = deadline
+            return [.wake(at: deadline)]
         case .tick:
             var effects = expireArm(now: now)
+            effects += expireAuthentication(now: now)
             guard let lost = controlLostAt, now >= lost + controlLossGrace else { return effects }
             controlLostAt = nil
             client = nil
@@ -287,6 +311,38 @@ public struct GatewayMachine: Sendable {
         dataSetupTimeouts += 1
         lastDataSetupTimeout = kind
         return kind == active ? [] : [.closeData(kind)]
+    }
+
+    /// The control link is gone, or given up on: an armed path closes, and live data keeps the
+    /// bounded grace window, which runs from the first loss.
+    private mutating func loseControl(now: TimeInterval) -> [GatewayEffect] {
+        controlUp = false
+        authenticated = false
+        forgetControlLink()
+        var effects: [GatewayEffect] = []
+        if let armed { effects.append(.closeData(armed)) }
+        armed = nil
+        if active != nil {
+            // The window runs from the first loss: a control link that connects and drops
+            // again without authenticating does not extend it (D1.4).
+            let lost = controlLostAt ?? now
+            controlLostAt = lost
+            effects.append(.wake(at: lost + controlLossGrace))
+        } else {
+            client = nil
+        }
+        return effects
+    }
+
+    /// D1.6: a control link whose client has not authenticated by its deadline is disconnected
+    /// and handled as a control loss, unless a pairing exchange holds it. The adapter drops the
+    /// link on `disconnectControl`; the machine does not wait for its loss callback.
+    private mutating func expireAuthentication(now: TimeInterval) -> [GatewayEffect] {
+        guard let deadline = authenticationDeadline, now >= deadline, running, controlUp, !authenticated,
+              !pairingInProgress else { return [] }
+        authenticationDeadline = nil
+        authenticationTimeouts += 1
+        return [.disconnectControl] + loseControl(now: now)
     }
 
     /// What one control link learned about its client ends with that link.

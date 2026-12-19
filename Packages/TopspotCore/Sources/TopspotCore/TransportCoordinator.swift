@@ -14,10 +14,14 @@ import Foundation
 ///   Demand is still measured, so when control returns the policy reflects real load.
 /// - A recommendation is forwarded only while one path is active and nothing is being
 ///   negotiated. Make-before-break and the final close stay with the machine.
-/// - A peer Wi-Fi attempt in Auto that the gateway rejects, or whose data path fails or misses
-///   its setup deadline (D1.5) before it becomes ready, is a failed promotion and backs off in
-///   the policy. A working path that fails is a link failure the machine handles at once; it
-///   is not a failed promotion.
+/// - A peer Wi-Fi attempt in Auto that the gateway rejects or never answers (D1.6), or whose
+///   data path fails or misses its setup deadline (D1.5) before it becomes ready, is a failed
+///   promotion and backs off in the policy. A working path that fails is a link failure the
+///   machine handles at once; it is not a failed promotion.
+/// - A demotion to BLE in Auto that the gateway rejects or never answers (D1.6) backs off here,
+///   with the policy's promotion backoff bounds, until the active transport next changes. The
+///   policy itself has no demotion backoff, so without this a lost decision would be followed by
+///   a new demotion at the next sample, every proposal deadline, for as long as demand stays low.
 /// - The policy hears each change of the active transport when the new path is ready, so
 ///   the high-speed dwell is measured from readiness, not from the proposal.
 ///
@@ -46,6 +50,12 @@ public struct TransportCoordinator<Random: RandomSource> {
     public private(set) var activationCount = 0
     /// Peer Wi-Fi attempts in Auto that were rejected or failed before becoming ready.
     public private(set) var failedPromotionCount = 0
+    /// Demotions to BLE in Auto that the gateway rejected or never answered (D1.6).
+    public private(set) var failedDemotionCount = 0
+    /// No demotion is forwarded before this time; `-infinity` when none failed since the active
+    /// transport last changed, `infinity` once the backoff budget is spent.
+    public private(set) var demotionRetryNotBefore: TimeInterval = -.infinity
+    private var demotionBackoff: RetryBackoff
     private var random: Random
     private var reportedActive: TransportKind?
 
@@ -57,6 +67,10 @@ public struct TransportCoordinator<Random: RandomSource> {
         self.meter = meter
         self.probe = probe
         self.random = random
+        let bounds = policy.configuration
+        self.demotionBackoff = RetryBackoff(minimum: bounds.promotionBackoffMinimum,
+                                            maximum: bounds.promotionBackoffMaximum,
+                                            maxAttempts: bounds.promotionBackoffAttempts)
     }
 
     public var status: SessionStatus { machine.status }
@@ -124,7 +138,7 @@ public struct TransportCoordinator<Random: RandomSource> {
             guard current == .bluetooth else { return [] }
             return apply(.policyRecommends(.peerWiFi), now: sample.time)
         case .demote:
-            guard current == .peerWiFi else { return [] }
+            guard current == .peerWiFi, sample.time >= demotionRetryNotBefore else { return [] }
             return apply(.policyRecommends(.bluetooth), now: sample.time)
         }
     }
@@ -162,19 +176,43 @@ public struct TransportCoordinator<Random: RandomSource> {
             && (machine.pendingProposal?.transport == .peerWiFi || machine.candidate == .peerWiFi)
     }
 
+    /// A demotion to BLE is being proposed in Auto while peer Wi-Fi carries data.
+    private var demotionInProgress: Bool {
+        machine.mode == .auto && machine.active == .peerWiFi && machine.pendingProposal?.transport == .bluetooth
+    }
+
     private mutating func apply(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
         let wasAttempting = peerWiFiAttemptInProgress
+        let wasDemoting = demotionInProgress
         let timeoutsBefore = machine.dataSetupTimeouts
+        let unansweredBefore = machine.proposalTimeouts
         let effects = machine.handle(event, now: now)
-        // A candidate that missed its setup deadline ends on a tick, not on a failure event.
+        // A candidate that missed its setup deadline, or a proposal that missed its answer
+        // deadline (D1.6), ends on a tick, not on a failure event.
         let timedOut = machine.dataSetupTimeouts != timeoutsBefore && machine.lastDataSetupTimeout == .peerWiFi
+        let unanswered = machine.proposalTimeouts != unansweredBefore ? machine.lastProposalTimeout : nil
         if wasAttempting, !peerWiFiAttemptInProgress, machine.active != .peerWiFi,
-           Self.endsAttemptAsFailure(event) || timedOut {
+           Self.endsAttemptAsFailure(event) || timedOut || unanswered == .peerWiFi {
             failedPromotionCount += 1
             policy.promotionFailed(at: now, random: &random)
         }
+        if wasDemoting, !demotionInProgress, machine.active == .peerWiFi, machine.candidate == nil,
+           Self.endsAttemptAsFailure(event) || unanswered == .bluetooth {
+            demotionFailed(at: now)
+        }
         noteActivation(now: now)
         return effects
+    }
+
+    /// D1.6: the next demotion waits for the backoff; once its budget is spent, demotions wait
+    /// until the active transport changes.
+    private mutating func demotionFailed(at time: TimeInterval) {
+        failedDemotionCount += 1
+        if let delay = demotionBackoff.nextDelay(using: &random) {
+            demotionRetryNotBefore = time + delay
+        } else {
+            demotionRetryNotBefore = .infinity
+        }
     }
 
     /// Control loss, a mode change or a disconnect also end an attempt, but say nothing
@@ -194,6 +232,9 @@ public struct TransportCoordinator<Random: RandomSource> {
         let current = machine.active
         guard current != reportedActive else { return }
         reportedActive = current
+        // A new working path starts a new demotion budget.
+        demotionBackoff.reset()
+        demotionRetryNotBefore = -.infinity
         guard let transport = current else { return }
         activationCount += 1
         policy.activated(transport, at: now)

@@ -72,7 +72,13 @@ public final class SessionDriver<Random: RandomSource> {
         traceBeforeHandling(event)
         let losses = machine.heartbeatLosses
         let setupTimeouts = machine.dataSetupTimeouts
-        perform(handle(event, now: clock()))
+        let authenticationTimeouts = machine.authenticationTimeouts
+        let proposalTimeouts = machine.proposalTimeouts
+        let effects = handle(event, now: clock())
+        // D1.6: traced before the effects run, so the Mac can still see the link it gave up on.
+        if machine.authenticationTimeouts != authenticationTimeouts { onTrace?(.controlTimeout(.authentication)) }
+        if machine.proposalTimeouts != proposalTimeouts { onTrace?(.controlTimeout(.proposalAnswer)) }
+        perform(effects)
         if machine.dataSetupTimeouts != setupTimeouts, let kind = machine.lastDataSetupTimeout {
             onTrace?(.dataLinkFailed(kind))  // D1.5: the path missed its setup deadline
         }

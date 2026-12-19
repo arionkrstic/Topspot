@@ -18,6 +18,12 @@ import TopspotCore
 // outlives its setup deadline (D1.5). An opt-in fault, stalled setups, makes some data links
 // never complete: the iPhone either gives up and releases its arm without telling the Mac (its
 // peer Wi-Fi dialer exhausted) or keeps waiting, and only the deadlines can clear them.
+// Two more opt-in faults exercise the control-plane deadlines (D1.6): silent handshakes, where
+// the iPhone accepts a BLE connection and never answers the handshake, and lost decisions, where
+// a mode decision never reaches the Mac. After every step no connected control link on either
+// end stays unauthenticated past its authentication deadline, and no proposal stays pending past
+// its answer deadline. Every opt-in fault draws from the generator only when it is enabled, so
+// the default scenarios are drawn exactly as before.
 //
 // Everything is deterministic: scenario `n` of a family always uses the same seed, and a failure
 // names the seed, the step and the recent events. To replay one, run
@@ -84,6 +90,16 @@ struct SoakStats {
     var setupTimeouts = 0
     /// Armed paths the iPhone disarmed at their setup deadline (D1.5).
     var gatewaySetupTimeouts = 0
+    /// Handshakes the silent-handshake fault left unanswered (D1.6).
+    var silentHandshakes = 0
+    /// Mode decisions the lost-decision fault dropped (D1.6).
+    var lostDecisions = 0
+    /// Control links the Mac dropped at their authentication deadline (D1.6).
+    var authenticationTimeouts = 0
+    /// Control links the iPhone dropped at their authentication deadline (D1.6).
+    var gatewayAuthenticationTimeouts = 0
+    /// Proposals the Mac dropped as unanswered at their deadline (D1.6).
+    var proposalTimeouts = 0
 
     mutating func add(_ other: SoakStats) {
         messages += other.messages
@@ -100,6 +116,11 @@ struct SoakStats {
         stalledSetups += other.stalledSetups
         setupTimeouts += other.setupTimeouts
         gatewaySetupTimeouts += other.gatewaySetupTimeouts
+        silentHandshakes += other.silentHandshakes
+        lostDecisions += other.lostDecisions
+        authenticationTimeouts += other.authenticationTimeouts
+        gatewayAuthenticationTimeouts += other.gatewayAuthenticationTimeouts
+        proposalTimeouts += other.proposalTimeouts
     }
 }
 
@@ -175,6 +196,9 @@ private struct SoakClientSnapshot {
     let target: PeerID?
     let negotiating: Bool
     let setupTimeouts: Int
+    let controlUp: Bool
+    let authenticationTimeouts: Int
+    let proposalTimeouts: Int
 
     init(_ machine: SessionMachine<SoakRandom>) {
         active = machine.active
@@ -185,6 +209,9 @@ private struct SoakClientSnapshot {
         target = machine.target
         negotiating = machine.peerMessagesAccepted
         setupTimeouts = machine.dataSetupTimeouts
+        controlUp = machine.controlUp
+        authenticationTimeouts = machine.authenticationTimeouts
+        proposalTimeouts = machine.proposalTimeouts
     }
 }
 
@@ -205,8 +232,19 @@ final class SoakWorld {
     private let silentLinks: Bool
     /// Adds a fault the default soak never draws: a data link whose setup never completes.
     private let stalledSetups: Bool
+    /// Adds a fault the default soak never draws: the iPhone accepts a BLE control connection
+    /// and never answers the handshake (D1.6).
+    private let silentHandshakes: Bool
+    /// Adds a fault the default soak never draws: a mode decision is lost on its way to the Mac (D1.6).
+    private let lostDecisions: Bool
     /// Default setup deadlines, as both machines in this world use them (D1.5).
     private let deadlines = DataSetupDeadlines()
+    /// Default control-plane deadlines, as both machines in this world use them (D1.6).
+    private let controlDeadlines = ControlDeadlines()
+    /// When each end's current control link came up, and when the Mac's pending proposal was sent.
+    private var macControlUpAt = -Double.infinity
+    private var gatewayControlUpAt = -Double.infinity
+    private var proposalSentAt = -Double.infinity
     /// The control link generation that is silent, if any, and since when.
     private var silentGeneration: Int?
     private var silentSince: TimeInterval = 0
@@ -268,12 +306,14 @@ final class SoakWorld {
     private var recent: [SoakLogEntry] = []
 
     init(seed: UInt64, family: SoakFamily, recovery: RecoverySettings = .control, silentLinks: Bool = false,
-         stalledSetups: Bool = false) {
+         stalledSetups: Bool = false, silentHandshakes: Bool = false, lostDecisions: Bool = false) {
         self.seed = seed
         self.family = family
         self.recovery = recovery
         self.silentLinks = silentLinks
         self.stalledSetups = stalledSetups
+        self.silentHandshakes = silentHandshakes
+        self.lostDecisions = lostDecisions
         var rng = SoakRandom(seed: seed)
         latency = rng.pick([0, 0.02, 0.15])
         connectDelay = rng.pick([0.05, 0.3, 1.0])
@@ -451,6 +491,7 @@ final class SoakWorld {
         let machine = self.machine
         let negotiating = machine.peerMessagesAccepted
         if before.negotiating || negotiating { lastNegotiatingAt = now }
+        if machine.controlUp && !before.controlUp { macControlUpAt = now }
         if machine.authorized && !before.authorized {
             capabilitiesSinceAuthentication = false
             recoveryConnects = 0
@@ -489,6 +530,24 @@ final class SoakWorld {
                 try check(effects.contains(.closeData(kind)), "a missed setup deadline did not close \(kind)")
             }
         }
+        // D1.6: a missed authentication deadline ends only on a tick and drops the link it ended;
+        // an unanswered proposal ends only on a tick and is no longer pending.
+        let unauthenticated = machine.authenticationTimeouts - before.authenticationTimeouts
+        if unauthenticated > 0 {
+            stats.authenticationTimeouts += unauthenticated
+            try check(fromTick && unauthenticated == 1 && before.controlUp && !before.authorized,
+                      "\(unauthenticated) authentication deadlines missed on \(cause)")
+            try check(!machine.controlUp && effects.contains(.disconnectControl),
+                      "a missed authentication deadline left control up after \(cause)")
+        }
+        let unanswered = machine.proposalTimeouts - before.proposalTimeouts
+        if unanswered > 0 {
+            stats.proposalTimeouts += unanswered
+            try check(fromTick && unanswered == 1 && before.pending != nil,
+                      "\(unanswered) proposals unanswered on \(cause)")
+            try check(machine.pendingProposal?.id != before.pending?.id,
+                      "an unanswered proposal \(String(describing: before.pending)) is still pending after \(cause)")
+        }
 
         // No data path is negotiated or opened without authenticated BLE control.
         try check(machine.candidate == nil || negotiating,
@@ -521,14 +580,18 @@ final class SoakWorld {
                     replaces = before.mode != machine.mode
                 case .event(.received(.modeDecision(let decision))):
                     replaces = decision.proposalID == pending.id
+                case .event(.tick):
+                    replaces = unanswered > 0  // D1.6: dropped as unanswered first
                 default:
                     replaces = false
                 }
                 try check(replaces, "proposed \(proposal.transport) while proposal \(pending) was still pending, on \(cause)")
             }
-            if fromTick && expired > 0 {
-                // A fallback after a missed deadline, like one after a reported setup failure:
-                // each takes one transport out of the mode, so they are bounded by the retries.
+            proposalSentAt = now
+            if fromTick && (expired > 0 || unanswered > 0) {
+                // A fallback after a missed setup or answer deadline, like one after a reported
+                // setup failure or a rejection: each takes one transport out of the mode, so they
+                // are bounded by the retries.
                 setupFallbacks += 1
                 try check(setupFallbacks <= (SessionConfiguration().dataRetryAttempts + 1) * TransportKind.allCases.count,
                           "\(setupFallbacks) setup-deadline fallbacks since the last success or user action")
@@ -631,10 +694,15 @@ final class SoakWorld {
                 closing = false
                 schedule(at: now + connectDelay, .connectDone(generation))
             case .authenticate:
-                if link == .up && !closing {
-                    let delay = authDelay + (slowAuth ? 20 + 25 * rng.unit() : 0)
-                    schedule(at: now + delay, .authDone(generation))
+                guard link == .up && !closing else { break }
+                // Only drawn when silent handshakes are enabled, so the default soak's sequence is unchanged.
+                if silentHandshakes && rng.chance(25) {
+                    stats.silentHandshakes += 1
+                    log(.world(now, "the iPhone never answers the handshake"))
+                    break
                 }
+                let delay = authDelay + (slowAuth ? 20 + 25 * rng.unit() : 0)
+                schedule(at: now + delay, .authDone(generation))
             case .send(let message):
                 if link == .up && !closing { try send(message, toGateway: true) }
             case .openData(let kind):
@@ -670,6 +738,12 @@ final class SoakWorld {
             bytes = try ControlCodec.encode(message)
         } catch {
             throw violation("\(message) did not encode: \(error)")
+        }
+        // Only drawn when lost decisions are enabled, so the default soak's sequence is unchanged.
+        if lostDecisions && !toGateway, case .modeDecision = message, rng.chance(20) {
+            stats.lostDecisions += 1
+            log(.world(now, "a mode decision is lost"))
+            return
         }
         let time: TimeInterval
         if toGateway {
@@ -790,7 +864,17 @@ final class SoakWorld {
         let preArmed = gateway.armed
         let preTimeouts = gateway.dataSetupTimeouts
         let preAuthenticated = gateway.controlUp && gatewayAuthenticated
+        let preControlUp = gateway.controlUp
+        let preAuthenticationTimeouts = gateway.authenticationTimeouts
         let effects = gateway.handle(event, now: now)
+        if gateway.controlUp && (!preControlUp || event == .controlConnected) { gatewayControlUpAt = now }
+        let droppedUnauthenticated = gateway.authenticationTimeouts - preAuthenticationTimeouts
+        if droppedUnauthenticated > 0 {
+            stats.gatewayAuthenticationTimeouts += droppedUnauthenticated
+            try check(event == .tick && droppedUnauthenticated == 1 && preControlUp && !preAuthenticated
+                        && !gateway.controlUp && effects.contains(.disconnectControl),
+                      "the iPhone missed \(droppedUnauthenticated) authentication deadlines on \(event)")
+        }
 
         let sentCapabilities = effects.contains { effect in
             if case .send(.capabilities) = effect { return true }
@@ -950,6 +1034,19 @@ final class SoakWorld {
         if let kind = gateway.armed {
             try check(now - gatewayArmedAt <= deadlines.seconds(for: kind) + soakEpsilon,
                       "the iPhone has held \(kind) armed \(now - gatewayArmedAt) s, past its setup deadline")
+        }
+        // D1.6: nothing waits on the peer over BLE control beyond its deadline, on either end.
+        if machine.target != nil, machine.controlUp, !machine.authorized {
+            try check(now - macControlUpAt <= controlDeadlines.authenticationSeconds + soakEpsilon,
+                      "the Mac has waited \(now - macControlUpAt) s for the iPhone to authenticate, past its deadline")
+        }
+        if let pending = machine.pendingProposal {
+            try check(now - proposalSentAt <= controlDeadlines.proposalAnswerSeconds + soakEpsilon,
+                      "proposal \(pending) has waited \(now - proposalSentAt) s for an answer, past its deadline")
+        }
+        if gateway.running, gateway.controlUp, !gatewayAuthenticated {
+            try check(now - gatewayControlUpAt <= controlDeadlines.authenticationSeconds + soakEpsilon,
+                      "the iPhone has waited \(now - gatewayControlUpAt) s for the Mac to authenticate, past its deadline")
         }
         let status = machine.status
         if case .online(let kind) = status {
@@ -1164,11 +1261,13 @@ final class SoakWorld {
 final class SoakTests: XCTestCase {
     /// Runs `count` scenarios from consecutive seeds; reports at most a few violations.
     private func soak(_ family: SoakFamily, count: Int, steps: Int, firstSeed: UInt64,
-                      stalledSetups: Bool = false) -> SoakStats {
+                      stalledSetups: Bool = false, silentHandshakes: Bool = false,
+                      lostDecisions: Bool = false) -> SoakStats {
         var total = SoakStats()
         var failures = 0
         for index in 0..<count {
-            let world = SoakWorld(seed: firstSeed + UInt64(index), family: family, stalledSetups: stalledSetups)
+            let world = SoakWorld(seed: firstSeed + UInt64(index), family: family, stalledSetups: stalledSetups,
+                                  silentHandshakes: silentHandshakes, lostDecisions: lostDecisions)
             do {
                 try world.run(steps: steps)
             } catch {
@@ -1217,6 +1316,22 @@ final class SoakTests: XCTestCase {
         XCTAssertGreaterThan(stats.onlineSteps, 500, "sessions came back online after stalls")
     }
 
+    /// D1.6: 96 scenarios of 200 steps with every fault, where a quarter of BLE handshakes are
+    /// never answered by the iPhone and a fifth of mode decisions never reach the Mac. After every
+    /// step no control link on either end has been unauthenticated past its authentication
+    /// deadline and no proposal has been pending past its answer deadline; every other invariant
+    /// still holds, recovery stays within its budget, and sessions still come online.
+    func testControlDeadlinesEndEveryWaitOnThePeer() {
+        let stats = soak(.faults, count: 96, steps: 200, firstSeed: 0x70F5_C0DE,
+                         silentHandshakes: true, lostDecisions: true)
+        XCTAssertGreaterThan(stats.silentHandshakes, 20, "handshakes went unanswered")
+        XCTAssertGreaterThan(stats.authenticationTimeouts, 20, "the Mac's deadline dropped silent links")
+        XCTAssertGreaterThan(stats.gatewayAuthenticationTimeouts, 20, "the iPhone's deadline dropped silent links")
+        XCTAssertGreaterThan(stats.lostDecisions, 20, "decisions were lost")
+        XCTAssertGreaterThan(stats.proposalTimeouts, 20, "the Mac's deadline dropped unanswered proposals")
+        XCTAssertGreaterThan(stats.onlineSteps, 500, "sessions came back online")
+    }
+
     /// Replays one scenario. Point it at a reported seed and step count while debugging.
     func testReplayOneScenario() {
         XCTAssertNoThrow(try replay(seed: 0x70F5_0000, family: .faults, steps: 200))
@@ -1244,15 +1359,19 @@ final class SoakRegressionTests: XCTestCase {
     /// timer, so live data flowed without authenticated control for as long as authentication
     /// took, and a further drop restarted the window.
     func testReconnectingWithoutAuthenticationDoesNotExtendTheGraceWindow() {
-        var machine = makeMachine()
+        // An authentication deadline longer than the grace window, so this test sees the grace
+        // window alone; ControlDeadlineTests covers the default deadline in the same sequence.
+        var configuration = SessionConfiguration()
+        configuration.controlDeadlines.authentication = 120
+        var machine = makeMachine(configuration: configuration)
         machine.establishControl()
         machine.acceptPendingAndReady()
         XCTAssertEqual(machine.active, .peerWiFi)
         XCTAssertTrue(machine.handle(.controlLost, now: 10).contains(.wake(at: 40)))
-        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 11), [.authenticate(phone)])
+        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 11), [.authenticate(phone), .wake(at: 131)])
         XCTAssertEqual(machine.status, .authenticating, "a connection alone is not a session")
         XCTAssertTrue(machine.handle(.controlLost, now: 12).contains(.wake(at: 40)), "the window runs from the first loss")
-        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 13), [.authenticate(phone)])
+        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 13), [.authenticate(phone), .wake(at: 133)])
         XCTAssertEqual(machine.handle(.tick, now: 39.9), [])
         XCTAssertEqual(machine.handle(.tick, now: 40), [.closeData(.peerWiFi)])
         XCTAssertNil(machine.active)

@@ -82,7 +82,8 @@ final class SessionMachineTests: XCTestCase {
         var machine = makeMachine(local: allWireless)
         _ = machine.handle(.bluetoothChanged(.poweredOn), now: 0)
         _ = machine.handle(.userConnect(phone), now: 0)
-        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 0), [.authenticate(phone)])
+        // The handshake starts with its authentication deadline (D1.6): 10 s by default.
+        XCTAssertEqual(machine.handle(.controlConnected(phone), now: 0), [.authenticate(phone), .wake(at: 10)])
         XCTAssertEqual(machine.handle(.peerAuthenticated(phone), now: 0), [
             .send(.capabilities(CapabilityAdvert(dataTransports: allWireless))),
             .send(.settings(SessionSettings(mode: .auto))),
@@ -255,7 +256,9 @@ final class SessionMachineTests: XCTestCase {
         machine.acceptPendingAndReady()
         let effects = machine.handle(.dataFailed(.peerWiFi), now: 10)
         XCTAssertEqual(proposals(effects).map(\.transport), [.bluetooth])
-        XCTAssertFalse(effects.contains { if case .wake = $0 { return true }; return false },
+        // The only wake is the proposal's own answer deadline (D1.6), not a retry timer.
+        XCTAssertEqual(effects.filter { if case .wake = $0 { return true }; return false },
+                       [.wake(at: 10 + ControlDeadlines().proposalAnswerSeconds)],
                        "fallback does not wait for a Wi-Fi retry")
         machine.acceptPendingAndReady(now: 10.2)
         XCTAssertEqual(machine.status, .online(.bluetooth))

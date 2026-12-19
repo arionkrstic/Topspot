@@ -51,7 +51,8 @@ final class CandidateDeadlineTests: XCTestCase {
 
         let expired = machine.handle(.tick, now: 21)
         XCTAssertEqual(expired, [.closeData(.peerWiFi),
-                                 .send(.proposeMode(ModeProposal(id: first.id &+ 1, mode: .auto, transport: .bluetooth)))])
+                                 .send(.proposeMode(ModeProposal(id: first.id &+ 1, mode: .auto, transport: .bluetooth))),
+                                 .wake(at: 31)])  // the fallback proposal's answer deadline (D1.6)
         XCTAssertNil(machine.candidate)
         XCTAssertNil(machine.candidateDeadline)
         XCTAssertEqual(machine.dataSetupTimeouts, 1)
