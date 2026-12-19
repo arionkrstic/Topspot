@@ -697,3 +697,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: A deterministic regression failed against the parent and passed after the fix; 743 tests passed in the combined Linux suite. Two fixtures now supply explicit cellular status without relaxing assertions. R10 no-cable and peer-only closure were independently reproduced in simulation; these end-to-end acceptance probes remain outside the green suite.
 - Blockers: R10 repair requires a separate wire-behavior decision. No physical device test was run.
 - Next: In W1 verify that control-only, known offline and confirmed online are visibly distinct through cellular loss. Revert this commit if state presentation regresses.
+
+## 2026-12-19 · B2.1 · Data transport · feature/topspot-continuation · active
+- Work: Recheck room for an owed grant after a committed control fragment frees queue capacity. Exercise the production pump with fake radio callbacks; no new wire messages or changes to security contracts.
+- Evidence: Regression failed before the change and passed after, including full and partial drains; combined integrated Linux suite ran 743 tests with zero failures.
+- Blockers: Actual CoreBluetooth readiness and radio behavior need physical trials.
+- Next: Run swift test --package-path Packages/TopspotCore --filter BLELinkPumpTests; revert this commit if a readiness loop or delivery regression appears.

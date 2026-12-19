@@ -10,7 +10,7 @@ let package = Package(
     platforms: [.iOS("17.0"), .macOS("14.0")],
     products: [
         .library(name: "TopspotCore", targets: ["TopspotCore"]),
-        // CoreBluetooth adapters. Empty on platforms without CoreBluetooth.
+        // Portable BLE write pump, plus native adapters when CoreBluetooth is available.
         .library(name: "TopspotBluetooth", targets: ["TopspotBluetooth"]),
         // Pairing and link encryption. Uses swift-crypto, which is CryptoKit on Apple platforms.
         .library(name: "TopspotSecurity", targets: ["TopspotSecurity"]),
@@ -33,6 +33,7 @@ let package = Package(
         .executableTarget(name: "topspot-trace", dependencies: ["TopspotCore"]),
         .executableTarget(name: "topspot-bench", dependencies: ["TopspotCore", "TopspotSecurity"]),
         .testTarget(name: "TopspotCoreTests", dependencies: ["TopspotCore"]),
+        .testTarget(name: "TopspotBluetoothTests", dependencies: ["TopspotCore", "TopspotBluetooth"]),
         .testTarget(name: "TopspotSecurityTests", dependencies: [
             "TopspotCore",
             "TopspotSecurity", .product(name: "Crypto", package: "swift-crypto"),

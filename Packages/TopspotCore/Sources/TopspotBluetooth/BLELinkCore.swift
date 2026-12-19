@@ -1,4 +1,3 @@
-#if canImport(CoreBluetooth)
 import Foundation
 import TopspotCore
 
@@ -201,6 +200,13 @@ public class BLELinkCore: NSObject {
             guard let channel = BLEChannel(rawValue: fragment[fragment.startIndex] & 0x3F),
                   write(fragment, on: channel) else { return }
             flow.commitFragment(fragment)
+            // Room for a previously deferred grant can appear during this drain. A radio
+            // that accepts the entire backlog owes no further readiness callback. Retry
+            // after control writes, the only fragments that free control-queue space.
+            if channel == .control {
+                stageSealedGrant()
+                guard isLinkOpen else { return }
+            }
         }
     }
 
@@ -236,4 +242,3 @@ public class BLELinkCore: NSObject {
         pump()
     }
 }
-#endif

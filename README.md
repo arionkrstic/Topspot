@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · B2.1 — Fixed a BLE pump stall when draining control traffic makes room for a deferred grant.
+
 - 2026-12-19 · D1.11 — The Mac no longer reports Internet before receiving positive authenticated cellular status.
 
 - 2026-12-19 · N1.1 — The inherited TopspotMac app builds unsigned on Xcode 27.2; added a repeatable Apple smoke runner.

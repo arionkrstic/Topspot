@@ -5,7 +5,7 @@
 - `W1.1 | Mac client | feature/topspot-continuation | Topspot/macOS/ | source only | verify loopback listener failure and clean teardown | Apple compile outstanding`
 - `I1.1 | iPhone and widget | feature/topspot-continuation | Topspot/iOS, Activity, Widgets Swift | source only | verify entry and restoration safety; compile | Apple compile outstanding`
 - `D1.11 | Session correctness | feature/topspot-continuation | session machine and focused tests | Linux integrated 743 passed | decide R10 separately; test cellular toggles in W1 | peer-close wire behavior unchanged`
-- `B2.1 | Data transport | feature/topspot-continuation | BLE flow, Bluetooth and network adapters, focused tests and benchmark | prior Linux CI only | verify bounded queue, readiness and path classification | no radio evidence`
+- `B2.1 | Data transport | feature/topspot-continuation | Bluetooth adapter and focused tests | integrated Linux 743 passed | test final write after a link switch and verify radio separately | no throughput claim`
 - `Q1.2 | Trust and evidence | feature/topspot-continuation | W1 evidence and fixtures | four probe fixtures passed | corroborate active peer route and carrier egress on the same transfer | physical build and devices needed`
 
 **Historical handoff:** Duet's former active claims are retired, not erased. These rows record inherited work, not current ownership.
