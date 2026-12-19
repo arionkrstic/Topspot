@@ -114,7 +114,7 @@ P2.2 logic in `TopspotCore`, tested in `PowerTests.swift` and `SoakTests`; the a
 
 App timers: the Mac's one-shot sampler re-arms at `driver.recommendedSampleInterval` with leeway at most 250 ms (100 ms for 1 s readings since P2.5) so a 4 s reading stays inside the meter's 5 s gap; `sampleInterval` stays 1 s as the first reading's delay. The iPhone's repeating timer is replaced when the interval changes, tolerance at most 0.5 s (0.25 s for 1 s readings). The Live Activity is unaffected: `ActivityThrottle` pushes throughput at most every 30 s.
 
-**One ping for two checks.** The D18 latency probe pings only in Auto while BLE carries flowing data. The W2.3 heartbeat (off by default) sends no ping for an interval in which the peer answered a probe (`ControlHeartbeat.noteProbeAnswer`, fed for every pong outside the heartbeat's identifier range). Misses are counted as before, so the loss bound `(3 + 1) × interval` is unchanged.
+**One ping per round trip.** The D18 latency probe pings only in Auto while BLE carries flowing data. The W2.3 heartbeat (off by default) sends no ping for an interval in which a pong arrived (`ControlHeartbeat.notePong`, fed for every pong from the authenticated peer: a probe's answer since P2.2, and the answer to the heartbeat's own ping since the idle pass below). Misses are counted as before, so the loss bound `(3 + 1) × interval` is unchanged.
 
 **Less code.** The per-deadline `.wake(at:)` code is gone from both machines, `retryIfNeeded` became `scheduleDataRetry` with no wake effect, and `DataSetupDeadlines` and `ControlDeadlines` share `Deadline.clamped(_:to:)`. `Deadline` and `WakePlan` live in `Backoff.swift` next to `RetryBackoff`.
 
@@ -123,10 +123,10 @@ Wakeups per minute, computed with default settings; the user's own traffic is no
 | Situation | Before | After |
 |---|---|---|
 | Mac, session up, idle (any mode, no heartbeat) | 60 sampler | 15 (1 s for 3 s, then every 4 s) |
-| Mac, idle, 5 s heartbeat | 60 + 12 heartbeat | 15 + 12 |
+| Mac, idle, 5 s heartbeat | 60 + 12 heartbeat | 15 + 12; 15 + 6 since the idle pass |
 | Mac, traffic flowing | 60 | 60 |
 | Mac, Auto on BLE, traffic, 5 s heartbeat: BLE pings | 12 probe + 12 heartbeat | 12 probe |
-| Mac, Auto on BLE, idle, 5 s heartbeat: BLE pings | 12 heartbeat | 12 heartbeat (no probe without data) |
+| Mac, Auto on BLE, idle, 5 s heartbeat: BLE pings | 12 heartbeat | 12 heartbeat (no probe without data); 6 since the idle pass |
 | iPhone serving, idle | 60 | 15 |
 | iPhone running, no client or client without reports | 60 | 15 (2 since P2.5 with no client) |
 | iPhone, download running or data queued | 60 | 60 |
@@ -143,6 +143,34 @@ Machine wakes per scenario, checked in `PowerTests.swift` with a one-timer sched
 **Trade-offs.** A burst just after an idle reading is seen at most 4 s later instead of 1 s, then readings are 1 s apart. A sustained-demand promotion (D03: above 30 KB/s for 3 s) comes within 3 s + 4 s of the burst's start (`testABurstAfterIdlePromotesWithinTheD03WindowPlusTheIdleInterval`); a backlog or delay promotion at most 4 s after it builds (`testABacklogAfterIdlePromotesAtTheNextReading`). Demotion is not delayed. On the iPhone the first report of a download started while idle can come up to 4 s later, span intact. A gateway report received more than 3 s before the Mac's next idle reading is ignored as stale (D18), but the Mac's own counters show the traffic and the next reading, 1 s later, takes the next report. Displayed rates refresh every 4 s while idle. Nothing here changes which transport is used, how BLE control is authenticated or any deadline's length.
 
 Tests: wake counts and on-time deadlines under a one-timer scheduler for both machines; `scheduledWake == nextDeadline` after every event; at most one wake per event; idempotent ticks; no wake for a deadline a tick cannot act on; the meter's and gateway's idle rules and bounds; a burst, a backlog and a demotion after idle; no idle interval while a path is negotiated; one ping serving heartbeat and probe. `SoakTests` checks after every step on both ends that the one requested wake equals the earliest deadline and that a tick is scheduled at or before it. Tests whose effect lists changed say why next to the assertion.
+
+### Idle control traffic (worker BF, 2026-12-19, not compiled)
+
+On an idle session BLE control is the one radio that stays on, so every control message costs energy on both devices: the Mac writes, the iPhone wakes to read and, under `.high` connection latency (R6), may not skip the connection events it otherwise could. `IdleTrafficTests` runs both ends in one world (the Mac's `TransportCoordinator`, the iPhone's `GatewayMachine`), connects at 0 with no application traffic, and counts per simulated hour what crosses BLE control each way, machine wakes (one timer per end, as `WakeTimer`), demand readings and BLE credit grants. Messages cross at once; the counts are computed from the logic, not measured.
+
+What an idle hour costs, the second hour of the session (the first adds the setup and the Auto demotion, below):
+
+| Configuration (Auto) | Mac → iPhone | iPhone → Mac | Demand reports | Credit grants | Mac machine wakes | iPhone machine wakes | Demand readings (each end) |
+|---|---|---|---|---|---|---|---|
+| Default (`control`), before and after | 0 | 0 | 0 | 0 | 0 | 0 | 900 |
+| `hb5`, before → after | 720 pings → 360 | 720 pongs → 360 | 0 | 0 | 720 → 360 | 0 | 900 |
+| `hb15` | 240 → 120 | 240 → 120 | 0 | 0 | 240 → 120 | 0 | 900 |
+| `hb30` | 120 → 60 | 120 → 60 | 0 | 0 | 120 → 60 | 0 | 900 |
+| `hb60` | 60 → 30 | 60 → 30 | 0 | 0 | 60 → 30 | 0 | 900 |
+
+BLE-only and peer-Wi-Fi-only sessions match the default row. The first hour of an Auto session adds, in every configuration: capabilities, settings and two proposals from the Mac; capabilities, cellular status, two decisions and one baseline demand report from the iPhone (the peer Wi-Fi path at 0, then the demotion to BLE at 62 s, after 60 s of low demand); two stale machine wakes on each end for setup deadlines met early (20 s and 77 s; none on the Mac with a heartbeat, whose wake is then always the earliest); 903 Mac and 902 iPhone readings. Each BLE link sends its initial credit grant once each way after the adverts.
+
+The one change, in the heartbeat variants only: **a pong covers the next interval and its wake.** A pong is a round trip over BLE control, which proves the link alive in both directions in that interval, so the due time that ends it sends no ping. That already held for the D18 probe's answer; now it holds for the answer to the heartbeat's own ping too, so on an idle link the heartbeat pings every other interval (ping, pong, one quiet interval, ping). Such a due time can neither ping nor declare loss (the pong reset the misses), so `nextDue` names the due time after it and the Mac does not wake for it; `poll` applies the skipped due time first, as it would have run (one miss, reset again by any message after it). Other messages (a demand report, a status) still reset the misses but do not replace the ping, as before: they prove only the iPhone-to-Mac direction.
+
+Why the bounds hold: every due time still counts its miss exactly as a wake at every interval would, and loss is still declared at the first due time with 3 misses, so it comes at most `(3 + 1) × interval` after the last message from the peer (20, 60, 120 or 240 s), never later; the skipped due time is one at which loss was impossible. The heartbeat still cannot extend grace or reset the recovery budget (D19). What changes is the margin a live but slow gateway has: after a pong, the next ping goes out one interval later, so a live link must answer within two intervals (10 s at `hb5`) instead of three, with two pings instead of three. BLE control is reliable at the link layer and a lost sealed message fails the Noise session anyway (R4), so the extra pings only gave a slow gateway more time; RT trials should still watch `heartbeat` losses on links that stay up. `IdleHeartbeatTests` checks the skipped wake, a pong or a message after it, the loss time for miss budgets 1 to 4 against the every-interval schedule, a late wake, and 300 random scripts (a peer that answers within one interval is never declared lost, a silent one always within `lossBound` of its last message, an idle one gets at most one ping every other interval); `SoakTests`' silent-link bound and `RecoveryVariantSoakTests` run unchanged.
+
+Looked at and left alone:
+
+- **Demand reports.** `GatewayDemand` already sends nothing while the gateway is idle: the baseline report when a client authenticates, then only on a change, once when a download stops, or every 5 s while data is queued. No keep-fresh floor is needed: the Mac ignores a report older than 3 s and uses its own counters. Pinned at 0 an hour.
+- **BLE credit grants.** Grants follow application reads, so an idle link sends none after the initial grant each way. Holding that initial grant until BLE carries data would save one sealed message per link and delay the first BLE data (a fallback) by a round trip, and it needs the adapters (`ControlCentral`, `ControlPeripheral`) to tell the endpoint when a BLE data path opens. Not worth it.
+- **Messages sent in the same event.** Only at authentication (capabilities with settings on the Mac, capabilities with status on the iPhone): once per session, and merging them is a wire change. Not done.
+- **Heartbeat pings while other traffic arrives.** Letting any message replace the ping would also silence the heartbeat while demand reports flow, but a report proves only one direction; the heartbeat's purpose (RECOVERY.md) is a two-way check. Kept as a ping per round trip.
+- **Demand readings** (900 an hour on each end) are now the largest idle cost in this table, but they are app timer wakeups, not radio. The 4 s idle interval is bounded by the D16 5 s gap so the first report after quiet keeps its span, and by the promotion latency after a burst (3 s + 4 s, D03). A longer idle interval, or readings driven by data-plane activity instead of a timer, is a policy decision for the owner with device measurements (B2.2), not a safe logic change.
 
 ## Apps
 
@@ -197,6 +225,8 @@ API: `ControlCentral` keeps its signatures (`startScanning()` is remembered unti
 - The Mac drops the link quietly (`ControlCentral.disconnect()` after a declared loss): its stack disables the notifications, so the iPhone gets `didUnsubscribeFrom` and advertises again.
 
 What stopping gives up, against keeping advertising on: a second Mac cannot see the gateway during a session (it could not use it either: `didSubscribeTo` ignores any central but the current client), so pairing a second Mac now finds no iPhone instead of one that never answers. If the iPhone notices a dropped link later than the Mac (longer supervision timeout), reconnection waits that difference, since the scan is not bounded. The one breaking case is an iPhone that never gets `didUnsubscribeFrom` for a client the Mac gave up, for example if macOS kept the physical link for another reason: the gateway would neither report the loss nor advertise (before P2.4 the stale client also stayed, but the gateway still advertised). RT2 decides it; the remedy is Apple's reconnection order on the Mac, `retrievePeripherals(withIdentifiers:)`, then `retrieveConnectedPeripherals(withServices: [TopspotGATT.service])`, then scanning. X1 must advertise while it has room for another client (`publishIfReady`'s `isLinkOpen` becomes "has room").
+
+**Control airtime while idle.** With the defaults an idle session sends nothing over BLE control after setup in either direction: no demand reports, no credit grants, no pings (`IdleTrafficTests`, [Idle control traffic](#idle-control-traffic-worker-bf-2026-12-19-not-compiled)), so under `.high` latency (R6) both radios only keep the connection events. The W2.3 heartbeat variants are the only idle senders; since the idle pass they send one ping and one pong every other interval (360 pairs an hour at `hb5`, was 720). Whether that difference shows in energy is for the RT trials.
 
 Not changed, with the reason: advertisement content (the service UUID alone, no local name: smallest packet and nothing that names the device, PRIVACY-TOPSPOT.md; the interval is chosen by iOS, fast in the foreground and slow or in the overflow area in the background, with no public setter); connection options (none of the public ones affects power); background modes (the iPhone keeps exactly `bluetooth-peripheral`, the Mac needs none; `restoreIdentifier` stays so the published service survives a relaunch, APPSTORE.md); L2CAP channels (D04 asks to compare credit-based L2CAP, but it would replace the GATT data path and its tested flow control, so it stays a B2.2 measurement); scan length during recovery (closed in D1: `ControlDeadlines.connect`, 30 s by default, ends a connection attempt that finds no iPhone, stops the scan and spends one recovery attempt, so a Mac whose iPhone is gone goes offline instead of scanning until Disconnect).
 

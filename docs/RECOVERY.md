@@ -1,27 +1,27 @@
 # Topspot · recovery variant switches (W2.3)
 
-The locked-screen trials ([procedure](../evidence/W2-lock-trial-procedure.md), [D14](DESIGN.md#d14--locked-screen-evidence--2026-12-19)) compare a control against variants that each change one recovery variable (`RecoveryExperiment.Variable`). This page says how one debug build runs every variant: what each switch changes, why it stays inside Topspot policy, how to set it, and the app edits that wire it in.
+The locked-screen trials ([procedure](../evidence/W2-lock-trial-procedure.md), [D14](DESIGN.md#d14--locked-screen-evidence--2026-12-19), [D22](DESIGN.md#d22--recovery-variant-switches--2026-12-19)) compare a control against variants that each change one recovery variable (`RecoveryExperiment.Variable`). This page says what each switch changes, why it stays inside Topspot policy, how to set it, and where the apps wire it.
 
-Status 2026-12-19: core logic and tests are written in `TopspotCore` (`RecoverySettings.swift`, `Heartbeat.swift`, `SessionMachine.swift`, `SessionDriver.swift`, `Trace.swift`), and `PeerWiFiListener.acceptNext()` exists in `TopspotNetwork` (D1.5). Nothing here has been compiled or run on a device. App edits 1 to 5 below are applied in source. No variant has any evidence.
+Status 2026-12-19: core logic and tests in `TopspotCore` (`RecoverySettings`, `Heartbeat`, `SessionMachine`, `SessionDriver`, `Trace`); app wiring (edits 1–5 below) and `PeerWiFiListener.acceptNext()` in source, not compiled or run on a device. No variant has any evidence.
 
 ## Switches
 
-`RecoverySettings` holds one value per variable. Its default, `RecoverySettings.control`, is every switch off, and with it the session machine's effects are exactly those it had before the switches existed (`RecoverySwitchMachineTests.testDefaultSettingsReplayTodaysEffectsExactly` replays two scripts against effects derived from the previous code), apart from one addition that is not a switch: since D1.5 every accepted data path also schedules a wake at its setup deadline, in every variant alike, and the replay scripts expect it. The label is the strategy token that `topspot-trace --variant` takes.
+`RecoverySettings` holds one value per variable. Its default, `RecoverySettings.control`, is every switch off and reproduces the machine's effects from before the switches existed (`RecoverySwitchMachineTests.testDefaultSettingsReplayTodaysEffectsExactly`), plus the setup-deadline wake every accepted data path schedules in every variant (D24). The label is the strategy token that `topspot-trace --variant` takes.
 
 | Label | Variable | Where it acts | What changes | Runnable |
 |---|---|---|---|---|
 | `control` | none | none | Nothing. | Yes |
-| `hb5`, `hb15`, `hb30`, `hb60` | `heartbeat` | Mac `SessionMachine` | Sealed BLE control ping every 5, 15, 30 or 60 s while authenticated; silence is declared control loss. | Once the app edits are in |
-| `listener` | `listenerRecreation` | Mac `ClientController` | The peer Wi-Fi listener and its advertisement are kept for the authenticated control session and recreated only after a confirmed failure. | Once the app edits are in (applied in source, not yet compiled) |
-| `rediscovery` | `selectiveRediscovery` | Mac `ClientController` | BLE control recovery reconnects straight to the iPhone peripheral that last authenticated instead of scanning, with a scan fallback after 10 s. | Once the app edits are in |
-| `bleTrigger` | `bleTriggeredReconnection` | Mac `SessionMachine` | The first capability advert after each authentication restarts data reconnection at once. | Once the app edits are in |
+| `hb5`, `hb15`, `hb30`, `hb60` | `heartbeat` | Mac `SessionMachine` | Sealed BLE control ping every 5, 15, 30 or 60 s while authenticated; silence is declared control loss. | Once built (edits 1, 2) |
+| `listener` | `listenerRecreation` | Mac `ClientController` | The peer Wi-Fi listener and its advertisement are kept for the authenticated control session and recreated only after a confirmed failure. | Once built (edits 1, 4) |
+| `rediscovery` | `selectiveRediscovery` | Mac `ClientController` | BLE control recovery reconnects straight to the iPhone peripheral that last authenticated instead of scanning, with a scan fallback after 10 s. | Once built (edits 1, 3) |
+| `bleTrigger` | `bleTriggeredReconnection` | Mac `SessionMachine` | The first capability advert after each authentication restarts data reconnection at once. | Once built (edits 1, 2) |
 | `warmSession` | `warmAuthenticatedSession` | none yet | Flag only. | No: not implemented |
 
 `RecoverySettings.validationErrors` refuses a mix of variables and refuses `warmSession` (`notImplemented`), so a build cannot run either by mistake.
 
 ### Heartbeat (`hb5` … `hb60`)
 
-`ControlHeartbeat` runs inside the Mac's `SessionMachine`. It starts when the peer authenticates and stops on any control loss, disconnect, goodbye, revocation or authentication failure. At each interval it sends `ControlMessage.ping` with an identifier in the upper half of the 32-bit space, so it never matches a D18 latency probe. Since P2.2 an interval in which the peer already answered a D18 probe needs no heartbeat ping, so while BLE carries data one ping serves both (misses are counted as before, so the loss bound is unchanged). Pings are ordinary `SessionEffect.send` messages: the adapter seals them in the authenticated Noise session like every control message, they go out only while `peerMessagesAccepted` is true, and only after the gateway's advert on this link shows `ControlFeatures.controlPing`. A gateway without the feature gets no heartbeat, because an older build cannot decode a ping.
+`ControlHeartbeat` runs inside the Mac's `SessionMachine`. It starts when the peer authenticates and stops on any control loss, disconnect, goodbye, revocation or authentication failure. At each interval it sends `ControlMessage.ping` with an identifier in the upper half of the 32-bit space, so it never matches a D18 latency probe. Since P2.2 an interval in which any pong arrived, a D18 probe's or the heartbeat's own, needs no heartbeat ping, and the Mac does not wake for that due time ([D30](DESIGN.md#d30--idle-control-traffic--2026-12-19)); so while BLE carries data one ping serves both, and on an idle link the heartbeat pings every other interval (misses are counted as before, so the loss bound is unchanged). Pings are ordinary `SessionEffect.send` messages: the adapter seals them in the authenticated Noise session like every control message, they go out only while `peerMessagesAccepted` is true, and only after the gateway's advert on this link shows `ControlFeatures.controlPing`. A gateway without the feature gets no heartbeat, because an older build cannot decode a ping.
 
 Any control message from the authenticated peer counts as an answer, because the gateway answers at most one ping a second and the D18 probe may have used that answer. Each interval with no message from the peer is a miss. After `ControlHeartbeat.defaultMissBudget` (3) misses the next due time declares control lost, so loss comes at most `(3 + 1) × interval` after the last message: 20, 60, 120 or 240 s. Before the gateway's advert arrives no ping is sent but intervals still count, so a link that authenticates and then goes silent is caught too. A late wake (a suspended Mac) sends one ping, never a burst.
 
@@ -61,162 +61,20 @@ The switches are a debug-only setting, read once at launch by both apps, never a
 - Release builds compile the read out (`#if DEBUG`) and always run the control. There is no Settings bundle entry and no UI.
 - Set the same label on both devices. Both traces then start their session with a `recovery` entry holding the label; a run whose two labels differ, or whose label differs from its `RecoveryExperiment.identifier`, is invalid.
 
-## App edits for the integrator
+## App wiring (edits 1–5)
 
-Status 2026-12-19: edits 1 to 5 are applied in source (not yet compiled); edit 4's candidate check in `onBound` is gated by the variant so the control is unchanged.
+Applied in source, not compiled. Code comments cite these numbers.
 
-### 1. Both apps: read the setting
-
-```swift
-// In ClientController and in GatewayController.
-/// W2.3 recovery switches, from a debug-only setting (docs/RECOVERY.md). Release builds run the control.
-static let recovery: RecoverySettings = {
-    #if DEBUG
-    return RecoverySettings.fromDebugSetting(UserDefaults.standard.string(forKey: RecoverySettings.debugSettingKey))
-    #else
-    return .control
-    #endif
-}()
-```
-
-### 2. Mac: give the machine the settings (heartbeat, BLE trigger, trace label)
-
-In `ClientController.makeDriver(pairedPeers:)`:
-
-```swift
-var configuration = SessionConfiguration()
-configuration.recovery = Self.recovery
-let machine: SessionMachine<SystemRandomSource> = SessionMachine(pairedPeers: pairedPeers,
-                                                                  localTransports: [.bluetooth, .peerWiFi, .usb],
-                                                                  configuration: configuration)
-```
-
-`SessionDriver` then records `recovery` at each session start and `heartbeat` when the heartbeat declares a loss, through the existing `driver.onTrace`.
-
-### 3. Mac: selective rediscovery
-
-```swift
-// New state.
-/// The peripheral whose control link last authenticated in this session (W2.3 `rediscovery`).
-private var knownGateway: UUID?
-private var knownGatewayAttempt = 0
-
-// received(_:on:), where the Noise handshake completes:
-if !wasEstablished && link.isEstablished {
-    knownGateway = gatewayDevice
-    driver.post(.peerAuthenticated(phone))
-}
-
-// disconnect(), startPairing() and revoke(_:): forget it.
-knownGateway = nil
-
-// ControlLinkAdapter
-func connectControl(to peer: PeerID) {
-    gatewayDevice = nil
-    switch Self.recovery.controlConnectPlan(hasKnownGateway: knownGateway != nil) {
-    case .scan:
-        central.startScanning()
-    case .reconnectKnown(let fallbackAfter):
-        guard let known = knownGateway else { return central.startScanning() }
-        gatewayDevice = known
-        central.connect(known)
-        knownGatewayAttempt &+= 1
-        let attempt = knownGatewayAttempt
-        DispatchQueue.main.asyncAfter(deadline: .now() + fallbackAfter) { [weak self] in
-            guard let self, self.knownGatewayAttempt == attempt, self.driver.machine.controlConnecting else { return }
-            // Not back in time: scan for the rest of the session, as the control does.
-            self.knownGateway = nil
-            self.central.disconnect()
-            self.gatewayDevice = nil
-            self.central.startScanning()
-        }
-    }
-}
-```
-
-If cancelling the pending connection reports a link loss, the machine counts one recovery attempt; the budget stays bounded.
-
-### 4. Mac: listener recreation
-
-`PeerWiFiListener` (`Packages/TopspotCore/Sources/TopspotNetwork/PeerWiFiLink.swift`) has the one method this needs, so a bound listener can take the next handshake without re-registering its service (added in D1.5; not yet compiled):
-
-```swift
-/// W2.3 listener recreation: accept the next handshake on the running listener, keeping its
-/// advertisement and session. Does nothing on a stopped listener.
-public func acceptNext() {
-    guard listener != nil, makeSession != nil else { return }
-    bound = false
-}
-```
-
-Its doc comment states the rules it keeps: the same instance name, session tag and `makeSession`, so every new link runs its own session-bound handshake with key confirmation; at most `maximumPending` handshakes of at most `handshakeTimeout` each; the first that completes goes to `onBound`; a link already handed over is left to its owner. Between `start` and the asynchronous registration it also does nothing, which is harmless because a listener that has not bound yet still accepts.
-
-In `ClientController`:
-
-```swift
-// New state: the control session hash the running listener was started for; nil when stopped.
-private var listenerSession: Data?
-
-private func listenerState() -> PeerWiFiListenerState {
-    PeerWiFiListenerState(running: listenerSession != nil,
-                          sameControlSession: listenerSession != nil && listenerSession == secure?.sessionHash,
-                          controlAuthenticated: driver.machine.peerMessagesAccepted)
-}
-
-private func stopListener() {
-    listener.stop()
-    listenerSession = nil
-}
-
-// openData(.peerWiFi): keep the three callbacks as they are, with these changes.
-listener.onBound = { [weak self] link in
-    guard let self, self.dataLinks[.peerWiFi] == nil, self.driver.machine.candidate == .peerWiFi else { return link.cancel() }
-    // ... unchanged ...
-}
-listener.onFailure = { [weak self] _ in
-    self?.stopListener()  // a confirmed failure: the next open starts a new listener
-    self?.driver.post(.dataFailed(.peerWiFi))
-}
-if Self.recovery.peerWiFiListenerOnOpen(listenerState()) == .reuse {
-    listener.acceptNext()
-} else {
-    let identity = self.identity
-    do {
-        try listener.start(sessionHash: sessionHash) {
-            try SecureStreamSession(initiator: identity, gatewayKey: key, sessionHash: sessionHash, transport: .peerWiFi)
-        }
-        listenerSession = sessionHash
-    } catch {
-        listenerSession = nil
-        driver.post(.dataFailed(.peerWiFi))
-    }
-}
-
-// closeData(.peerWiFi): replace `listener.stop()` with
-if Self.recovery.peerWiFiListenerOnClose(listenerState()) == .stop { stopListener() }
-dataLinks.removeValue(forKey: .peerWiFi)?.close()
-
-// disconnectControl() and central.onLinkLost: a kept listener ends with its control session.
-// Gated so the control keeps today's behaviour exactly.
-if Self.recovery.recreateListenerOnConfirmedFailure { stopListener() }
-```
-
-`PeerWiFiListener.stop()` does not close a link it already handed over, so stopping the listener at control loss leaves live data to the grace window as before.
-
-### 5. iPhone: record the label
-
-The gateway's behaviour does not change for any variant; it records the label so both traces carry it. In `GatewayController.init`, after `record(.lifecycle("launch"))`, and in `start()`, before `apply(gateway.handle(.userStart, now: now))`:
-
-```swift
-record(.recovery(Self.recovery))
-```
+1. **Both apps read the setting.** `RecoverySettings.forThisBuild` (`Topspot/Shared/SessionSupport.swift`) parses the debug setting under `#if DEBUG` and is `.control` otherwise; `ClientController.recovery` and `GatewayController.recovery` use it.
+2. **Mac machine.** `ClientController.makeDriver(pairedPeers:)` sets `configuration.recovery`, which carries the heartbeat, the BLE trigger and the trace label. `SessionDriver` records `recovery` at each session start and `heartbeat` when the heartbeat declares a loss.
+3. **Mac selective rediscovery.** `ClientController` keeps `knownGateway`, the peripheral whose control link last authenticated, set where the Noise handshake completes and cleared on disconnect, pairing and revocation. `connectControl` follows `controlConnectPlan(hasKnownGateway:)`: scan, or connect to the known peripheral and, if control is still connecting after `fallbackAfter`, forget it, disconnect and scan for the rest of the session. A cancelled pending connection that reports a link loss uses one recovery attempt; the budget stays bounded, and the D29 connection deadline (30 s) still applies.
+4. **Mac listener recreation.** `ClientController` keeps `listenerSession`, the control session hash of the running listener, and builds `PeerWiFiListenerState` from it. `openData(.peerWiFi)` calls `listener.acceptNext()` when `peerWiFiListenerOnOpen` says `.reuse`, else starts a new listener; `closeData(.peerWiFi)` stops it only when `peerWiFiListenerOnClose` says `.stop`; the listener's own failure, control disconnect and control loss stop it (the last two gated by `recreateListenerOnConfirmedFailure`, so the control is unchanged). Under the variant, `onBound` adopts a link only while the machine's candidate is peer Wi-Fi. `acceptNext()` keeps the instance name, session tag and `makeSession`, so every new link runs its own session-bound handshake with key confirmation, under the same `maximumPending` and `handshakeTimeout`; a link already handed over is left to its owner, and `stop()` never closes one, so live data still gets the grace window.
+5. **iPhone label.** `GatewayController` records `.recovery(Self.recovery)` at launch and on Start; the gateway's behaviour does not change for any variant.
 
 ## Tests
 
 `Packages/TopspotCore/Tests/TopspotCoreTests/RecoverySettingsTests.swift`: labels, validation, the debug setting, versioned encoding, safe trace lines, the adapter plans, `ControlHeartbeat` timing, the machine with each switch (default replay against effects derived from the previous code, adapter-only switches unchanged step for step, BLE trigger once per authentication, heartbeat pings, loss bound, gateways without the feature, silence before the advert), the driver's trace entries, and a two-ended soak of every variant. `SoakWorld` takes the settings and an optional silent-link fault (the link stays up but carries nothing), and with a heartbeat checks after every step that a silent link is declared lost within `(missBudget + 1) × interval`. The default soak draws no new random values, so its existing seeds replay unchanged. Logic only; no radio, timing or lifecycle behaviour of real devices is exercised.
 
-## Known gap found while wiring this (closed in logic by D1.5)
+## Gap found while wiring this
 
-As read in the source on 2026-12-19: when the iPhone's peer Wi-Fi dialer gives up (`onExhausted`), the gateway releases its arm but sends the Mac nothing, and the Mac's peer Wi-Fi candidate had no deadline, so the Mac waited until control was lost or the mode changed. That would have affected every lock trial that loses peer Wi-Fi.
-
-D1.5 adds a setup deadline on both ends (`DataSetupDeadlines`: 20 s for peer Wi-Fi and USB, 15 s for BLE by default, always clamped to 1–300 s). The Mac's `SessionMachine` schedules a wake when the gateway accepts a path; a candidate not ready by then is closed and handled as a failed setup, so Auto falls back to BLE at once and a manual mode retries with the existing bounded backoff and shows `dataPathFailed`. A peer Wi-Fi promotion that misses its deadline counts as a failed promotion in `TransportCoordinator`. The iPhone's `GatewayMachine` disarms a path not bound by its deadline (`closeData`, which stops the dialer or listener) and counts it in `dataSetupTimeouts`; a link that arrives later is refused. No message was added to the control protocol, so older peers are unaffected. The seeded soak has a stalled-setup fault (the dialer gives up silently, or the iPhone keeps waiting) and checks after every step that no candidate or arm outlives its deadline. For the trials this means an outage that loses peer Wi-Fi now ends in a fallback or a bounded retry within about 20 s instead of waiting for control loss; logic only, not compiled, no device evidence.
+The Mac's peer Wi-Fi candidate once had no deadline, so when the iPhone's dialer gave up silently the Mac waited until control loss or a mode change. Closed in logic by the data-path setup deadlines ([D24](DESIGN.md#d24--data-path-setup-deadlines--2026-12-19)): an outage that loses peer Wi-Fi now ends in a fallback or a bounded retry within about 20 s. The seeded soak has a stalled-setup fault and checks after every step that no candidate or arm outlives its deadline. Not compiled, no device evidence.

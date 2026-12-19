@@ -557,10 +557,12 @@ public struct SessionMachine<Random: RandomSource> {
     private mutating func received(_ message: ControlMessage, now: TimeInterval) -> [SessionEffect] {
         // Nothing from the peer counts before BLE control is up and authenticated.
         guard canNegotiate else { return [] }
-        // Any message from the authenticated peer shows BLE control is alive (W2.3 heartbeat); an
-        // answer to a D18 latency probe also stands in for this interval's heartbeat ping (P2.2).
-        if case .pong(let pong) = message, pong.id & ControlHeartbeat.identifierBase == 0 {
-            heartbeat?.noteProbeAnswer(now: now)
+        // Any message from the authenticated peer shows BLE control is alive (W2.3 heartbeat); a
+        // pong, answering a D18 latency probe or the heartbeat's own ping, is a round trip and
+        // also stands in for the next interval's heartbeat ping (P2.2, idle pass: on an idle link
+        // the heartbeat pings every other interval, with the same loss bound).
+        if case .pong = message {
+            heartbeat?.notePong(now: now)
         } else {
             heartbeat?.noteInbound(now: now)
         }

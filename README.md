@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — Measured what an idle connection sends over Bluetooth in an hour: with normal settings nothing after setup, and a new test fails if that ever changes (D30). In the optional heartbeat trial mode the Mac checks the link half as often while idle (360 instead of 720 times an hour at 5 s) and still notices a dead link as quickly. The diagnostic trace no longer reshuffles its whole history on every event once full, and the trial report adds up results in one pass. Not yet compiled; CI next.
+
 - 2026-12-19 · P2 — CI passed with 523 tests on round 12, first time. The same-runner benchmark found no speed change beyond 10% in either direction, so the shorter code costs nothing in speed; small messages were up to 7% faster.
 
 - 2026-12-19 · P2 — The Mac no longer says "Paired." when it could not save the pairing; it now says nothing was paired, like the iPhone. The iPhone's speed display can no longer crash on an impossible reading. Peer Wi-Fi and USB reads now wait for a whole record and small writes are combined while one is in flight, so the devices should wake and copy less with the same bytes in the same order; the Bluetooth adapter code is about 100 lines shorter. Not built or tried on a device yet.

@@ -64,7 +64,10 @@ public struct TraceEntry: Codable, Equatable, Sendable {
 public struct TraceRecorder: Sendable {
     public let capacity: Int
     private let origin: TimeInterval
+    /// A ring once full: `head` is the oldest entry, so a full recorder overwrites one slot
+    /// per entry instead of shifting all of them.
     private var entries: [TraceEntry] = []
+    private var head = 0
     private var controlLostAt: TimeInterval?
     public private(set) var dropped = 0
 
@@ -74,12 +77,16 @@ public struct TraceRecorder: Sendable {
         self.origin = origin
     }
 
-    public var all: [TraceEntry] { entries }
+    /// Oldest first.
+    public var all: [TraceEntry] { head == 0 ? entries : Array(entries[head...] + entries[..<head]) }
 
+    /// One entry per event, except `bleFlow`, which adds `bleGrants` at the same time.
     public mutating func record(_ event: TraceEvent, now: TimeInterval) {
         let t = Self.round(now - origin)
-        for (kind, value) in Self.entries(for: event) {
-            append(TraceEntry(t: t, kind: kind, value: value))
+        let (kind, value) = Self.describe(event)
+        append(TraceEntry(t: t, kind: kind, value: value))
+        if case .bleFlow(let sample) = event {
+            append(TraceEntry(t: t, kind: "bleGrants", value: BLEFlowSample.grantsValue(sample)))
         }
     }
 
@@ -103,27 +110,18 @@ public struct TraceRecorder: Sendable {
 
     /// JSON Lines, for an export the user chooses to share.
     public func exportJSONLines() -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return entries.compactMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
+        all.compactMap { (try? TopspotJSON.encoder.encode($0)).map { String(decoding: $0, as: UTF8.self) } }.joined(separator: "\n")
     }
 
     private mutating func append(_ entry: TraceEntry) {
-        if entries.count == capacity {
-            entries.removeFirst()
-            dropped += 1
-        }
-        entries.append(entry)
+        guard entries.count == capacity else { return entries.append(entry) }
+        entries[head] = entry
+        head = (head + 1) % capacity
+        dropped += 1
     }
 
     /// Milliseconds, the resolution of every time a trace writes.
     static func round(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
-
-    /// The entries one event writes: one for every event except `bleFlow`, which adds `bleGrants`.
-    static func entries(for event: TraceEvent) -> [(String, String)] {
-        guard case .bleFlow(let sample) = event else { return [describe(event)] }
-        return [describe(event), ("bleGrants", BLEFlowSample.grantsValue(sample))]
-    }
 
     static func describe(_ event: TraceEvent) -> (String, String) {
         switch event {

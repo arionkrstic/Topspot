@@ -1194,3 +1194,77 @@ comments) and shrank by the listener change below (−20). The BLE adapters lost
 - `RecordByteStream` now hands the mux the delivered `Data` itself when a read takes all of it.
   Records come from `ChaChaPoly.open` and start at index 0; a caller that ever delivered a slice
   would pass a non-zero `startIndex` on to the mux, which indexes from `startIndex`.
+
+## P2 · Trace, report and session driver, third pass (worker BE)
+
+2026-12-19, worker BE. Scope: `Trace.swift`, `TraceReport.swift`, `SessionDriver.swift` and
+`topspot-trace`. No test file was changed. Trace lines, the JSON export's bytes, the Markdown and
+CSV reports, usage and error text and the command's exit codes are meant to stay byte for byte
+the same. Nothing was compiled or run: the host has no Swift toolchain.
+
+### Line counts
+
+| File | Before | After |
+|---|---|---|
+| TopspotCore/Trace.swift | 313 | 311 |
+| TopspotCore/TraceReport.swift | 1093 | 1078 |
+| TopspotCore/SessionDriver.swift | 219 | 214 |
+| topspot-trace/main.swift | 32 | 32 (unchanged) |
+| Total | 1657 | 1635 |
+
+Two earlier passes had already taken the easy lines, so most of this pass is less work per call
+rather than fewer lines.
+
+### What changed
+
+- **Shared JSON coder.** `TraceRecorder.exportJSONLines` built a new `JSONEncoder` set to
+  `[.sortedKeys]` on every export; it now uses `TopspotJSON.encoder`, which has exactly that
+  setting and every other setting at its default (same key, date, data and float strategies). The
+  report's screener used a new default `JSONDecoder` per pass (and per `rejectionReason(forLine:)`
+  call); it now uses `TopspotJSON.decoder`, also all defaults. The export also encodes and turns
+  each entry into text in one `compactMap` instead of two.
+- **Recorder as a ring.** A full recorder used `removeFirst()`, which shifts all 4096 entries on
+  every new entry. It now overwrites the oldest slot and moves a `head` index. `all` gives the
+  same entries oldest first (the stored array as is until the recorder first fills, then the two
+  halves joined), `dropped` counts the same way, and the export reads `all`. The cost moves from
+  every record to each read of `all` after the recorder has filled, which is far rarer (export and
+  the iPhone's diagnostics count).
+- **One event, no temporary array.** `record(_:now:)` wrote entries from `entries(for:)`, which
+  built an array for every event; it now appends `describe(event)` and, for `bleFlow` only, the
+  `bleGrants` entry, in the same order with the same time. `entries(for:)` is gone (it was used
+  nowhere else).
+- **Screening without allocations.** `isSafeKind` and `isSafeValue` copied each string's scalars
+  into an array, and `isSafeValue` built a `Set` of punctuation, for every line screened. They now
+  read the scalar view directly and test punctuation against the fixed string. Same characters,
+  same 32 and 96 scalar limits; a shared `isLetter` serves both.
+- **Pooling in one pass.** `pool` walked each group's trials seven times and their outages three
+  times (a flatMap, three filters, a layer loop, a compactMap and four reduces); it now walks
+  them once. The
+  sums add in the same trial order, so the floating-point totals are the same, and the reconnect
+  and first-data samples keep their order. `summaryMarkdown` takes its six totals in one loop
+  instead of six reduces and a filter, and a local `plural` writes "1 trial has" / "2 trials have".
+- **Command line.** `usage` is a `static let` built once instead of a computed property built on
+  every read (same text). `analyze`'s private `UsageProblem` error is gone: option problems throw
+  the existing `InputError`, which carries the same message. Only option parsing throws inside that
+  `do` (file reads are caught on their own lines), so the same text reaches standard error. The
+  no-command case uses `failure(_:_:)`, which builds the same result. `mebibytes` is inlined into
+  its one caller with the same arithmetic.
+- **Session driver.** `post` snapshots its five counters in one labelled tuple, still read
+  straight from the machine's stored properties (no copy of the machine), and compared at the same
+  points: control timeouts before the effects run, data setup and heartbeat after. `resetDemand`
+  is one line.
+
+### Risks for the first build
+
+- `guard entries.count == capacity else { return entries.append(entry) }` returns a `Void` call
+  from a `Void` mutating method (allowed).
+- `Array(entries[head...] + entries[..<head])`: `ArraySlice + ArraySlice`, a common idiom; if the
+  compiler finds the `+` overloads ambiguous, write `Array(entries[head...]) + entries[..<head]`.
+- `TopspotJSON` is internal and `static let` of non-Sendable `JSONEncoder` / `JSONDecoder`; it is
+  used the same way by `ControlCodec` in Swift 5 mode. Both are now read from the recorder export
+  and the report screener; they hold no per-call state.
+- `SessionDriver.post` reads `heartbeatLosses`, `dataSetupTimeouts`, `connectTimeouts`,
+  `authenticationTimeouts` and `proposalTimeouts` by name; another worker is editing
+  `SessionMachine` at the same time and must keep those names.
+- `pool` declares several variables of mixed inferred types in one `var` statement and assigns
+  tuples to them; plain Swift, but untested here.

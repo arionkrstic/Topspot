@@ -332,7 +332,8 @@ final class IdleSamplingTests: XCTestCase {
 final class SharedPingTests: XCTestCase {
     /// With the 5 s heartbeat on, Auto on BLE with data flowing: the D18 latency probe pings
     /// every 5 s and its answer covers the heartbeat's interval, so the heartbeat sends nothing
-    /// (12 pings a minute instead of 24). Idle, the probe stops and the heartbeat alone pings.
+    /// (12 pings a minute instead of 24). Idle, the probe stops and the heartbeat alone pings;
+    /// since the idle pass its own pong covers the next interval too, so it pings every 10 s.
     func testOnePingServesBothTheHeartbeatAndTheLatencyProbe() {
         var configuration = SessionConfiguration()
         configuration.recovery = RecoverySettings(heartbeat: .every5s)
@@ -342,17 +343,22 @@ final class SharedPingTests: XCTestCase {
         var heartbeatPings = 0
         var probePings = 0
         func take(_ effects: [SessionEffect], at time: TimeInterval) {
+            var answers: [ControlPing] = []
             for effect in effects {
                 switch effect {
                 case .wake(let at):
                     pending = at
                 case .send(.ping(let ping)):
                     if ping.id & ControlHeartbeat.identifierBase != 0 { heartbeatPings += 1 } else { probePings += 1 }
-                    take(coordinator.handle(.received(.pong(ping)), now: time), at: time)  // answered at once
+                    answers.append(ping)
                 default:
                     break
                 }
             }
+            // Answered at once, but after this event's own effects, as a radio round trip would be:
+            // since the idle pass a pong can move the wake later, and an answer handled inside the
+            // loop would let this event's earlier wake replace it.
+            for ping in answers { take(coordinator.handle(.received(.pong(ping)), now: time), at: time) }
         }
         func advance(to time: TimeInterval) {
             while let at = pending, at <= time {
@@ -393,23 +399,29 @@ final class SharedPingTests: XCTestCase {
                  at: TimeInterval(second))
         }
         XCTAssertEqual(probePings, 12, "no probe while BLE carries no data")
-        XCTAssertEqual(heartbeatPings, 12, "the heartbeat alone checks control: one ping per interval")
+        // Idle pass: pings at 65, 75, ..., 115; each pong covers the interval after it (was 12, one
+        // ping per interval). The loss bound is unchanged.
+        XCTAssertEqual(heartbeatPings, 6, "the heartbeat alone checks control: one ping every other interval")
         XCTAssertEqual(coordinator.machine.heartbeatLosses, 0)
     }
 
     func testAProbeAnswerStandsInForOneHeartbeatInterval() {
         var beat = ControlHeartbeat(interval: 5)
         _ = beat.start(now: 0)
-        beat.noteProbeAnswer(now: 2)
-        XCTAssertEqual(beat.poll(now: 5, mayPing: true), .wait(wakeAt: 10), "answered at 2: no ping")
+        beat.notePong(now: 2)
+        // Idle pass: the due time at 5 can do nothing, so it is not woken for (was `.wait` at 5);
+        // the poll at 10 applies it, then pings as before.
+        XCTAssertEqual(beat.nextDue, 10)
+        XCTAssertEqual(beat.poll(now: 5, mayPing: true), .none, "answered at 2: no ping and no wake at 5")
         XCTAssertEqual(beat.poll(now: 10, mayPing: true), .send(ControlPing(id: 0x8000_0000), wakeAt: 15),
                        "nothing since: the heartbeat pings again")
+        XCTAssertEqual(beat.misses, 2, "the due times at 5 and 10 both counted")
         beat.noteInbound(now: 11)
         XCTAssertEqual(beat.poll(now: 15, mayPing: true), .send(ControlPing(id: 0x8000_0001), wakeAt: 20),
                        "other messages reset the misses but do not replace the ping")
         XCTAssertEqual(beat.pingsSent, 2)
         beat.stop()
-        beat.noteProbeAnswer(now: 21)
-        XCTAssertFalse(beat.probeAnsweredThisInterval, "a stopped heartbeat notes nothing")
+        beat.notePong(now: 21)
+        XCTAssertFalse(beat.answeredThisInterval, "a stopped heartbeat notes nothing")
     }
 }

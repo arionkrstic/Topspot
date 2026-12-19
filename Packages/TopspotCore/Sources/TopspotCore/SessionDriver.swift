@@ -74,21 +74,18 @@ public final class SessionDriver<Random: RandomSource> {
 
     public func post(_ event: SessionEvent) {
         traceBeforeHandling(event)
-        let losses = machine.heartbeatLosses
-        let setupTimeouts = machine.dataSetupTimeouts
-        let connectTimeouts = machine.connectTimeouts
-        let authenticationTimeouts = machine.authenticationTimeouts
-        let proposalTimeouts = machine.proposalTimeouts
+        let before = (losses: machine.heartbeatLosses, setup: machine.dataSetupTimeouts, connect: machine.connectTimeouts,
+                      authentication: machine.authenticationTimeouts, proposal: machine.proposalTimeouts)
         let effects = coordinator.handle(event, now: clock())
         // D1.6: traced before the effects run, so the Mac can still see the link it gave up on.
-        if machine.connectTimeouts != connectTimeouts { onTrace?(.controlTimeout(.connect)) }
-        if machine.authenticationTimeouts != authenticationTimeouts { onTrace?(.controlTimeout(.authentication)) }
-        if machine.proposalTimeouts != proposalTimeouts { onTrace?(.controlTimeout(.proposalAnswer)) }
+        if machine.connectTimeouts != before.connect { onTrace?(.controlTimeout(.connect)) }
+        if machine.authenticationTimeouts != before.authentication { onTrace?(.controlTimeout(.authentication)) }
+        if machine.proposalTimeouts != before.proposal { onTrace?(.controlTimeout(.proposalAnswer)) }
         perform(effects)
-        if machine.dataSetupTimeouts != setupTimeouts, let kind = machine.lastDataSetupTimeout {
+        if machine.dataSetupTimeouts != before.setup, let kind = machine.lastDataSetupTimeout {
             onTrace?(.dataLinkFailed(kind))  // D1.5: the path missed its setup deadline
         }
-        if machine.heartbeatLosses != losses, let interval = machine.configuration.recovery.heartbeat?.seconds {
+        if machine.heartbeatLosses != before.losses, let interval = machine.configuration.recovery.heartbeat?.seconds {
             onTrace?(.heartbeat(interval: interval))
         }
         publishStatus()
@@ -109,9 +106,7 @@ public final class SessionDriver<Random: RandomSource> {
     }
 
     /// Forgets the demand baseline and any gateway report, for example when sampling stops.
-    public func resetDemand() {
-        coordinator.resetDemand()
-    }
+    public func resetDemand() { coordinator.resetDemand() }
 
     /// Feeds one demand sample measured elsewhere to the Auto policy. A promotion or demotion
     /// it allows goes out as a proposal over BLE control; nothing opens until the gateway

@@ -42,7 +42,6 @@ public enum TraceReport {
     /// a valid entry are passed on, so `TraceAnalysis.parse` counts them as malformed.
     public static func screen(jsonLines: String) -> Screened {
         let screener = Screener()
-        let decoder = JSONDecoder()
         var accepted: [String] = []
         var count = 0
         var rejections: [RejectionReason: Int] = [:]
@@ -50,7 +49,7 @@ public enum TraceReport {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             count += 1
-            if let reason = screener.reason(forJSONLine: trimmed, decoder: decoder) {
+            if let reason = screener.reason(forJSONLine: trimmed) {
                 rejections[reason, default: 0] += 1
             } else {
                 accepted.append(trimmed)
@@ -61,10 +60,10 @@ public enum TraceReport {
 
     /// The reason a trace line would be refused, or nil if it would be accepted.
     public static func rejectionReason(forLine line: String) -> RejectionReason? {
-        Screener().reason(forJSONLine: line.trimmingCharacters(in: .whitespacesAndNewlines), decoder: JSONDecoder())
+        Screener().reason(forJSONLine: line.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Compiled once per screening pass; no shared mutable or non-Sendable state.
+    /// Compiled once per screening pass; no mutable state. Decodes with `TopspotJSON.decoder`.
     struct Screener {
         let patterns: [(RejectionReason, NSRegularExpression)]
 
@@ -91,37 +90,34 @@ public enum TraceReport {
             return nil
         }
 
-        func reason(forJSONLine line: String, decoder: JSONDecoder) -> RejectionReason? {
+        func reason(forJSONLine line: String) -> RejectionReason? {
             if let reason = reason(forText: line) { return reason }
             // JSON escapes can hide text from the raw check, so check the decoded fields too.
-            guard let entry = try? decoder.decode(TraceEntry.self, from: Data(line.utf8)) else { return nil }
+            guard let entry = try? TopspotJSON.decoder.decode(TraceEntry.self, from: Data(line.utf8)) else { return nil }
             if let reason = reason(forText: entry.kind) ?? reason(forText: entry.value) { return reason }
             if !TraceReport.isSafeKind(entry.kind) || !TraceReport.isSafeValue(entry.value) { return .unexpectedText }
             return nil
         }
     }
 
-    static func isAlphanumeric(_ c: Unicode.Scalar) -> Bool {
-        (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9")
-    }
+    static func isLetter(_ c: Unicode.Scalar) -> Bool { (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") }
+    static func isAlphanumeric(_ c: Unicode.Scalar) -> Bool { isLetter(c) || (c >= "0" && c <= "9") }
 
     /// Kinds are short ASCII identifiers such as `status` or `dataLinkReady`.
     static func isSafeKind(_ kind: String) -> Bool {
-        let scalars = Array(kind.unicodeScalars)
-        guard let first = scalars.first, scalars.count <= 32,
-              (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") else { return false }
+        let scalars = kind.unicodeScalars
+        guard let first = scalars.first, isLetter(first), scalars.count <= 32 else { return false }
         return scalars.allSatisfy(isAlphanumeric)
     }
 
     /// Values use only what `TraceRecorder` writes, such as `controlRecovering(none, attempt 1)`
     /// or `0 bytes, oldest 0.0 s`: ASCII letters, digits, space and `().,/+_-`.
     static func isSafeValue(_ value: String) -> Bool {
-        let scalars = Array(value.unicodeScalars)
+        let scalars = value.unicodeScalars
         guard scalars.count <= 96 else { return false }
         guard let first = scalars.first else { return true }
         guard isAlphanumeric(first) || first == "(" else { return false }
-        let punctuation = Set(" ().,/+_-".unicodeScalars)
-        return scalars.allSatisfy { isAlphanumeric($0) || punctuation.contains($0) }
+        return scalars.allSatisfy { isAlphanumeric($0) || " ().,/+_-".unicodeScalars.contains($0) }
     }
 
     // MARK: - One trial
@@ -377,11 +373,9 @@ public enum TraceReport {
     /// Rows shown per side in the run and path tables; the rest are counted.
     static let flowRowLimit = 50
 
-    static func mebibytes(_ bytes: UInt64) -> Double { Double(bytes) / 1_048_576 }
-
     /// `part` per MiB of `bytes`, one decimal; "n/a" with no bytes.
     static func perMiB(_ part: UInt64, of bytes: UInt64) -> String {
-        bytes > 0 ? fixed(Double(part) / mebibytes(bytes), decimals: 1) : "n/a"
+        bytes > 0 ? fixed(Double(part) / (Double(bytes) / 1_048_576), decimals: 1) : "n/a"
     }
 
     /// A side's credit modes, keeping only the names the recorder writes.
@@ -849,29 +843,42 @@ public enum TraceReport {
         }
         return keys.map { key -> PooledSummary in
             let members = groups[key] ?? []
-            let outages = members.flatMap { $0.outages }
-            let recovered = outages.filter { $0.endReason == .recovered }
-            var layers: [TraceAnalysis.FailureLayer: Int] = [:]
-            for outage in outages { layers[outage.firstFailure, default: 0] += 1 }
+            // One pass over the trials and their outages, in file order (the sums add in the same order).
+            var observed = 0.0, online = 0.0, unaligned = 0, unreliable = 0, refused = 0, malformed = 0, outages = 0
+            var reconnect: [Double] = [], firstData: [Double] = [], layers: [TraceAnalysis.FailureLayer: Int] = [:]
+            for m in members {
+                (observed, online, outages) = (observed + m.observed, online + m.online, outages + m.outages.count)
+                if m.offsetSource == .unaligned || m.offsetSource == .noGateway { unaligned += 1 }
+                if m.isUnreliable { unreliable += 1 }
+                refused += m.client.rejected + (m.gateway?.rejected ?? 0)
+                malformed += m.client.malformed + (m.gateway?.malformed ?? 0)
+                for o in m.outages {
+                    if o.endReason == .recovered { reconnect.append(o.duration) }
+                    if let t = o.timeToFirstData { firstData.append(t) }
+                    layers[o.firstFailure, default: 0] += 1
+                }
+            }
             return PooledSummary(
-                variant: key.variant, lifecycle: key.lifecycle, trials: members.count,
-                unalignedTrials: members.filter { $0.offsetSource == .unaligned || $0.offsetSource == .noGateway }.count,
-                unreliableTrials: members.filter { $0.isUnreliable }.count,
-                observed: members.reduce(0) { $0 + $1.observed }, online: members.reduce(0) { $0 + $1.online },
-                outages: outages.count, recovered: recovered.count, censored: outages.count - recovered.count,
-                reconnect: TraceAnalysis.summarize(recovered.map { $0.duration }, minimumSamplesForP95: minimumSamplesForP95),
-                firstData: TraceAnalysis.summarize(outages.compactMap { $0.timeToFirstData }, minimumSamplesForP95: minimumSamplesForP95),
-                failureLayers: layers,
-                refusedLines: members.reduce(0) { $0 + $1.client.rejected + ($1.gateway?.rejected ?? 0) },
-                malformedLines: members.reduce(0) { $0 + $1.client.malformed + ($1.gateway?.malformed ?? 0) })
+                variant: key.variant, lifecycle: key.lifecycle, trials: members.count, unalignedTrials: unaligned,
+                unreliableTrials: unreliable, observed: observed, online: online,
+                outages: outages, recovered: reconnect.count, censored: outages - reconnect.count,
+                reconnect: TraceAnalysis.summarize(reconnect, minimumSamplesForP95: minimumSamplesForP95),
+                firstData: TraceAnalysis.summarize(firstData, minimumSamplesForP95: minimumSamplesForP95),
+                failureLayers: layers, refusedLines: refused, malformedLines: malformed)
         }
     }
 
     public static func summaryMarkdown(_ pooled: [PooledSummary], minimumSamplesForP95: Int = 20) -> String {
         let threshold = minimumSamplesForP95
-        let trials = pooled.reduce(0) { $0 + $1.trials }
+        var trials = 0, unspecified = 0, unaligned = 0, unreliable = 0, refused = 0, malformed = 0
+        for p in pooled {
+            (trials, unaligned, unreliable) = (trials + p.trials, unaligned + p.unalignedTrials, unreliable + p.unreliableTrials)
+            (refused, malformed) = (refused + p.refusedLines, malformed + p.malformedLines)
+            if p.variant == nil || p.lifecycle == nil { unspecified += p.trials }
+        }
+        func plural(_ n: Int, _ one: String, _ many: String) -> String { "\(n) \(n == 1 ? one : many)" }
         func labels(_ p: PooledSummary) -> String { "| `\(lifecycleLabel(p.lifecycle))` | `\(variantLabel(p.variant))` | " }
-        var out = ["# Trace summary · \(trials) \(trials == 1 ? "trial" : "trials")", "",
+        var out = ["# Trace summary · \(plural(trials, "trial", "trials"))", "",
                    "Pooled by `topspot-trace summarize` from CSV files written by `topspot-trace analyze --format csv`, one file per trial. It holds only times, counts and fixed names.",
                    "", "| Lifecycle | Variant | Trials | Observed (s) | Online | Outages | Recovered | Censored | Reconnect (s) | First data (s) |",
                    "|---|---|---|---|---|---|---|---|---|---|"]
@@ -894,23 +901,10 @@ public enum TraceReport {
                 out.append("- \(label): no control trial under `\(lifecycle.rawValue)` in these files, so it cannot be compared.")
             }
         }
-        let unspecified = pooled.filter { $0.variant == nil || $0.lifecycle == nil }.reduce(0) { $0 + $1.trials }
-        if unspecified > 0 {
-            out.append("- \(unspecified) \(unspecified == 1 ? "trial has" : "trials have") an unspecified variant or lifecycle and cannot be matched to a control.")
-        }
-        let unaligned = pooled.reduce(0) { $0 + $1.unalignedTrials }
-        if unaligned > 0 {
-            out.append("- \(unaligned) \(unaligned == 1 ? "trial was" : "trials were") analyzed without the iPhone trace (none given, or no shared `dataLinkReady`); phone lifecycle and phone-side failures were not used there.")
-        }
-        let unreliable = pooled.reduce(0) { $0 + $1.unreliableTrials }
-        if unreliable > 0 {
-            out.append("- \(unreliable) \(unreliable == 1 ? "trial has" : "trials have") more than 1 % of lines malformed or refused; treat \(unreliable == 1 ? "it" : "them") as unreliable.")
-        }
-        let refused = pooled.reduce(0) { $0 + $1.refusedLines }
-        let malformed = pooled.reduce(0) { $0 + $1.malformedLines }
-        if refused + malformed > 0 {
-            out.append("- Trace lines across these trials: \(refused) refused, \(malformed) malformed.")
-        }
+        if unspecified > 0 { out.append("- \(plural(unspecified, "trial has", "trials have")) an unspecified variant or lifecycle and cannot be matched to a control.") }
+        if unaligned > 0 { out.append("- \(plural(unaligned, "trial was", "trials were")) analyzed without the iPhone trace (none given, or no shared `dataLinkReady`); phone lifecycle and phone-side failures were not used there.") }
+        if unreliable > 0 { out.append("- \(plural(unreliable, "trial has", "trials have")) more than 1 % of lines malformed or refused; treat \(unreliable == 1 ? "it" : "them") as unreliable.") }
+        if refused + malformed > 0 { out.append("- Trace lines across these trials: \(refused) refused, \(malformed) malformed.") }
         return out.joined(separator: "\n") + "\n"
     }
 
@@ -936,7 +930,8 @@ public enum TraceReport {
         public static let noInput: Int32 = 66
     }
 
-    /// An error a file reader throws with a short explanation for standard error.
+    /// An error a file reader throws with a short explanation for standard error; `analyze`
+    /// also throws it internally for an option problem, as fixed usage text.
     public struct InputError: Error, Equatable, Sendable {
         public let message: String
 
@@ -945,8 +940,7 @@ public enum TraceReport {
         }
     }
 
-    public static var usage: String {
-        """
+    public static let usage = """
         usage:
           topspot-trace analyze --mac FILE --phone FILE [--offset SECONDS] [--end SECONDS]
                                 [--variant NAME] [--lifecycle NAME] [--format markdown|csv|flowcsv]
@@ -970,14 +964,11 @@ public enum TraceReport {
         Exit status: 0 done, 64 usage error, 65 unusable data, 66 a file could not be read.
 
         """
-    }
 
     /// Runs the tool. `arguments` excludes the program name. `readFile` is called only for
     /// paths named on the command line, at most once each.
     public static func run(arguments: [String], readFile: (String) throws -> String) -> CommandResult {
-        guard let command = arguments.first else {
-            return CommandResult(exitCode: ExitCode.usage, standardOutput: "", standardError: usage)
-        }
+        guard let command = arguments.first else { return failure(ExitCode.usage, usage) }
         let rest = Array(arguments.dropFirst())
         switch command {
         case "help", "--help", "-h":
@@ -1003,12 +994,6 @@ public enum TraceReport {
         failure(ExitCode.noInput, "topspot-trace: cannot read \(path): \((error as? InputError)?.message ?? "read failed")\n")
     }
 
-    /// A usage problem in `analyze` options, as fixed text.
-    struct UsageProblem: Error {
-        let message: String
-        init(_ message: String) { self.message = message }
-    }
-
     static func runAnalyze(_ arguments: [String], readFile: (String) throws -> String) -> CommandResult {
         do {
             let allowed: Set<String> = ["--mac", "--phone", "--offset", "--end", "--variant", "--lifecycle", "--format"]
@@ -1021,24 +1006,24 @@ public enum TraceReport {
                     value = String(name[name.index(after: equals)...])
                     name = String(name[..<equals])
                 }
-                guard allowed.contains(name) else { throw UsageProblem("unknown option \(name)") }
+                guard allowed.contains(name) else { throw InputError("unknown option \(name)") }
                 if value == nil {
-                    guard i + 1 < arguments.count, !arguments[i + 1].hasPrefix("--") else { throw UsageProblem("\(name) needs a value") }
+                    guard i + 1 < arguments.count, !arguments[i + 1].hasPrefix("--") else { throw InputError("\(name) needs a value") }
                     i += 1
                     value = arguments[i]
                 }
                 i += 1
-                guard values[name] == nil else { throw UsageProblem("\(name) given more than once") }
-                guard let v = value, !v.isEmpty else { throw UsageProblem("\(name) needs a value") }
+                guard values[name] == nil else { throw InputError("\(name) given more than once") }
+                guard let v = value, !v.isEmpty else { throw InputError("\(name) needs a value") }
                 values[name] = v
             }
-            guard let macPath = values["--mac"] else { throw UsageProblem("--mac FILE is required") }
-            guard let phonePath = values["--phone"] else { throw UsageProblem("--phone FILE is required") }
-            guard macPath != phonePath else { throw UsageProblem("--mac and --phone name the same file") }
+            guard let macPath = values["--mac"] else { throw InputError("--mac FILE is required") }
+            guard let phonePath = values["--phone"] else { throw InputError("--phone FILE is required") }
+            guard macPath != phonePath else { throw InputError("--mac and --phone name the same file") }
             // The value of option `name` read by `parse`, nil when not given, or `problem`.
             func option<T>(_ name: String, _ problem: String, _ parse: (String) -> T?) throws -> T? {
                 guard let text = values[name] else { return nil }
-                guard let value = parse(text) else { throw UsageProblem(problem) }
+                guard let value = parse(text) else { throw InputError(problem) }
                 return value
             }
             let offset: Double? = try option("--offset", "--offset needs a number of seconds") { (text: String) -> Double? in
@@ -1067,7 +1052,7 @@ public enum TraceReport {
                 + (trial.offsetSource == .unaligned ? "topspot-trace: warning: no shared dataLinkReady event; the Mac trace was analyzed alone\n" : "")
             return CommandResult(exitCode: ExitCode.success, standardOutput: write(trial), standardError: warnings)
         } catch {
-            return usageError((error as? UsageProblem)?.message ?? "invalid arguments")
+            return usageError((error as? InputError)?.message ?? "invalid arguments")
         }
     }
 

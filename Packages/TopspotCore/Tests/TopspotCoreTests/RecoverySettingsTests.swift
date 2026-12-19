@@ -375,23 +375,26 @@ final class RecoverySwitchMachineTests: XCTestCase {
         XCTAssertEqual(online.authenticated.last, .wake(at: 5), "the first heartbeat is scheduled at authentication")
         XCTAssertEqual(machine.status, .online(.peerWiFi))
         XCTAssertEqual(machine.handle(.tick, now: 5), [.send(.ping(ControlPing(id: 0x8000_0000))), .wake(at: 10)])
-        XCTAssertEqual(machine.handle(.received(.pong(ControlPing(id: 0x8000_0000))), now: 6), [])
-        XCTAssertEqual(machine.handle(.tick, now: 10), [.send(.ping(ControlPing(id: 0x8000_0001))), .wake(at: 15)])
-        XCTAssertEqual(machine.handle(.tick, now: 15), [.send(.ping(ControlPing(id: 0x8000_0002))), .wake(at: 20)])
-        XCTAssertEqual(machine.handle(.tick, now: 20), [.send(.ping(ControlPing(id: 0x8000_0003))), .wake(at: 25)])
+        // Idle pass: the pong is a round trip in the interval ending at 10, so the due time at 10
+        // can neither ping nor declare loss; the wake moves to 15 (was [] and a ping at 10).
+        XCTAssertEqual(machine.handle(.received(.pong(ControlPing(id: 0x8000_0000))), now: 6), [.wake(at: 15)])
+        XCTAssertEqual(machine.handle(.tick, now: 10), [], "the skipped due time is applied at 15")
+        XCTAssertEqual(machine.handle(.tick, now: 15), [.send(.ping(ControlPing(id: 0x8000_0001))), .wake(at: 20)])
+        XCTAssertEqual(machine.handle(.tick, now: 20), [.send(.ping(ControlPing(id: 0x8000_0002))), .wake(at: 25)])
         XCTAssertEqual(machine.status, .online(.peerWiFi))
-        // Nothing from the peer since 6: lost at 25, within 6 + 20. Live data keeps the usual
-        // 30 s grace and recovery starts at once, exactly as for a radio loss. One wake: the
-        // recovery at 26 comes before the grace window's end at 55.
+        // Nothing from the peer since 6: lost at 25, within 6 + 20, as before the idle pass (the
+        // misses at 10, 15 and 20 are counted as before; only the ping at 10 is gone). Live data
+        // keeps the usual 30 s grace and recovery starts at once, exactly as for a radio loss.
+        // One wake: the recovery at 26 comes before the grace window's end at 55.
         XCTAssertEqual(machine.handle(.tick, now: 25), [.disconnectControl, .wake(at: 26)])
         XCTAssertEqual(machine.status, .controlRecovering(dataStillFlowing: .peerWiFi, attempt: 1))
         XCTAssertEqual(machine.heartbeatLosses, 1)
-        XCTAssertEqual(machine.heartbeatPingsSent, 4)
+        XCTAssertEqual(machine.heartbeatPingsSent, 3, "idle pass: no ping after the answered interval (was 4)")
         XCTAssertFalse(machine.peerMessagesAccepted)
         // No heartbeat while control is down: the next tick only reconnects, and the grace
         // window's end is now the earliest deadline.
         XCTAssertEqual(machine.handle(.tick, now: 26), [.connectControl(phone), .wake(at: 55)])
-        XCTAssertEqual(machine.heartbeatPingsSent, 4)
+        XCTAssertEqual(machine.heartbeatPingsSent, 3)
         // The grace window still closes live data at 55 if control has not authenticated again;
         // the attempt started at 26 is still open, so its D1.6 connection deadline at 56 is next.
         XCTAssertEqual(machine.handle(.tick, now: 55), [.closeData(.peerWiFi), .wake(at: 56)])
