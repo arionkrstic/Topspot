@@ -373,3 +373,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled (Apple-only); every call checked against the public declarations by reading. CI on the package changes: results in the next record.
 - Blockers: Apple SDK build; device checks of callback order, quiet disconnect and idle sampling; the iPhone's TrafficMeter rates may read coarser at 4 s samples while idle.
 - Next: Build both apps on a Mac; measure idle wakeups and energy (P2.2).
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Recorded CI for round 8 and added a Benchmark step to .github/workflows/topspot-core.yml that runs topspot-bench in release mode for 0.5 s per case after the tests, so throughput is logged on each push (shared runner hardware: compare only runs on the same runner type).
+- Evidence: CI runs 50454504723 (e66e75d, data path), 50454533485 (efdbfbd, wake logic) and 50454587297 (d0800b5, apps): all success; d0800b5 executed 503 tests with 0 failures, and topspot-bench compiled and linked in debug. The workflow parses with yaml.safe_load.
+- Blockers: No before numbers for the P2.1 changes; the first benchmark output will be after them.
+- Next: Read the benchmark output from the next run into docs/PERFORMANCE.md; start round 9 of simplification.

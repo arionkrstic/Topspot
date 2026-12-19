@@ -22,3 +22,7 @@ jobs:
         run: swift --version
       - name: Test
         run: swift test --package-path Packages/TopspotCore
+      # P2.1: data-path throughput on the CI runner (shared hardware, so compare runs only
+      # against each other on the same runner type; see docs/PERFORMANCE.md).
+      - name: Benchmark
+        run: swift run -c release --package-path Packages/TopspotCore topspot-bench 0.5

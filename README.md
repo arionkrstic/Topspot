@@ -140,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — All round-8 optimisation code compiled on the first CI run: 503 tests, 0 failures, and the new benchmark tool builds. CI now also runs the benchmark in release mode after the tests, so throughput is recorded on every change.
+
 - 2026-12-19 · N1 — Wired the round-7 and power changes into both apps (not yet compiled): control messages are sealed only when there is room, stale Bluetooth data is dropped at a data-session boundary, the iPhone keeps a link open during pairing, both apps trace Bluetooth counters, credit mode and the accepted network path, each app keeps one timer for its session deadlines, and demand is read every 4 seconds while idle.
 
 - 2026-12-19 · P2 — Both session machines now ask for one wake at a time, for their earliest deadline, and each device can read demand every 4 seconds instead of every second while idle; a burst still promotes within 3 seconds plus 4, demotion stays on time, and the heartbeat no longer pings when a latency probe has just answered. Wake counts are worked out from the logic, not measured. Written by a parallel worker; CI result in the next record; app changes follow.
