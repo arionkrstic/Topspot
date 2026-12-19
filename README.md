@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · S1 — Closed three more security gaps in source: pairing failures and lockouts now persist across restarts and escalate up to 24 hours, weak (small-order) keys are refused wherever a peer key enters, and revoking a device ends its live control session. Written by a parallel worker; CI result in the next record; app wiring follows.
+
 - 2026-12-19 · U1 — Added the Mac USB path in source: the Mac watches usbmuxd for one iPhone on the cable and, only after the user picks USB only, reaches the iPhone's USB listener and runs the session-bound encrypted handshake before any data. The Mac app compiles only the inherited usbmuxd client, so no hotspot or Android code is linked. Not yet compiled; sandbox access to usbmuxd unverified. Linux CI on the security and demand work: 261 tests, 0 failures.
 
 - 2026-12-19 · I1 — The iPhone gateway now records its own redacted trace, shared only through Share diagnostics, and shows the connected Mac, data link, Bluetooth control, rates, session bytes, heat and battery warnings and a first-run note that Personal Hotspot stays off. Fixed in source: one Mac could resume another Mac's streams, a removed Mac's messages could be accepted during a held session, and a replayed handshake message counted as authentication. A protocol failure now ends the whole session; Stop ends every link, the SOCKS server and the Live Activity. Not yet compiled.

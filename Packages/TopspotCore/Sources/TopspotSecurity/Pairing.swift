@@ -110,7 +110,7 @@ public struct PairingInitiator {
     public mutating func reveal(after responderOffer: Data) throws -> (Data, PairingOutcome) {
         guard step == 1 else { throw PairingError.wrongState }
         let (remoteEphemeral, remoteStatic) = try PairingParsing.parse(responderOffer)
-        let secret = try ephemeral.sharedSecretFromKeyAgreement(with: remoteEphemeral).withUnsafeBytes { Data($0) }
+        guard let secret = X25519KeyCheck.sharedSecret(ephemeral, remoteEphemeral) else { throw PairingError.invalidMessage }
         step = 2
         let outcome = PairingOutcome(sharedSecret: secret, transcript: commitment + responderOffer + offer,
                                      remoteStatic: remoteStatic, role: .initiator)
@@ -147,7 +147,7 @@ public struct PairingResponder {
         guard step == 1, let commitment else { throw PairingError.wrongState }
         guard TopspotPairing.commitment(reveal) == commitment else { throw PairingError.commitmentMismatch }
         let (remoteEphemeral, remoteStatic) = try PairingParsing.parse(reveal)
-        let secret = try ephemeral.sharedSecretFromKeyAgreement(with: remoteEphemeral).withUnsafeBytes { Data($0) }
+        guard let secret = X25519KeyCheck.sharedSecret(ephemeral, remoteEphemeral) else { throw PairingError.invalidMessage }
         step = 2
         return PairingOutcome(sharedSecret: secret, transcript: commitment + offer + reveal,
                               remoteStatic: remoteStatic, role: .responder)
@@ -155,12 +155,14 @@ public struct PairingResponder {
 }
 
 enum PairingParsing {
+    /// Refuses small-order ephemeral and static keys (docs/SECURITY.md gap 6): a small-order
+    /// static key would otherwise be stored as a paired device.
     static func parse(_ offer: Data) throws -> (Curve25519.KeyAgreement.PublicKey, Data) {
         guard offer.count == TopspotPairing.offerLength else { throw PairingError.invalidMessage }
         let bytes = [UInt8](offer)
         let k = TopspotPairing.keyLength
-        guard let ephemeral = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: bytes[0..<k]),
-              let staticKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: bytes[k..<(2 * k)]) else {
+        guard let ephemeral = X25519KeyCheck.publicKey(Data(bytes[0..<k])),
+              let staticKey = X25519KeyCheck.publicKey(Data(bytes[k..<(2 * k)])) else {
             throw PairingError.invalidMessage
         }
         return (ephemeral, staticKey.rawRepresentation)

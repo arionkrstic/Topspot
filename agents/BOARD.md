@@ -16,6 +16,7 @@
 - `S1.2 | Claude worker G (integrated by Claude) | same branch | FuzzTests.swift, AdversarialTests.swift, docs/SECURITY.md | three defects fixed; 261/261 at cf34447; gap 1 closed in source | device test of the gap 1 fix; authenticate the gateway client only after its first sealed message | independent security review (Q1.2)`
 - `I1.1 + T1 (gateway) | Claude worker F (integrated by Claude) | same branch | Topspot/iOS/ | gateway UI, trace export, failure handling and client-ownership fixes written, uncompiled | compile TopspotPhone; device checks of protocol-failure reset and Stop | Apple toolchain and devices`
 - `U1.1 | Claude worker H (integrated by Claude) | same branch | Topspot/macOS/USBLink.swift, docs/USB.md, Topspot.yml | USB path wired into ClientController, uncompiled | build TopspotMac; check sandbox access to usbmuxd; device trials in docs/USB.md | Mac, iPhone and cable`
+- `S1.3 | Claude worker L (integrated by Claude) | same branch | PairingLedger.swift, PairingFlow, Pairing, Noise, SecureControl, DeviceStore | gaps 4, 6, 7 closed in source | CI; wire ledger and revocation into both apps | devices for restart and reinstall checks`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
 **Next:** N1 Topspot app targets linking the Topspot packages without Vendor/VPNEngines (Mac needed). Linux-only fallback: pairing attempt limits and confirmation state machine. M1 per D09.

@@ -15,6 +15,62 @@ public enum NoiseError: Error, Equatable, Sendable {
     case messageTooLarge
 }
 
+/// Refuses X25519 public keys of small order and all-zero shared secrets wherever a peer's
+/// key enters Topspot (pairing offer and reveal, `DeviceStore.addPaired`, both Noise
+/// handshake messages). A small-order point (order 1, 2, 4 or 8) gives the same all-zero
+/// shared secret for every clamped private key, so a DH term with it contributes nothing.
+/// RFC 7748 section 6.1 allows checking for the all-zero output; the Noise specification
+/// (section 12.1) allows rejecting invalid public keys. Topspot does both and does not rely
+/// on the swift-crypto backend (BoringSSL on Linux, CryptoKit on Apple platforms) doing it.
+public enum X25519KeyCheck {
+    /// The u-coordinates of the small-order points of Curve25519, as listed by libsodium
+    /// (`has_small_order` in `crypto_scalarmult/curve25519/ref10/x25519_ref10.c`) and
+    /// D. J. Bernstein (https://cr.yp.to/ecdh.html#validate): 0, 1, the two order-8 points,
+    /// p-1, p and p+1. Compared with the top bit of the last byte ignored, as X25519 ignores
+    /// it, so the 14 encodings with that bit set are refused too.
+    static let smallOrderPoints: [[UInt8]] = [
+        "0000000000000000000000000000000000000000000000000000000000000000", // 0
+        "0100000000000000000000000000000000000000000000000000000000000000", // 1
+        "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800", // order 8
+        "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157", // order 8
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p - 1
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p, which is 0
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p + 1, which is 1
+    ].map(X25519KeyCheck.decodeHex)
+
+    private static func decodeHex(_ hex: String) -> [UInt8] {
+        let digits = Array(hex.utf8)
+        return stride(from: 0, to: digits.count, by: 2).map { i in
+            UInt8(String(decoding: digits[i..<(i + 2)], as: UTF8.self), radix: 16)!
+        }
+    }
+
+    /// True for a 32-byte key that is not one of the small-order points. Public keys are not
+    /// secret, so the comparison need not be constant-time.
+    public static func isAcceptable(publicKey raw: Data) -> Bool {
+        guard raw.count == NoiseKK.keyLength else { return false }
+        var bytes = [UInt8](raw)
+        bytes[31] &= 0x7f
+        return !smallOrderPoints.contains(bytes)
+    }
+
+    /// The X25519 shared secret, or nil if swift-crypto refused the key or the result is all
+    /// zeros. The zero test reads every byte, so it does not leak where a secret differs.
+    static func sharedSecret(_ privateKey: Curve25519.KeyAgreement.PrivateKey,
+                             _ publicKey: Curve25519.KeyAgreement.PublicKey) -> Data? {
+        guard let secret = try? privateKey.sharedSecretFromKeyAgreement(with: publicKey) else { return nil }
+        let bytes = secret.withUnsafeBytes { Data($0) }
+        guard bytes.count == NoiseKK.keyLength, bytes.reduce(UInt8(0), { $0 | $1 }) != 0 else { return nil }
+        return bytes
+    }
+
+    /// Parses a peer's public key, refusing malformed and small-order keys.
+    static func publicKey(_ raw: Data) -> Curve25519.KeyAgreement.PublicKey? {
+        guard isAcceptable(publicKey: raw) else { return nil }
+        return try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: raw)
+    }
+}
+
 public enum NoiseKK {
     public static let protocolName = Data("Noise_KK_25519_ChaChaPoly_SHA256".utf8)
     public static let maximumMessageLength = 65_535
@@ -160,9 +216,7 @@ public struct NoiseKKHandshake {
                 remoteStatic: Data,
                 prologue: Data,
                 ephemeral: Curve25519.KeyAgreement.PrivateKey = Curve25519.KeyAgreement.PrivateKey()) throws {
-        guard let remote = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: remoteStatic) else {
-            throw NoiseError.invalidKey
-        }
+        guard let remote = X25519KeyCheck.publicKey(remoteStatic) else { throw NoiseError.invalidKey }
         self.role = role
         self.localStatic = localStatic
         self.remoteStatic = remote
@@ -181,10 +235,11 @@ public struct NoiseKKHandshake {
         }
     }
 
+    /// Fails on an all-zero result whatever the backend does with small-order keys.
     private static func dh(_ privateKey: Curve25519.KeyAgreement.PrivateKey,
                            _ publicKey: Curve25519.KeyAgreement.PublicKey) throws -> Data {
-        let secret = try privateKey.sharedSecretFromKeyAgreement(with: publicKey)
-        return secret.withUnsafeBytes { Data($0) }
+        guard let secret = X25519KeyCheck.sharedSecret(privateKey, publicKey) else { throw NoiseError.invalidKey }
+        return secret
     }
 
     /// Initiator: `-> e, es, ss`.
@@ -206,7 +261,8 @@ public struct NoiseKKHandshake {
         guard message.count >= NoiseKK.keyLength + NoiseKK.tagLength,
               message.count <= NoiseKK.maximumMessageLength else { throw NoiseError.invalidMessage }
         let bytes = [UInt8](message)
-        guard let re = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: bytes[..<NoiseKK.keyLength]) else {
+        // A small-order ephemeral is refused before any state changes.
+        guard let re = X25519KeyCheck.publicKey(Data(bytes[..<NoiseKK.keyLength])) else {
             throw NoiseError.invalidMessage
         }
         remoteEphemeral = re
@@ -237,7 +293,8 @@ public struct NoiseKKHandshake {
         guard message.count >= NoiseKK.keyLength + NoiseKK.tagLength,
               message.count <= NoiseKK.maximumMessageLength else { throw NoiseError.invalidMessage }
         let bytes = [UInt8](message)
-        guard let re = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: bytes[..<NoiseKK.keyLength]) else {
+        // A small-order ephemeral is refused before any state changes.
+        guard let re = X25519KeyCheck.publicKey(Data(bytes[..<NoiseKK.keyLength])) else {
             throw NoiseError.invalidMessage
         }
         symmetric.mixHash(re.rawRepresentation)

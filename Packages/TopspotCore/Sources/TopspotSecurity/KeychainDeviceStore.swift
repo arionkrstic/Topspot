@@ -14,6 +14,10 @@ public final class KeychainDeviceStore: DeviceStore {
     private let accessGroup: String?
     private static let identityAccount = "identity"
     private static let pairedPrefix = "paired."
+    /// Not secret, but kept in the Keychain beside the keys it protects, so deleting the app's
+    /// files does not reset it. Not yet checked: whether it survives reinstalling the app, and
+    /// whether restoring a backup to the same device rolls it back.
+    private static let ledgerAccount = "pairing-ledger"
 
     /// - Parameters:
     ///   - service: for example the app's bundle identifier plus `.topspot`.
@@ -43,13 +47,24 @@ public final class KeychainDeviceStore: DeviceStore {
         guard status == errSecSuccess, let items = result as? [[String: Any]] else { throw KeychainError(status: status) }
         return items.compactMap { item in
             guard let account = item[kSecAttrAccount as String] as? String,
-                  account.hasPrefix(Self.pairedPrefix) else { return nil }
-            return item[kSecValueData as String] as? Data
+                  account.hasPrefix(Self.pairedPrefix),
+                  let key = item[kSecValueData as String] as? Data,
+                  X25519KeyCheck.isAcceptable(publicKey: key) else { return nil }
+            return key
         }
     }
 
     public func addPaired(publicKey: Data) throws {
+        guard X25519KeyCheck.isAcceptable(publicKey: publicKey) else { throw DeviceStoreError.invalidPublicKey }
         try write(publicKey, account: Self.pairedPrefix + DeviceIdentity.peerID(for: publicKey).raw)
+    }
+
+    public func loadPairingLedger() throws -> Data? {
+        try read(account: Self.ledgerAccount)
+    }
+
+    public func savePairingLedger(_ encoded: Data) throws {
+        try write(encoded, account: Self.ledgerAccount)
     }
 
     public func revoke(_ peer: PeerID) throws {

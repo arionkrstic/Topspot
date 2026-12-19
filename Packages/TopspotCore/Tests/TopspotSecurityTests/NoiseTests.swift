@@ -194,3 +194,136 @@ final class PairingTests: XCTestCase {
         XCTAssertThrowsError(try mac.reveal(after: Data(repeating: 1, count: 12))) { XCTAssertEqual($0 as? PairingError, .invalidMessage) }
     }
 }
+
+/// docs/SECURITY.md gap 6: small-order X25519 public keys and all-zero shared secrets.
+final class LowOrderKeyTests: XCTestCase {
+    /// The small-order points of Curve25519 (order 1, 2, 4 or 8), canonical and non-canonical
+    /// encodings: libsodium's `has_small_order` list (crypto_scalarmult/curve25519/ref10/
+    /// x25519_ref10.c) and https://cr.yp.to/ecdh.html#validate. Kept here independently of
+    /// the production list so a typo in one is caught by the other.
+    static let canonical: [Data] = [
+        hex("0000000000000000000000000000000000000000000000000000000000000000"), // 0
+        hex("0100000000000000000000000000000000000000000000000000000000000000"), // 1
+        hex("e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"), // order 8
+        hex("5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"), // order 8
+        hex("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"), // p - 1
+        hex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"), // p (= 0)
+        hex("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"), // p + 1 (= 1)
+    ]
+
+    /// The same points with the top bit of the last byte set, which X25519 ignores.
+    static var all: [Data] {
+        canonical + canonical.map { point in
+            var high = point
+            high[high.index(before: high.endIndex)] |= 0x80
+            return high
+        }
+    }
+
+    private enum Backend: Equatable { case keyRejected, agreementRefused, zeroSecret, nonZeroSecret }
+
+    func testKeyCheckRefusesEverySmallOrderEncoding() {
+        XCTAssertEqual(Self.all.count, 14)
+        for point in Self.all {
+            XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: point), point.map { String(format: "%02x", $0) }.joined())
+        }
+        XCTAssertTrue(X25519KeyCheck.isAcceptable(publicKey: key(1).publicKey.rawRepresentation))
+        XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: Data(repeating: 9, count: 31)))
+        XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: Data(repeating: 9, count: 33)))
+        // The production list and this one agree.
+        XCTAssertEqual(Set(X25519KeyCheck.smallOrderPoints.map { Data($0) }), Set(Self.canonical))
+    }
+
+    /// Records what swift-crypto itself does with each point instead of assuming it. RFC 7748
+    /// clamping makes every private key a multiple of 8, so any conforming X25519 gives an
+    /// all-zero result or refuses; a usable non-zero secret would mean the list is wrong.
+    /// The observed behaviour is printed so a test log on each platform documents the backend.
+    func testSwiftCryptoNeverYieldsAUsableSecretFromASmallOrderPoint() {
+        var seen: [Backend] = []
+        for point in Self.all {
+            let outcome: Backend
+            if let publicKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: point) {
+                if let secret = try? key(1).sharedSecretFromKeyAgreement(with: publicKey) {
+                    let bytes = secret.withUnsafeBytes { Data($0) }
+                    outcome = bytes.allSatisfy { $0 == 0 } ? .zeroSecret : .nonZeroSecret
+                } else {
+                    outcome = .agreementRefused
+                }
+                XCTAssertNil(X25519KeyCheck.sharedSecret(key(1), publicKey), "Topspot refuses whatever the backend did")
+            } else {
+                outcome = .keyRejected
+            }
+            XCTAssertNotEqual(outcome, .nonZeroSecret)
+            seen.append(outcome)
+        }
+        print("X25519 backend behaviour for the 14 small-order encodings: \(seen)")
+    }
+
+    func testNoiseRefusesASmallOrderStaticKey() {
+        for point in Self.all {
+            XCTAssertThrowsError(try NoiseKKHandshake(role: .initiator, localStatic: key(1), remoteStatic: point,
+                                                      prologue: Data())) {
+                XCTAssertEqual($0 as? NoiseError, .invalidKey)
+            }
+            XCTAssertThrowsError(try NoiseKKHandshake(role: .responder, localStatic: key(2), remoteStatic: point,
+                                                      prologue: Data())) {
+                XCTAssertEqual($0 as? NoiseError, .invalidKey)
+            }
+        }
+    }
+
+    func testNoiseRefusesASmallOrderEphemeralWithoutChangingState() throws {
+        let prologue = Data("topspot-v1".utf8)
+        var initiator = try NoiseKKHandshake(role: .initiator, localStatic: key(1),
+                                             remoteStatic: key(2).publicKey.rawRepresentation, prologue: prologue)
+        var responder = try NoiseKKHandshake(role: .responder, localStatic: key(2),
+                                             remoteStatic: key(1).publicKey.rawRepresentation, prologue: prologue)
+        for point in Self.all {
+            XCTAssertThrowsError(try responder.readFirst(point + Data(repeating: 0x42, count: 16))) {
+                XCTAssertEqual($0 as? NoiseError, .invalidMessage)
+            }
+        }
+        // The refused messages left the responder able to complete a genuine handshake.
+        _ = try responder.readFirst(try initiator.writeFirst())
+        let (m2, _) = try responder.writeSecond()
+        for point in Self.all {
+            XCTAssertThrowsError(try initiator.readSecond(point + Data(repeating: 0x42, count: 16))) {
+                XCTAssertEqual($0 as? NoiseError, .invalidMessage)
+            }
+        }
+        let (_, transport) = try initiator.readSecond(m2)
+        XCTAssertEqual(transport.handshakeHash.count, 32)
+    }
+
+    func testPairingRefusesSmallOrderKeysInTheOffer() throws {
+        let realOffer: Data = try {
+            var phone = PairingResponder(localStatic: key(2), ephemeral: key(6))
+            return try phone.respond(toCommitment: Data(repeating: 1, count: 32))
+        }()
+        let ephemeral = realOffer.prefix(32), staticKey = realOffer.dropFirst(32).prefix(32), nonce = realOffer.suffix(16)
+        for point in Self.all {
+            for offer in [point + staticKey + nonce, ephemeral + point + nonce] {
+                var mac = PairingInitiator(localStatic: key(1), ephemeral: key(5))
+                _ = try mac.commit()
+                XCTAssertThrowsError(try mac.reveal(after: Data(offer))) {
+                    XCTAssertEqual($0 as? PairingError, .invalidMessage)
+                }
+            }
+        }
+    }
+
+    func testPairingRefusesSmallOrderKeysInACommittedReveal() throws {
+        // A malicious Mac commits honestly to a reveal that carries a small-order key.
+        let nonce = Data(repeating: 7, count: 16)
+        let goodEphemeral = key(5).publicKey.rawRepresentation, goodStatic = key(1).publicKey.rawRepresentation
+        for point in Self.all {
+            for reveal in [point + goodStatic + nonce, goodEphemeral + point + nonce] {
+                var phone = PairingResponder(localStatic: key(2), ephemeral: key(6))
+                _ = try phone.respond(toCommitment: TopspotPairing.commitment(reveal))
+                XCTAssertThrowsError(try phone.finish(reveal: reveal)) {
+                    XCTAssertEqual($0 as? PairingError, .invalidMessage)
+                }
+            }
+        }
+    }
+}

@@ -2,26 +2,49 @@ import Foundation
 
 /// When a gateway will accept new pairings. Pairing is only possible after the user
 /// opens a short window on the iPhone, a window allows a few attempts, and repeated
-/// failures lock pairing for a while. This bounds how many one-in-a-million guesses a
-/// nearby attacker gets.
+/// failures lock pairing for a while, longer each time. This bounds how many
+/// one-in-a-million guesses a nearby attacker gets.
+///
+/// Failures and lockouts live in `ledger`, which the app persists (docs/SECURITY.md gap 4):
+/// create the window from `DeviceStore.pairingLedger(now:)` and save `ledger` after `open`,
+/// `beginAttempt`, `recordFailure` and `recordSuccess`. Pass wall-clock time
+/// (`Date().timeIntervalSince1970`) as `now`, since uptime restarts at boot.
 public struct PairingWindow: Equatable, Sendable {
     public var windowLength: TimeInterval = 120
     public var attemptsPerWindow = 3
-    public var failureLimit = 5
-    public var failureSpan: TimeInterval = 600
-    public var lockout: TimeInterval = 600
+    public var policy: PairingLedger.Policy
 
     public private(set) var openUntil: TimeInterval?
     public private(set) var attemptsInWindow = 0
-    public private(set) var lockedUntil: TimeInterval?
-    private var failures: [TimeInterval] = []
+    public private(set) var ledger: PairingLedger
 
-    public init() {}
+    public init(ledger: PairingLedger = PairingLedger(), policy: PairingLedger.Policy = PairingLedger.Policy()) {
+        self.ledger = ledger
+        self.policy = policy
+    }
 
-    public func isLocked(now: TimeInterval) -> Bool { (lockedUntil ?? -.infinity) > now }
+    public var failureLimit: Int {
+        get { policy.failureLimit }
+        set { policy.failureLimit = newValue }
+    }
+    public var failureSpan: TimeInterval {
+        get { policy.failureSpan }
+        set { policy.failureSpan = newValue }
+    }
+    /// The first lockout; later ones double up to `policy.maximumLockout`.
+    public var lockout: TimeInterval {
+        get { policy.lockout }
+        set { policy.lockout = newValue }
+    }
+    public var lockedUntil: TimeInterval? { ledger.lockedUntil }
+
+    public func isLocked(now: TimeInterval) -> Bool { ledger.isLocked(now: now) }
+
+    public func remainingLockout(now: TimeInterval) -> TimeInterval { ledger.remainingLockout(now: now) }
 
     /// The user asked to pair a new device. Returns false while locked.
     public mutating func open(now: TimeInterval) -> Bool {
+        observe(now)
         guard !isLocked(now: now) else { return false }
         openUntil = now + windowLength
         attemptsInWindow = 0
@@ -30,13 +53,16 @@ public struct PairingWindow: Equatable, Sendable {
 
     public mutating func close() { openUntil = nil }
 
+    /// Like the lockout, an open window is not extended by the clock going back.
     public func isOpen(now: TimeInterval) -> Bool {
         guard let until = openUntil else { return false }
-        return now < until && !isLocked(now: now)
+        let reference = max(now, ledger.lastSeen ?? now)
+        return reference < until && !isLocked(now: now)
     }
 
     /// A device started a pairing exchange. Returns false if it must be refused.
     public mutating func beginAttempt(now: TimeInterval) -> Bool {
+        observe(now)
         guard isOpen(now: now), attemptsInWindow < attemptsPerWindow else { return false }
         attemptsInWindow += 1
         return true
@@ -44,18 +70,21 @@ public struct PairingWindow: Equatable, Sendable {
 
     /// A code mismatch, bad commitment, bad confirmation or timeout.
     public mutating func recordFailure(now: TimeInterval) {
-        failures = failures.filter { now - $0 < failureSpan } + [now]
-        if failures.count >= failureLimit {
-            lockedUntil = now + lockout
-            openUntil = nil
-            failures = []
-        }
+        observe(now)
+        ledger.recordFailure(now: now, policy: policy)
+        if ledger.isLocked(now: now) { openUntil = nil }
     }
 
     /// A pairing completed; the window closes so a second device needs a new user action.
     public mutating func recordSuccess() {
         openUntil = nil
-        failures = []
+        ledger.recordSuccess()
+    }
+
+    /// Moves the open window back with the ledger when the clock went back.
+    private mutating func observe(_ now: TimeInterval) {
+        let shift = ledger.observe(now: now)
+        if shift < 0, let until = openUntil { openUntil = until + shift }
     }
 }
 

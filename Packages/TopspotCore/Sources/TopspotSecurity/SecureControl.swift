@@ -24,6 +24,18 @@ public enum SecureControlError: Error, Equatable, Sendable {
     case unknownPeer
     case handshakeFailed
     case decryptFailed
+    /// The session's peer was removed from the allowed keys (`replaceAllowedKeys`). The
+    /// session is over; drop the link and its data paths.
+    case revoked
+}
+
+/// What `replaceAllowedKeys` did to the session, so the app can tear down what hangs off it.
+public enum SessionRevocation: Equatable, Sendable {
+    /// No session with a removed peer: nothing to do.
+    case unaffected
+    /// The established (or, for the Mac, starting) session with this peer ended. Close the
+    /// control link, every data link bound to its session hash and the mux it carried.
+    case ended(PeerID)
 }
 
 /// Envelope on the BLE control channel: `[kind:1][body]`. Only the two handshake
@@ -39,12 +51,16 @@ public let topspotPrologue = Data("topspot-v1".utf8)
 /// The Mac's encrypted control channel to one paired iPhone.
 public struct SecureControlInitiator {
     public let peer: PeerID
+    private let peerPublicKey: Data
     private var handshake: NoiseKKHandshake
     private var transport: NoiseTransport?
+    /// Set once the phone was unpaired while this link existed; nothing passes after that.
+    public private(set) var isRevoked = false
 
     public init(identity: DeviceIdentity, peerPublicKey: Data,
                 ephemeral: Curve25519.KeyAgreement.PrivateKey = Curve25519.KeyAgreement.PrivateKey()) throws {
         peer = DeviceIdentity.peerID(for: peerPublicKey)
+        self.peerPublicKey = peerPublicKey
         handshake = try NoiseKKHandshake(role: .initiator, localStatic: identity.privateKey,
                                          remoteStatic: peerPublicKey, prologue: topspotPrologue, ephemeral: ephemeral)
     }
@@ -52,14 +68,27 @@ public struct SecureControlInitiator {
     public var isEstablished: Bool { transport != nil }
     public var sessionHash: Data? { transport?.handshakeHash }
 
+    /// Tells a live link the current paired keys (docs/SECURITY.md gap 7). If its phone is no
+    /// longer among them, the link ends at once, established or not: the session keys are
+    /// dropped, and `start`, `receive` and `seal` throw `.revoked` from then on.
+    public mutating func replaceAllowedKeys(_ keys: [Data]) -> SessionRevocation {
+        if isRevoked { return .ended(peer) }
+        guard !keys.contains(peerPublicKey) else { return .unaffected }
+        isRevoked = true
+        transport = nil
+        return .ended(peer)
+    }
+
     /// First bytes to write on the control characteristic.
     public mutating func start() throws -> Data {
-        Data([SecureEnvelope.handshakeFirst.rawValue]) + (try handshake.writeFirst())
+        guard !isRevoked else { throw SecureControlError.revoked }
+        return Data([SecureEnvelope.handshakeFirst.rawValue]) + (try handshake.writeFirst())
     }
 
     /// Feeds one complete control message. Returns decrypted control bytes once the
     /// session is established, or nil for the handshake reply.
     public mutating func receive(_ bytes: Data) throws -> Data? {
+        guard !isRevoked else { throw SecureControlError.revoked }
         guard let kindByte = bytes.first, let kind = SecureEnvelope(rawValue: kindByte) else {
             throw SecureControlError.unexpectedMessage
         }
@@ -81,6 +110,7 @@ public struct SecureControlInitiator {
     }
 
     public mutating func seal(_ controlBytes: Data) throws -> Data {
+        guard !isRevoked else { throw SecureControlError.revoked }
         guard transport != nil else { throw SecureControlError.notEstablished }
         return Data([SecureEnvelope.sealed.rawValue]) + (try transport!.seal(controlBytes))
     }
@@ -91,17 +121,34 @@ public struct SecureControlInitiator {
 /// would let others track the Mac, the gateway tries each paired key in turn.
 public struct SecureControlResponder {
     private let identity: DeviceIdentity
-    private let pairedKeys: [Data]
+    private var pairedKeys: [Data]
     private var transport: NoiseTransport?
+    private var peerKey: Data?
     public private(set) var peer: PeerID?
+    /// Set once the connected Mac was unpaired during the session; nothing passes after that.
+    public private(set) var isRevoked = false
 
+    /// Small-order keys are dropped here; `NoiseKKHandshake` would refuse them anyway.
     public init(identity: DeviceIdentity, pairedPublicKeys: [Data]) {
         self.identity = identity
-        pairedKeys = pairedPublicKeys
+        pairedKeys = pairedPublicKeys.filter { X25519KeyCheck.isAcceptable(publicKey: $0) }
     }
 
     public var isEstablished: Bool { transport != nil }
     public var sessionHash: Data? { transport?.handshakeHash }
+
+    /// Replaces the paired keys this link accepts (docs/SECURITY.md gap 7). Before a session
+    /// exists this only changes who may complete the handshake. If the established session's
+    /// Mac is no longer among `keys`, the session ends at once: its keys are dropped, `peer`
+    /// stays set so the app knows whom it was, and `receive` and `seal` throw `.revoked`.
+    public mutating func replaceAllowedKeys(_ keys: [Data]) -> SessionRevocation {
+        pairedKeys = keys.filter { X25519KeyCheck.isAcceptable(publicKey: $0) }
+        if isRevoked, let peer { return .ended(peer) }
+        guard let peerKey, let peer, !pairedKeys.contains(peerKey) else { return .unaffected }
+        isRevoked = true
+        transport = nil
+        return .ended(peer)
+    }
 
     /// Feeds one complete control message. Returns `.reply` for the handshake answer,
     /// `.control` for decrypted control bytes.
@@ -111,6 +158,7 @@ public struct SecureControlResponder {
     }
 
     public mutating func receive(_ bytes: Data) throws -> Output {
+        guard !isRevoked else { throw SecureControlError.revoked }
         guard let kindByte = bytes.first, let kind = SecureEnvelope(rawValue: kindByte) else {
             throw SecureControlError.unexpectedMessage
         }
@@ -123,6 +171,7 @@ public struct SecureControlResponder {
                       (try? attempt.readFirst(body)) != nil else { continue }
                 let (reply, established) = try attempt.writeSecond()
                 transport = established
+                peerKey = key
                 peer = DeviceIdentity.peerID(for: key)
                 return .reply(Data([SecureEnvelope.handshakeSecond.rawValue]) + reply)
             }
@@ -135,6 +184,7 @@ public struct SecureControlResponder {
     }
 
     public mutating func seal(_ controlBytes: Data) throws -> Data {
+        guard !isRevoked else { throw SecureControlError.revoked }
         guard transport != nil else { throw SecureControlError.notEstablished }
         return Data([SecureEnvelope.sealed.rawValue]) + (try transport!.seal(controlBytes))
     }
