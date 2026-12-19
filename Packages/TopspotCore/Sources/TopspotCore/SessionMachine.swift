@@ -318,12 +318,17 @@ public struct SessionMachine<Random: RandomSource> {
         // The grace window runs until re-authentication; a reconnected link that is still
         // authenticating reports as authenticating.
         if controlLostAt != nil && !controlUp {
-            return .controlRecovering(dataStillFlowing: cellularAvailable == false ? nil : active,
+            return .controlRecovering(dataStillFlowing: cellularAvailable == true ? active : nil,
                                       attempt: recoveryBackoff.attempts)
         }
         if !controlUp { return .connectingControl }
         if !authorized { return .authenticating }
-        if let active = active { return cellularAvailable == false ? .offline(.noCellular) : .online(active) }
+        if let active {
+            // Binding proves the local link, not Internet access. Keep it while waiting for
+            // the first authenticated cellular report; do not claim that cellular is down.
+            guard let cellularAvailable else { return .controlConnected }
+            return cellularAvailable ? .online(active) : .offline(.noCellular)
+        }
         if let candidate = candidate { return .establishingData(candidate) }
         return .controlConnected
     }

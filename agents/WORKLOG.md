@@ -691,3 +691,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Xcode 27.2: xcodegen generate and TopspotMac build passed at 7e29f63. USBLink sendability warnings remained. Python smoke-tool fixtures passed 8 of 8. iPhone simulator build not yet verified for this record.
 - Blockers: No physical connection, signature or entitlements-on-device proof. GitHub App write authorization is unavailable.
 - Next: On an authorized Mac, run python3 tools/apple-smoke.py at committed HEAD and independently verify the widget embed. Revert this tools-only commit to remove the helper.
+
+## 2026-12-19 · D1.11 · Session correctness · feature/topspot-continuation · active
+- Work: Distinguish confirmed cellular from unavailable and unknown while preserving the already-bound data path. Keep the existing UI control-only until the first positive gateway report.
+- Evidence: A deterministic regression failed against the parent and passed after the fix; 743 tests passed in the combined Linux suite. Two fixtures now supply explicit cellular status without relaxing assertions. R10 no-cable and peer-only closure were independently reproduced in simulation; these end-to-end acceptance probes remain outside the green suite.
+- Blockers: R10 repair requires a separate wire-behavior decision. No physical device test was run.
+- Next: In W1 verify that control-only, known offline and confirmed online are visibly distinct through cellular loss. Revert this commit if state presentation regresses.

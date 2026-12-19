@@ -307,6 +307,7 @@ final class ControlDeadlineTests: XCTestCase {
         var coordinator = TransportCoordinator(machine: makeMachine(), random: FixedRandom(value: 0.5))
         coordinator.bringUpControl()
         _ = coordinator.handle(.peerAuthenticated(phone), now: 0)
+        _ = coordinator.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 0)
         _ = coordinator.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything))), now: 0)
         let first = coordinator.machine.pendingProposal!
         _ = coordinator.handle(.received(.modeDecision(ModeDecision(proposalID: first.id, accepted: true))), now: 0)

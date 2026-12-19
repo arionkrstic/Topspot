@@ -93,6 +93,35 @@ final class SessionMachineTests: XCTestCase {
         XCTAssertFalse(machine.status.hasInternet)
     }
 
+    /// A ready, authenticated data path is not evidence of cellular egress. Simulate the
+    /// gateway status arriving after the data handshake rather than before it.
+    func testBoundDataWaitsForFirstCellularStatus() {
+        var machine = makeMachine()
+        machine.bringUpControl()
+        _ = machine.handle(.peerAuthenticated(phone), now: 0)
+        _ = machine.handle(.received(.capabilities(CapabilityAdvert(dataTransports: allWireless))), now: 0)
+        machine.acceptPendingAndReady(now: 1)
+
+        XCTAssertNil(machine.cellularAvailable)
+        XCTAssertEqual(machine.active, .peerWiFi)
+        XCTAssertEqual(machine.status, .controlConnected)
+        XCTAssertFalse(machine.status.hasInternet)
+
+        // An unanswered cellular status must not turn into a positive one during recovery.
+        var recovering = machine
+        _ = recovering.handle(.controlLost, now: 2)
+        XCTAssertEqual(recovering.active, .peerWiFi)
+        XCTAssertEqual(recovering.status, .controlRecovering(dataStillFlowing: nil, attempt: 1))
+        XCTAssertFalse(recovering.status.hasInternet)
+
+        XCTAssertEqual(machine.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: false))), now: 2), [])
+        XCTAssertEqual(machine.active, .peerWiFi)
+        XCTAssertEqual(machine.status, .offline(.noCellular))
+        XCTAssertEqual(machine.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 3), [])
+        XCTAssertEqual(machine.active, .peerWiFi)
+        XCTAssertEqual(machine.status, .online(.peerWiFi))
+    }
+
     func testAutoPrefersPeerWiFiAfterBluetoothEstablishment() {
         var machine = makeMachine()
         let effects = machine.establishControl()
@@ -154,6 +183,7 @@ final class SessionMachineTests: XCTestCase {
         machine.bringUpControl()
         XCTAssertNil(machine.pendingProposal, "nothing proposed before authentication")
         _ = machine.handle(.peerAuthenticated(phone), now: 0)
+        _ = machine.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 0)
         let effects = machine.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything))), now: 0)
         XCTAssertEqual(proposals(effects).map(\.transport), [.usb])
         machine.acceptPendingAndReady()

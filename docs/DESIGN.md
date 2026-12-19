@@ -75,7 +75,7 @@ Track original routes, DNS, proxies and exclusions before mutation. Exclude the 
 
 **Decisions inside the core.**
 - Control loss: new streams, proposals and mode changes stop at once; a path still being negotiated is closed; an already-active path may keep flowing for `controlLossGrace` (30 s default) and is then closed. Recovery is bounded exponential backoff (1–30 s, 6 attempts) and then reports offline.
-- Status is derived, never stored. `controlConnected` and `establishingData` are not Internet; `online` requires an accepted, ready path and no gateway report of lost cellular.
+- Status is derived, never stored. `controlConnected` and `establishingData` are not Internet; `online` requires an accepted, ready path and a positive authenticated gateway report of cellular availability.
 - The gateway answers proposals; it does not steer the client's mode. Peer messages before authentication are ignored.
 - Control encoding is `[version:1][JSON]`, capped at 4096 bytes before parsing. BLE fragmentation and authenticated encryption are adapter responsibilities still to be built (B1.1, S1.1).
 
