@@ -739,3 +739,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Confirmed procedure and template link targets. Four existing loopback probe fixtures passed; nettop, cellular accounting and origin observations were not run for Topspot.
 - Blockers: Physical trial needs matching signed foreground builds, owner authorization and one controlled origin.
 - Next: Follow the W1 procedure after explicit device authorization. Revert this documentation-only commit to roll back.
+
+## 2026-12-19 · D1.11 · Session correctness · feature/topspot-continuation · active
+- Work: Record the difference between driver simulation and the production mux watchdog. Require explicit run conditions and independent device evidence before considering a protocol change.
+- Evidence: Two simulated one-sided shutdowns still diverged at 11 seconds. A separate in-memory mux fixture suspended after 30 seconds on one run. The passing suite covers stale callbacks but does not demonstrate physical recovery.
+- Blockers: W1 and a sanctioned data-only fault are prerequisites. Actual hardware timing is unknown.
+- Next: After W1 run each controlled foreground case three times with BLE control intact; report old-path retirement time, stream outcome and any fallback. Revert this evidence-only commit if the document needs withdrawal.
