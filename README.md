@@ -29,7 +29,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | D1 | Active | Adaptive selection | Auto follows demand without flapping or silently using hotspot. |
 | U1 | Queued | Cable migration | Use USB by choice; test detach and explicit return to Auto. |
 | R1 | Queued | System routing and safety | Connect and disconnect leave no unintended network or power state. |
-| I1 | Queued | Native status surfaces | Every displayed state matches the data plane. |
+| I1 | Active | Native status surfaces | Every displayed state matches the data plane. |
 | Q1 | Queued | Release validation | Reproducible results for each advertised device, mode and lifecycle. |
 | X1 | Deferred | iPad and multiple peers | Independent feasibility first, then isolated concurrent traffic. |
 | X2 | Deferred | Wi-Fi Aware research | Separate go or no-go decision, not a required dependency. |
@@ -132,6 +132,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · I1 — Added shared status wording that never presents Bluetooth control as Internet, and fixed-length pairing messages for the control channel. Stream links and adapters passed CI earlier (127 tests, 0 failures).
 
 - 2026-12-19 · W1 — Added the session-bound encrypted stream protocol with exact-byte tests, and Network.framework peer Wi-Fi and USB link adapters that refuse the wrong path. Adapters not yet compiled; no device run.
 

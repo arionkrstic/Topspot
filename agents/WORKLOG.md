@@ -127,3 +127,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: SecureStreamSessionTests (5: exact 100 KB upload and download through 7-byte and 1000-byte splits, records in the handshake read, stale session and wrong transport rejected, oversize handshake, tag) and updated PathClassifierTests added; CI in the next record. TopspotNetwork is Apple-only and NOT compiled.
 - Blockers: Physical check that the ready path is awdl when includePeerToPeer is on, and that usbmuxd loopback delivery works with current iOS, needs devices.
 - Next: Confirm CI, then the Topspot app targets (N1) wiring SessionDriver, GatewayMachine, ControlCentral/ControlPeripheral and these links.
+
+## 2026-12-19 · I1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added StatusPresentation to TopspotCore, the shared user-facing wording for every session state and offline reason, so the Mac menu and iPhone app distinguish paired, Bluetooth connected, connecting, connected, reconnecting, offline, pairing required and permission denied, and a Bluetooth link alone never reads as Internet. Added PairingMessage to TopspotSecurity, fixed-length pairing envelopes (kinds 4-8) on the control characteristic beside the session envelopes (1-3). Previous commit ee0851e passed CI: 127 tests, 0 failures.
+- Evidence: StatusPresentationTests (2) and PairingMessageTests (3) added; CI in the next record.
+- Blockers: none new.
+- Next: Topspot Xcode spec and app sources wiring these pieces (Apple-only, uncompiled).
