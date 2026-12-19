@@ -280,6 +280,8 @@ Reading: the BLE rows rose about 30% with no Linux-compiled BLE change between t
 
 First same-runner comparison (P2.6), run 50459617645: base 59ba374 against HEAD 24be9b6, a commit that changed only the CI workflow, so it measures the tool's own noise. Every case stayed within ±6.4% (largest: ble fragment+reassemble w=512 +6.4%, spread 8% on the base side), the timer-overhead control moved +0.1%, and no case was flagged. The step took about 3 minutes (two release builds of about 60 s each plus the runs), and the whole job about 5 minutes. A flag on a later commit therefore means a real change of more than 10% on that runner.
 
+Round 12, run 50460842294: base 24be9b6 against HEAD 242ac15 (core pass four, data-path pass two with #16 and #17). No case changed beyond ±10%; the largest moves were codec 1024 B +7.0%, codec 64 B +5.3% and stream 1024/all +5.8%, with stream 65536/all and 65536/1448 at −4.6% where the base side's spread was 52% and 35%. #16 stays: no codec or stream row was flagged slower. This runner was about 30% slower in absolute MB/s than the previous one (noise seal 64 B 28 against 42 MB/s), which the same-runner comparison cancels. New rows (HEAD): noise open 64 B 26.89, 16384 B 1441.77, 65519 B 1060.96 MB/s; noise seal 16384 B 1330.73; control seal+receive 16 B 3.26, 1024 B 160.16 MB/s.
+
 To fill from real runs, with commit, machine and toolchain per column. "Before" is the P2.1 parent with the same benchmark source; Linux CI "after" is the dfc89ae column above.
 
 | Case | Parameter | Mac before MB/s | Mac after MB/s | Linux CI before MB/s |

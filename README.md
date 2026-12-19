@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 523 tests on round 12, first time. The same-runner benchmark found no speed change beyond 10% in either direction, so the shorter code costs nothing in speed; small messages were up to 7% faster.
+
 - 2026-12-19 · P2 — The Mac no longer says "Paired." when it could not save the pairing; it now says nothing was paired, like the iPhone. The iPhone's speed display can no longer crash on an impossible reading. Peer Wi-Fi and USB reads now wait for a whole record and small writes are combined while one is in flight, so the devices should wake and copy less with the same bytes in the same order; the Bluetooth adapter code is about 100 lines shorter. Not built or tried on a device yet.
 
 - 2026-12-19 · P2 — Shared connection logic is about 140 lines shorter, and messages between the Mac and iPhone are packed and unpacked without building new helpers each time. Test code is about 200 lines shorter with all tests kept, and 12 new tests pin the exact encrypted bytes, checked against an independent reference, so later speed work cannot change what goes over the link unnoticed. The first same-runner benchmark comparison worked: on a commit with no code change every case stayed within about 6%. Not yet compiled; CI next.

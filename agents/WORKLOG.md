@@ -445,3 +445,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled (Apple-only code, no SDK here). A Python simulation of the N1 frame tracker over 3,000 random streams never waited for more bytes than were available. Expected effects (about 724 to 64 read callbacks per MB worst case) are computed, not measured.
 - Blockers: Xcode build; device checks of N1-N3 (callbacks and packets per MB on awdl0, small-request round trip p50/p99, memmove time under RecordByteStream). Remaining edge: the iPhone may already have saved the Mac when the Mac's save fails, so it lists a Mac that cannot connect until removed or paired again.
 - Next: First Apple build; device checks listed in docs/EFFICIENCY.md.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 12 and recorded its A/B table in docs/EFFICIENCY.md#measurements.
+- Evidence: Run 50460842294 on 242ac15: Executed 523 tests, with 0 failures (511 + 12 DataPathAllocationTests), first compile of round 12's package changes. Benchmark A/B base 24be9b6: no case beyond ±10%; codec 1024 B +7.0%, codec 64 B +5.3%, stream 1024/all +5.8%, stream 65536/all and 65536/1448 −4.6% with base spread 52% and 35%.
+- Blockers: None.
+- Next: Round 13.
