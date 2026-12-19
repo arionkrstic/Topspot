@@ -553,3 +553,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: No `gateway.handle` remains under Topspot/. GatewayController 1042 to 1037 lines. Nothing compiled (Apple SDK).
 - Blockers: Xcode build (BUILD-RISKS spot 18) and the device check: end control during a BLE proposal and confirm grace ends at 30 s.
 - Next: First Xcode build; device check.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 18 and recorded its A/B table in docs/EFFICIENCY.md#measurements.
+- Evidence: Run 50475238697 on c6c8b07: Executed 625 tests, with 0 failures (first compile of BX's test merge and BW's fixes). A/B base f016b9f, flagged faster in every run: ble fragment+reassemble +37.2/+43.2/+42.9%, ble flow send+receive +26.2/+29.6/+30.9%. data append at 65519 B: slice 37,537, rawseq 37,955, ptr 38,559 MB/s, so #28's form was not the cause. Large-record rows swung on one side again (spreads 29-50%) with no change on their path.
+- Blockers: None.
+- Next: Round 19: RecordByteStream remainder copy, BluetoothDataChannel O(n) removeFirst, steadier large-record benchmark.

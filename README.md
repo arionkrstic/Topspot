@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 625 tests on round 18. Building Bluetooth fragment headers in one step made the Bluetooth data path 26 to 43% faster on the same runner. The new copy-method rows show the method blamed for the round 17 slowdown is as fast as the others, so large-record swings are memory-layout noise between runs; making that measurement steadier is next.
+
 - 2026-12-19 · D1 — The iPhone app now handles each event fully before starting the next, through the tested driver, so a dropped Mac can no longer keep a session open past its 30-second grace. Not yet built or tried on a device.
 
 - 2026-12-19 · P2 — Reverting the tiny sealing change made large-record speed steady again (CI passed, 625 tests). A check of which ways of copying data are fast found the reverted method was not itself slow, so new benchmark rows now time each copy method directly. Bluetooth fragment headers and small control messages are now built in one step instead of byte by byte, and the security tests are 275 lines shorter with every test kept. Not yet compiled; CI next.
