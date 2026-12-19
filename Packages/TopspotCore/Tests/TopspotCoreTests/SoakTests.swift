@@ -182,6 +182,15 @@ final class SoakWorld {
     private(set) var stats = SoakStats()
 
     private var rng: SoakRandom
+    /// W2.3 recovery switches for the Mac's machine; `.control` unless a variant soak sets them.
+    let recovery: RecoverySettings
+    /// Adds a fault the default soak never draws: the BLE control link stays up but carries
+    /// nothing in either direction, as when one end's process stops answering.
+    private let silentLinks: Bool
+    /// The control link generation that is silent, if any, and since when.
+    private var silentGeneration: Int?
+    private var silentSince: TimeInterval = 0
+    private var lastAuthenticatedAt: TimeInterval = 0
     private let latency: TimeInterval
     private let connectDelay: TimeInterval
     private let authDelay: TimeInterval
@@ -233,9 +242,11 @@ final class SoakWorld {
     private var disconnectDeadlines: [TimeInterval] = []
     private var recent: [SoakLogEntry] = []
 
-    init(seed: UInt64, family: SoakFamily) {
+    init(seed: UInt64, family: SoakFamily, recovery: RecoverySettings = .control, silentLinks: Bool = false) {
         self.seed = seed
         self.family = family
+        self.recovery = recovery
+        self.silentLinks = silentLinks
         var rng = SoakRandom(seed: seed)
         latency = rng.pick([0, 0.02, 0.15])
         connectDelay = rng.pick([0.05, 0.3, 1.0])
@@ -246,8 +257,10 @@ final class SoakWorld {
         let mode: DataMode = family == .demand ? .auto : rng.pick(soakModes)
         cable = family != .demand && rng.chance(30)
         self.rng = rng
+        var configuration = SessionConfiguration()
+        configuration.recovery = recovery
         let machine = SessionMachine(pairedPeers: [soakPhone], localTransports: everything, mode: mode,
-                                     configuration: SessionConfiguration(), random: SoakRandom(seed: seed ^ 0x5E55))
+                                     configuration: configuration, random: SoakRandom(seed: seed ^ 0x5E55))
         coordinator = TransportCoordinator(machine: machine, policy: TransportPolicy(),
                                            random: SoakRandom(seed: seed ^ 0xC0DE))
         gateway = GatewayMachine(pairedClients: [soakMac], localTransports: gatewayTransports)
@@ -370,7 +383,7 @@ final class SoakWorld {
         case .authDone(let linkGeneration):
             try authDone(linkGeneration)
         case .deliver(let linkGeneration, let toGateway, let bytes):
-            guard generation == linkGeneration, link == .up else { return }
+            guard generation == linkGeneration, link == .up, silentGeneration != linkGeneration else { return }
             let message: ControlMessage
             do {
                 message = try ControlCodec.decode(bytes)
@@ -414,6 +427,7 @@ final class SoakWorld {
         if machine.authorized && !before.authorized {
             capabilitiesSinceAuthentication = false
             recoveryConnects = 0
+            lastAuthenticatedAt = now
         }
         if before.negotiating, case .event(.received(.capabilities)) = cause {
             capabilitiesSinceAuthentication = true
@@ -866,6 +880,14 @@ final class SoakWorld {
             }
         }
         disconnectDeadlines = remaining
+        // W2.3: with a heartbeat, a silent control link is declared lost within its bound.
+        if let interval = recovery.heartbeat?.seconds, silentGeneration == generation, link == .up,
+           machine.peerMessagesAccepted {
+            let quietSince = max(silentSince, lastAuthenticatedAt)
+            let bound = Double(ControlHeartbeat.defaultMissBudget + 1) * interval
+            try check(now - quietSince <= bound + soakEpsilon,
+                      "control still accepted \(now - quietSince) s into a silent link (heartbeat bound \(bound) s)")
+        }
         if family == .demand {
             let lastMinute = transitionTimes.filter { $0 > now - 60 }
             try check(lastMinute.count <= 2, "\(lastMinute.count) transitions within 60 s under demand alone: \(lastMinute)")
@@ -896,6 +918,12 @@ final class SoakWorld {
         if family == .demand {
             if rng.chance(30) { profile = rng.pick(SoakProfile.allCases) }
             return "demand"
+        }
+        // Only drawn when silent links are enabled, so the default soak's sequence is unchanged.
+        if silentGeneration == generation && rng.chance(5) {
+            silentGeneration = nil
+            log(.world(now, "control link carries messages again"))
+            return "speak"
         }
         // The environment and the user tend to put things right again.
         if !bleOn && rng.chance(25) {
@@ -1023,6 +1051,13 @@ final class SoakWorld {
             slowAuth.toggle()
             log(.world(now, slowAuth ? "authentication slow" : "authentication normal"))
             return "slowAuth"
+        case ..<560 where silentLinks:
+            if link == .up && silentGeneration != generation {
+                silentGeneration = generation
+                silentSince = now
+                log(.world(now, "control link goes silent"))
+            }
+            return "silence"
         default:
             return "none"
         }

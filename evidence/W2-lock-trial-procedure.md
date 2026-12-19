@@ -18,9 +18,24 @@ Do not start device runs until each is done and logged. Each is a blocker, not a
 
 1. The gateway records a `TraceRecorder` (status, `cellular`, `dataLinkReady`/`dataLinkFailed`, `path`, `resume`) and offers the same user-initiated JSON Lines export the Mac menu has. Done in source 2026-12-19 (I1), not yet compiled.
 2. `LifecycleTracer` is wired into the gateway app and its events go to that recorder. Done in source 2026-12-19 (I1), not yet compiled.
-3. Each `RecoveryExperiment.Strategy` variable has a build-time or debug-setting switch that is off by default, so one build can run every variant. Until a switch exists, its variant is "not run, not implemented".
-4. A way to run `TraceAnalysis.analyze` on two exported files on the Mac: `topspot-trace` (T1, 2026-12-19); see [tools.md](tools.md). Done once it builds and its tests pass in CI.
+3. Each `RecoveryExperiment.Strategy` variable has a build-time or debug-setting switch that is off by default, so one build can run every variant. Until a switch exists, its variant is "not run, not implemented". Switches written in source 2026-12-19 (W2.3), not yet compiled: `RecoverySettings` in `TopspotCore`, set per run with the debug-only `TopspotRecoveryVariant` setting on both devices ([RECOVERY.md](../docs/RECOVERY.md)). Still to do: apply the app edits in RECOVERY.md, build, and check that both traces start with the same `recovery` label. The [variant switches](#variant-switches) table says which variants can run.
+4. A way to run `TraceAnalysis.analyze` on two exported files on the Mac: `topspot-trace` (T1, 2026-12-19); see [tools.md](tools.md). Its logic (`TraceReport`, `TraceAnalysis`) passes Linux CI (`TraceReportTests` from c3e001c, fixed and passing at 0e4da69); still to do: build the command on the Mac and run it once on two synthetic exports.
 5. Both apps compiled on an Apple SDK and W1 passed on the same pair.
+
+### Variant switches
+
+Set the label on both apps before launch. Each trace records it as a `recovery` entry at session start; a run whose two labels differ, or differ from the run's `RecoveryExperiment.identifier`, is invalid.
+
+| Variant | Label | Switch | State 2026-12-19 |
+|---|---|---|---|
+| Control | `control` | Default; no setting | Runnable once prerequisites 1–5 hold |
+| Heartbeat 5, 15, 30, 60 s | `hb5`, `hb15`, `hb30`, `hb60` | `RecoverySettings.heartbeat`; Mac `SessionMachine` pings over sealed BLE control and declares loss after 3 silent intervals | Core logic written; needs app edit 2 |
+| Listener recreation | `listener` | `recreateListenerOnConfirmedFailure`; Mac keeps one peer Wi-Fi listener per control session | Plan written; needs app edit 4 and `PeerWiFiListener.acceptNext()` |
+| Selective rediscovery | `rediscovery` | `selectiveRediscovery`; Mac reconnects BLE control to the last authenticated peripheral, scanning after 10 s | Plan written; needs app edit 3 |
+| BLE-triggered reconnection | `bleTrigger` | `bleTriggeredReconnection`; the first advert after each authentication restarts data reconnection | Core logic written; needs app edit 2 |
+| Warm authenticated session | `warmSession` | Flag only; the debug setting refuses it | Not run, not implemented: needs session resumption in `TopspotSecurity` and a security review |
+
+Edit numbers are those in [RECOVERY.md](../docs/RECOVERY.md#app-edits-for-the-integrator). Both apps also need edit 1 (read the setting), and the iPhone needs edit 5 (record the label). Until a variant's edits are applied and built, mark it "not run, not implemented".
 
 ## Before every run
 
@@ -52,8 +67,8 @@ A stopped run is reported with its reason and is not repeated more than once wit
 
 ## Export
 
-1. Mac: menu → copy diagnostics trace. Save it outside the repository as `<identifier>-client.jsonl`.
-2. Phone: the gateway's export (prerequisite 1). Save as `<identifier>-gateway.jsonl`.
+1. Mac: menu → Copy diagnostics. Save it outside the repository as `<identifier>-client.jsonl`.
+2. Phone: Diagnostics → Share diagnostics in the gateway app (prerequisite 1). Save as `<identifier>-gateway.jsonl`.
 3. Record the line counts. Do not edit either file. Do not commit them.
 
 ## Align

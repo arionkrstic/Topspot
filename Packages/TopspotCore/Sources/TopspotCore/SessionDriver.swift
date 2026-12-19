@@ -70,7 +70,11 @@ public final class SessionDriver<Random: RandomSource> {
 
     public func post(_ event: SessionEvent) {
         traceBeforeHandling(event)
+        let losses = machine.heartbeatLosses
         perform(handle(event, now: clock()))
+        if machine.heartbeatLosses != losses, let interval = machine.configuration.recovery.heartbeat?.seconds {
+            onTrace?(.heartbeat(interval: interval))
+        }
         publishStatus()
     }
 
@@ -156,6 +160,11 @@ public final class SessionDriver<Random: RandomSource> {
     private func traceBeforeHandling(_ event: SessionEvent) {
         guard let onTrace else { return }
         switch event {
+        case .userConnect(let peer):
+            // A session starts: record which recovery switches it runs with (W2.3).
+            if machine.pairedPeers.contains(peer), machine.target != peer {
+                onTrace(.recovery(machine.configuration.recovery))
+            }
         case .bluetoothChanged(let availability):
             onTrace(.bluetooth(availability))
         case .received(.modeDecision(let decision)):

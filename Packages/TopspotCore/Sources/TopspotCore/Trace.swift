@@ -17,7 +17,11 @@ public enum TraceEvent: Equatable, Sendable {
     case queue(bytes: Int, oldestAge: TimeInterval)
     case cellular(Bool)
     case controlRecovered(after: TimeInterval)
+    /// The W2.3 control heartbeat at this interval declared BLE control lost (docs/RECOVERY.md).
     case heartbeat(interval: TimeInterval)
+    /// W2.3: the recovery switches this session runs with, as their fixed label ("control",
+    /// "hb15", "listener", ...), recorded at session start. Never free text.
+    case recovery(RecoverySettings)
 
     /// Lifecycle names allowed in a trace. Anything else is recorded as "other".
     public static let lifecycleNames: Set<String> = [
@@ -110,6 +114,7 @@ public struct TraceRecorder: Sendable {
         case .cellular(let available): return ("cellular", available ? "available" : "unavailable")
         case .controlRecovered(let duration): return ("controlRecovered", "\(round(duration)) s")
         case .heartbeat(let interval): return ("heartbeat", "\(round(interval)) s")
+        case .recovery(let settings): return ("recovery", settings.label)
         }
     }
 

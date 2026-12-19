@@ -7,8 +7,13 @@ import Foundation
 /// Only permitted mechanisms can be expressed. There is deliberately no field for audio,
 /// location, VoIP, a dummy VPN or any other background mode used for something it is not
 /// for; a variant that would need one cannot be written here.
+///
+/// W2.3: each variable has a switch in `RecoverySettings` (`experiment.settings`), off by
+/// default, which one debug build reads at launch; docs/RECOVERY.md says what each changes.
 public struct RecoveryExperiment: Equatable, Hashable, Sendable {
-    /// Extra application heartbeat over the data link. The control sends none.
+    /// Extra heartbeat: a sealed BLE control ping at this interval while authenticated, with
+    /// silence declared as control loss after a bounded number of intervals (`ControlHeartbeat`).
+    /// The control sends none.
     public enum Heartbeat: Int, CaseIterable, Equatable, Hashable, Sendable {
         case every5s = 5
         case every15s = 15

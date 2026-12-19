@@ -47,6 +47,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var driver: SessionDriver<SystemRandomSource>!
     private var secure: SecureControlInitiator?
     private var gatewayDevice: UUID?
+    /// The peripheral whose control link last authenticated in this session (W2.3 selective
+    /// rediscovery; only used when that debug variant is set).
+    private var knownGateway: UUID?
+    private var knownGatewayAttempt = 0
     private var dataLinks: [TransportKind: SecureConnection] = [:]
     private var bleData: SecureStreamSession?
     private var streams: [TransportKind: RecordByteStream] = [:]
@@ -90,10 +94,23 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         usb.start()
     }
 
+    /// W2.3 recovery switches, from a debug-only setting (docs/RECOVERY.md). Release builds
+    /// always run the control, which is today's behaviour.
+    static let recovery: RecoverySettings = {
+        #if DEBUG
+        return RecoverySettings.fromDebugSetting(UserDefaults.standard.string(forKey: RecoverySettings.debugSettingKey))
+        #else
+        return .control
+        #endif
+    }()
+
     /// A driver whose events and demand samples go through `TransportCoordinator`.
     private func makeDriver(pairedPeers: Set<PeerID>) -> SessionDriver<SystemRandomSource> {
+        var configuration = SessionConfiguration()
+        configuration.recovery = Self.recovery  // heartbeat, BLE trigger and the trace label
         let machine: SessionMachine<SystemRandomSource> = SessionMachine(pairedPeers: pairedPeers,
-                                                                          localTransports: [.bluetooth, .peerWiFi, .usb])
+                                                                          localTransports: [.bluetooth, .peerWiFi, .usb],
+                                                                          configuration: configuration)
         let driver = SessionDriver(machine: machine, policy: TransportPolicy(), random: SystemRandomSource(),
                                    control: self, data: self, scheduler: self,
                                    clock: { ProcessInfo.processInfo.systemUptime })
@@ -114,6 +131,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     }
 
     func disconnect() {
+        knownGateway = nil
         driver.post(.userDisconnect)
         stopSampling()
         retireMux()
@@ -226,6 +244,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     /// Starts pairing with a nearby iPhone that has its pairing window open.
     func startPairing() {
+        knownGateway = nil
         driver.post(.userDisconnect)
         stopSampling()
         pairingMode = true
@@ -243,6 +262,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     func revoke(_ phone: PeerID) {
         try? store.revoke(phone)
+        knownGateway = nil
         driver.post(.peerRevoked(phone))
         // A live session with the removed iPhone ends now, not at the next reconnect (gap 7).
         let remaining = ((try? store.pairedKeys()) ?? []).filter { DeviceIdentity.peerID(for: $0) != phone }
@@ -317,6 +337,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             let plaintext = try link.receive(bytes)
             secure = link
             if !wasEstablished && link.isEstablished {
+                knownGateway = gatewayDevice
                 driver.post(.peerAuthenticated(phone))
             } else if let plaintext {
                 // B2.3 (not yet compiled): sealed BLE credit grants go to the flow, and the
@@ -339,7 +360,24 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     func connectControl(to peer: PeerID) {
         gatewayDevice = nil
-        central.startScanning()
+        switch Self.recovery.controlConnectPlan(hasKnownGateway: knownGateway != nil) {
+        case .scan:
+            central.startScanning()
+        case .reconnectKnown(let fallbackAfter):
+            guard let known = knownGateway else { return central.startScanning() }
+            gatewayDevice = known
+            central.connect(known)
+            knownGatewayAttempt &+= 1
+            let attempt = knownGatewayAttempt
+            DispatchQueue.main.asyncAfter(deadline: .now() + fallbackAfter) { [weak self] in
+                guard let self, self.knownGatewayAttempt == attempt, self.driver.machine.controlConnecting else { return }
+                // Not back in time: scan for the rest of the session, as the control does.
+                self.knownGateway = nil
+                self.central.disconnect()
+                self.gatewayDevice = nil
+                self.central.startScanning()
+            }
+        }
     }
 
     func authenticate(_ peer: PeerID) {

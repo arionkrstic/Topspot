@@ -99,6 +99,9 @@ public struct SessionConfiguration: Equatable, Sendable {
     public var dataRetryMinimum: TimeInterval = 1
     public var dataRetryMaximum: TimeInterval = 60
     public var dataRetryAttempts: Int = 8
+    /// W2.3 recovery switches (docs/RECOVERY.md). The default is the control: every switch
+    /// off, and the machine's effects are exactly those it had before the switches existed.
+    public var recovery: RecoverySettings = .control
     public init() {}
 }
 
@@ -144,6 +147,16 @@ public struct SessionMachine<Random: RandomSource> {
     private var nextRecoveryAt: TimeInterval?
     private var nextDataRetryAt: TimeInterval?
     private var random: Random
+    /// W2.3 heartbeat switch: nil unless `configuration.recovery.heartbeat` is set.
+    private var heartbeat: ControlHeartbeat?
+    /// The peer's capability advert arrived on the current authenticated link.
+    private var advertSinceAuthentication = false
+    /// W2.3 BLE-triggered reconnection: armed by each authentication, used by the first advert.
+    private var reconnectOnAdvert = false
+    /// Times the heartbeat declared BLE control lost.
+    public private(set) var heartbeatLosses = 0
+    /// Heartbeat pings sent in this machine's lifetime.
+    public var heartbeatPingsSent: Int { heartbeat?.pingsSent ?? 0 }
 
     public init(pairedPeers: Set<PeerID>,
                 localTransports: Set<TransportKind>,
@@ -161,6 +174,7 @@ public struct SessionMachine<Random: RandomSource> {
         self.dataBackoff = RetryBackoff(minimum: configuration.dataRetryMinimum,
                                         maximum: configuration.dataRetryMaximum,
                                         maxAttempts: configuration.dataRetryAttempts)
+        self.heartbeat = configuration.recovery.heartbeat.map { ControlHeartbeat(interval: $0.seconds) }
     }
 
     public var isStarted: Bool { target != nil }
@@ -225,8 +239,12 @@ public struct SessionMachine<Random: RandomSource> {
             controlLostAt = nil
             nextRecoveryAt = nil
             recoveryBackoff.reset()
-            return [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
-                    .send(.settings(SessionSettings(mode: mode)))]
+            advertSinceAuthentication = false
+            reconnectOnAdvert = configuration.recovery.bleTriggeredReconnection
+            var effects: [SessionEffect] = [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
+                                            .send(.settings(SessionSettings(mode: mode)))]
+            if let first = heartbeat?.start(now: now) { effects.append(.wake(at: first)) }
+            return effects
         case .peerAuthenticationFailed(let peer):
             guard peer == target else { return [] }
             var effects = teardownAll()
@@ -329,6 +347,8 @@ public struct SessionMachine<Random: RandomSource> {
         controlLostAt = nil
         nextRecoveryAt = nil
         nextDataRetryAt = nil
+        heartbeat?.stop()
+        reconnectOnAdvert = false
         return effects
     }
 
@@ -379,6 +399,8 @@ public struct SessionMachine<Random: RandomSource> {
         controlConnecting = false
         authorized = false
         pendingProposal = nil
+        heartbeat?.stop()
+        reconnectOnAdvert = false
         var effects: [SessionEffect] = []
         // A path still being negotiated cannot be completed without control.
         if let candidate = candidate {
@@ -412,16 +434,34 @@ public struct SessionMachine<Random: RandomSource> {
     private mutating func received(_ message: ControlMessage, now: TimeInterval) -> [SessionEffect] {
         // Nothing from the peer counts before BLE control is up and authenticated.
         guard canNegotiate else { return [] }
+        // Any message from the authenticated peer shows BLE control is alive (W2.3 heartbeat).
+        heartbeat?.noteInbound(now: now)
         switch message {
         case .capabilities(let advert):
+            advertSinceAuthentication = true
+            if heartbeat != nil, advert.protocolVersion != ControlCodec.version || !advert.features.contains(.controlPing) {
+                // The peer cannot answer pings: no heartbeat on this link.
+                heartbeat?.stop()
+            }
             guard advert.protocolVersion == ControlCodec.version else {
                 offline = .transportUnavailable(.notSupportedByPeer(mode))
                 return []
             }
             peerTransports = advert.dataTransports
             peerFeatures = advert.features
+            let reconnect = reconnectOnAdvert
+            reconnectOnAdvert = false
             guard candidate == nil, pendingProposal == nil else { return [] }
             if let active = active, mode.allowedTransports.contains(active) { return [] }
+            if reconnect {
+                // W2.3 BLE-triggered reconnection: this advert, the first after the peer
+                // authenticated, restarts data reconnection now. Transports that failed earlier
+                // are tried again and a waiting data retry is replaced by this attempt. The data
+                // retry budget is not reset, so at most one extra attempt follows each
+                // authentication, and the gateway must still accept it.
+                failedInMode = []
+                nextDataRetryAt = nil
+            }
             // First negotiation, or a mode the user changed while control was down.
             return proposeBest() + retireDisallowedActive()
         case .modeDecision(let decision):
@@ -560,7 +600,8 @@ public struct SessionMachine<Random: RandomSource> {
 
     private mutating func tick(now: TimeInterval) -> [SessionEffect] {
         guard let peer = target else { return [] }
-        var effects: [SessionEffect] = []
+        // The heartbeat runs first: if it declares control lost, nothing below may negotiate.
+        var effects: [SessionEffect] = heartbeatTick(now: now)
         if let lost = controlLostAt, let active = active, now >= lost + configuration.controlLossGrace {
             // Bounded policy for live traffic without control: close after the grace window.
             effects.append(.closeData(active))
@@ -581,6 +622,29 @@ public struct SessionMachine<Random: RandomSource> {
             effects += proposeBest()
         }
         return effects
+    }
+}
+
+extension SessionMachine {
+    /// W2.3 heartbeat: a ping when one is due, or control loss after the miss budget. Only
+    /// while authenticated BLE control is up; a stopped heartbeat does nothing.
+    private mutating func heartbeatTick(now: TimeInterval) -> [SessionEffect] {
+        guard canNegotiate, var beat = heartbeat, beat.isRunning else { return [] }
+        let mayPing = advertSinceAuthentication && peerFeatures?.contains(.controlPing) == true
+        let decision = beat.poll(now: now, mayPing: mayPing)
+        heartbeat = beat
+        switch decision {
+        case .none:
+            return []
+        case .send(let ping, let wake):
+            return [.send(.ping(ping)), .wake(at: wake)]
+        case .wait(let wake):
+            return [.wake(at: wake)]
+        case .controlLost:
+            heartbeatLosses += 1
+            // Same path as a radio loss: bounded grace for live data, bounded recovery.
+            return [.disconnectControl] + controlLost(now: now)
+        }
     }
 }
 

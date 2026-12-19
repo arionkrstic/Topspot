@@ -106,6 +106,16 @@ final class GatewayController: ObservableObject {
     /// restarts at boot, so a lockout measured in uptime would end early after a restart.
     private var wallClock: TimeInterval { Date().timeIntervalSince1970 }
 
+    /// W2.3 recovery switches, from a debug-only setting (docs/RECOVERY.md). Release builds
+    /// always run the control, which is today's behaviour.
+    static let recovery: RecoverySettings = {
+        #if DEBUG
+        return RecoverySettings.fromDebugSetting(UserDefaults.standard.string(forKey: RecoverySettings.debugSettingKey))
+        #else
+        return .control
+        #endif
+    }()
+
     init(store: DeviceStore = KeychainDeviceStore(service: (Bundle.main.bundleIdentifier ?? "topspot") + ".keys")) {
         self.store = store
         identity = (try? store.identity()) ?? DeviceIdentity()
@@ -118,6 +128,7 @@ final class GatewayController: ObservableObject {
         gateway = GatewayMachine(pairedClients: peers, localTransports: [.bluetooth, .peerWiFi, .usb])
         pairedClients = Array(peers).sorted { $0.raw < $1.raw }
         record(.lifecycle("launch"))
+        record(.recovery(Self.recovery))
         recordStatusIfChanged()
         // A fresh process is never serving, so a Live Activity left by an earlier run is stale.
         activity.endAll()
@@ -146,6 +157,7 @@ final class GatewayController: ObservableObject {
         traffic = GatewayTraffic()
         try? socks.start()
         running = true
+        record(.recovery(Self.recovery))
         apply(gateway.handle(.userStart, now: now))
         activity.start()
         startSampling()
