@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 578 tests on round 15, first time. The same-runner benchmark confirmed the biggest gain so far: encrypted data read in network-sized pieces is 56% faster, and large transfers read in 16 KiB pieces 24% faster, with nothing slower.
+
 - 2026-12-19 · Q1 — A careful read of the Mac and iPhone app code found and fixed eight mistakes no automatic test could catch: one could crash the app when Bluetooth failed, some could leave a connection stuck or quietly using power, and one kept the iPhone advertising over Bluetooth after an unused pairing window ended. Nine less certain issues are listed for device trials in docs/BUILD-RISKS.md. Not built yet.
 
 - 2026-12-19 · S1 — The iPhone now stays locked against pairing guesses even if its saved record of failed attempts holds impossible times; two such cases used to unlock it early, and 11 new tests pin every kind of damaged record. Found why last round's small-read speed-up did nothing (a buffer meant to be kept was being freed for every message) and fixed it. Added one shared, tested building block for Bluetooth data so a message can never be sent twice, to be switched on in the apps next round. Not yet compiled; CI next.

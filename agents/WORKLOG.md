@@ -499,3 +499,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Reading only; each fix follows a traced call path (BLELinkCore.pump and stageSealedGrant, SecureConnection.close, Mux.resume, SessionMachine.dataFailed, GatewayMachine.dataLinkBound). Nothing compiled; no Linux test reaches these files.
 - Blockers: Xcode build and device trials.
 - Next: Adopt BluetoothDataChannel in both apps (replaces SealedBacklog and the BLE glue BL touched); device trials R1, R3, R5, R6.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 15 and recorded its A/B table in docs/EFFICIENCY.md#measurements.
+- Evidence: Run 50468557536 on 1ff674a: Executed 578 tests, with 0 failures (539 + 39 new), first compile of round 15's package changes. A/B base a8bd120, flagged faster in every run: stream 65536/1448 +56.3%, codec 65519/1448 +55.7%, stream 262144/16384 +23.8%; all other rows within ±4%.
+- Blockers: None.
+- Next: Round 16: adopt BluetoothDataChannel in both apps.

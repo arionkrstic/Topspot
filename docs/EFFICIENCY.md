@@ -369,6 +369,8 @@ Round 13, run 50463224044: base 3eec113 against HEAD c214ac0 (trace third pass a
 
 Round 14, run 50466743823: base a85d299 against HEAD a527234 (receive path third pass #19–#21, dead-code sweep). `stream send+receive 262144/16384` +11.1%, flagged faster in every run (639.79 to 710.85 MB/s, spreads 8% and 1%): the first change the tool confirms. `65536/1448` moved +0.3%, so the forecast gain for small reads did not show; per-read overhead there is dominated by other work. Large noise rows +2.9% to +4.6%, everything else within ±1.6%. #19 and #20 stay.
 
+Round 15, run 50468557536: base a8bd120 against HEAD 1ff674a (#22 receive storage kept for the link, #23 codec outside `Phase`, ledger fixes). Flagged faster in every run: `stream send+receive 65536/1448` +56.3% (287.67 to 449.74 MB/s), `codec encode+decode 65519/1448` +55.7% (302.87 to 471.56; new row, HEAD's source on both sides), `stream send+receive 262144/16384` +23.8% (294.21 to 364.14). Every other row within ±4%. This confirms BN's finding that the freed and reallocated 69,632-byte buffer per split record was most of the small-read gap; reads in TCP-sized pieces are now faster than one 64 KiB read (449.74 against 377.79 MB/s), so the one-read path is the next one to examine. #22 and #23 stay.
+
 To fill from real runs, with commit, machine and toolchain per column. "Before" is the P2.1 parent with the same benchmark source (built by hand, above); Linux CI "after" is the dfc89ae column.
 
 | Case | Parameter | Mac before MB/s | Mac after MB/s | Linux CI before MB/s |
