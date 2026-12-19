@@ -10,7 +10,7 @@ import UIKit
 struct PocketModeView: View {
     let onExit: () -> Void
     @Environment(\.scenePhase) private var scenePhase
-    @State private var savedBrightness: CGFloat? = nil
+    @State private var session = PocketModeSession()
 
     var body: some View {
         Color.black
@@ -30,25 +30,46 @@ struct PocketModeView: View {
                 if phase != .active { exit() }
             }
             .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
-                if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { exit() }
+                leaveIfUnsafe()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in
-                let device = UIDevice.current
-                if device.batteryState == .unplugged, device.batteryLevel >= 0, device.batteryLevel < 0.10 { exit() }
+                leaveIfUnsafe()
             }
+            // Unplugging a phone already below 10% need not change its battery level.
+            .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in
+                leaveIfUnsafe()
+            }
+    }
+
+    // GatewayView's foreground DeviceConditions owns battery monitoring. Check a fresh
+    // reading on entry: UIKit does not replay an earlier heat or low-battery notification.
+    private var conditions: PocketModeSession.Conditions {
+        let device = UIDevice.current
+        return .init(foreground: scenePhase == .active,
+                     seriouslyHot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue,
+                     unplugged: device.batteryState == .unplugged, batteryLevel: device.batteryLevel)
     }
 
     private func enter() {
-        UIDevice.current.isBatteryMonitoringEnabled = true
-        savedBrightness = UIScreen.main.brightness
-        UIScreen.main.brightness = 0
-        UIApplication.shared.isIdleTimerDisabled = true
+        let current = PocketModeSession.Display(brightness: Double(UIScreen.main.brightness),
+                                                idleTimerDisabled: UIApplication.shared.isIdleTimerDisabled)
+        switch session.enter(under: conditions, display: current) {
+        case .refused: exit()
+        case .alreadyActive: break
+        case .entered:
+            UIScreen.main.brightness = 0
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+    }
+
+    private func leaveIfUnsafe() {
+        if !conditions.permitsPocketMode { exit() }
     }
 
     private func restore() {
-        if let savedBrightness { UIScreen.main.brightness = savedBrightness }
-        savedBrightness = nil
-        UIApplication.shared.isIdleTimerDisabled = false
+        guard let previous = session.release() else { return }
+        UIScreen.main.brightness = CGFloat(previous.brightness)
+        UIApplication.shared.isIdleTimerDisabled = previous.idleTimerDisabled
     }
 
     private func exit() {

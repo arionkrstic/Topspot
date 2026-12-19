@@ -11,38 +11,54 @@ struct TopspotWidgets: WidgetBundle {
 }
 
 struct GatewayLiveActivity: Widget {
+    private func readout(_ context: ActivityViewContext<GatewayActivityAttributes>) -> GatewayActivityReadout {
+        .init(stale: context.isStale, health: context.state.health, clients: context.state.clients,
+              transport: context.state.transport, throughput: context.state.throughput)
+    }
+
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: GatewayActivityAttributes.self) { context in
+            let display = readout(context)
             HStack {
                 VStack(alignment: .leading) {
-                    Text("Topspot · \(context.state.health)").font(.headline)
-                    Text("\(context.state.clients) Mac\(context.state.clients == 1 ? "" : "s") · \(context.state.transport)")
-                        .font(.subheadline)
+                    Text("Topspot · \(display.status)").font(.headline)
+                    if let metrics = display.metrics {
+                        Text("\(metrics.clients) · \(metrics.transport)").font(.subheadline)
+                    } else {
+                        Text("Open Topspot for the current status.").font(.subheadline)
+                    }
                 }
                 Spacer()
-                VStack(alignment: .trailing) {
-                    Text(context.state.throughput)
-                    Text(ByteCountFormatter.string(fromByteCount: context.state.sessionBytes, countStyle: .file))
-                        .font(.caption)
-                    Text(context.attributes.startedAt, style: .timer).font(.caption).monospacedDigit()
+                if let metrics = display.metrics {
+                    VStack(alignment: .trailing) {
+                        Text(metrics.throughput)
+                        Text(ByteCountFormatter.string(fromByteCount: context.state.sessionBytes, countStyle: .file))
+                            .font(.caption)
+                        Text(context.attributes.startedAt, style: .timer).font(.caption).monospacedDigit()
+                    }
                 }
             }
             .padding()
-            .opacity(context.isStale ? 0.5 : 1)
         } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Text(context.state.transport) }
-                DynamicIslandExpandedRegion(.trailing) { Text(context.state.throughput) }
+            let display = readout(context)
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) { Text(display.metrics?.transport ?? "Topspot") }
+                DynamicIslandExpandedRegion(.trailing) {
+                    if let metrics = display.metrics { Text(metrics.throughput) }
+                }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text("\(context.state.health) · \(context.state.clients) Mac\(context.state.clients == 1 ? "" : "s")"
-                         + (context.isStale ? " · not current" : ""))
+                    if let metrics = display.metrics {
+                        Text("\(display.status) · \(metrics.clients)")
+                    } else {
+                        Label(display.status, systemImage: display.symbol)
+                    }
                 }
             } compactLeading: {
-                Image(systemName: "antenna.radiowaves.left.and.right")
+                Image(systemName: display.symbol).accessibilityHidden(true)
             } compactTrailing: {
-                Text(context.state.health == "Serving" ? context.state.throughput : context.state.health)
+                Text(display.compact).accessibilityLabel("Topspot: \(display.status)")
             } minimal: {
-                Image(systemName: context.state.health == "Serving" ? "antenna.radiowaves.left.and.right" : "exclamationmark.triangle")
+                Image(systemName: display.symbol).accessibilityLabel("Topspot: \(display.status)")
             }
         }
     }

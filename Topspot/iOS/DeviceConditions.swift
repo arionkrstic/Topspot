@@ -7,7 +7,7 @@ import UIKit
 ///
 /// P2.5: the screen starts it when it appears or comes back to the foreground and stops it
 /// in the background, where nothing shows it; a reading is published only when it changed.
-/// Pocket Mode, foreground only, enables battery monitoring itself.
+/// This monitor also serves foreground Pocket Mode; it is the sole battery-monitor owner.
 ///
 /// Status: not yet compiled on an Apple SDK.
 @MainActor

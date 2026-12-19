@@ -715,3 +715,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Inherited macOS and iOS Simulator builds passed on Xcode 27.2. Both rebuilt after this and the first iOS patches. An actual Network.framework loopback fixture passed occupied port, retry, accept, refusal after stop, and stale callbacks. No signing, login item, network configuration or radio use.
 - Blockers: Physical W1 remains open.
 - Next: Run sh tools/test-local-proxy.sh on macOS before signed trials. Revert this commit to roll back the local listener change.
+
+## 2026-12-19 · I1.1 · iPhone and widget · feature/topspot-continuation · active
+- Work: Refuse Pocket Mode when not foreground, already seriously hot or known critically low while unplugged. Restore original brightness and idle timer once. Hide old traffic, counts and timers when an activity expires.
+- Evidence: Production pure Swift fixtures for Pocket Mode and stale widget readouts passed on Swift 6.2 Linux and on Mac. Xcode 27.2 unsigned iPhone Simulator build passed after patches. Device behavior was not tested.
+- Blockers: No simulator radio proof, signed install, lock trial or live ActivityKit display observation.
+- Next: Rebuild TopspotPhone unsigned, then in the authorized W1/W2 device test record entered/refused/restored states separately. Revert this commit to roll back both presentation changes.
