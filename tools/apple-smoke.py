@@ -26,6 +26,8 @@ TARGETS = {
     "TopspotMac": ("platform=macOS", "Debug", "macOS"),
     "TopspotPhone": ("generic/platform=iOS Simulator", "Debug-iphonesimulator", "iOS"),
 }
+NOTICES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md",
+           "Config/Notices/SwiftCrypto-NOTICE.txt", "Config/Notices/SwiftASN1-NOTICE.txt")
 METADATA = (
     "Topspot/macOS/Info.plist", "Topspot/iOS/Info.plist", "Topspot/Widgets/Info.plist",
     "Topspot/macOS/TopspotMac.entitlements",
@@ -58,6 +60,7 @@ def check_bundle(bundle, source, platform):
     prefix = bundle / "Contents" if platform == "macOS" else bundle
     resources = prefix / "Resources" if platform == "macOS" else prefix
     info = plist(prefix / "Info.plist")
+    check(isinstance(info, dict), platform + ": Info.plist root is not a dictionary")
     binary = info.get("CFBundleExecutable")
     check(isinstance(binary, str) and binary and Path(binary).name == binary,
           platform + ": invalid bundle executable name")
@@ -70,11 +73,41 @@ def check_bundle(bundle, source, platform):
     return info
 
 
-def check_product(app, source, platform):
+def check_platform(info, platform, ios_sdk):
+    mac = platform == "macOS"
+    sdk = "MacOSX" if mac else ios_sdk
+    check(info.get("CFBundleSupportedPlatforms") == [sdk],
+          platform + ": expected CFBundleSupportedPlatforms = [" + sdk + "]")
+    # Match the documented floor, allowing Xcode to omit a trailing zero patch.
+    key, floor = ("LSMinimumSystemVersion", "14.5") if mac else ("MinimumOSVersion", "17.5")
+    check(info.get(key) in (floor, floor + ".0"), platform + ": expected " + key + " = " + floor)
+    if not mac:
+        family = info.get("UIDeviceFamily")
+        check(family == [1] and type(family[0]) is int, platform + ": expected iPhone-only UIDeviceFamily")
+
+
+def check_app_permissions(info, source, platform):
+    check(info.get("PassthroughID") == "org.example.topspot", platform + ": unexpected PassthroughID")
+    check(info.get("NSBonjourServices") == ["_topspot._tcp"], platform + ": unexpected Bonjour services")
+    declared = plist(source / platform / "Info.plist")
+    for key in ("NSBluetoothAlwaysUsageDescription", "NSLocalNetworkUsageDescription"):
+        text = info.get(key)
+        check(isinstance(text, str) and text.strip() and text == declared.get(key),
+              platform + ": missing or changed " + key)
+
+
+def check_product(app, source, platform, *, ios_sdk="iPhoneSimulator"):
     info = check_bundle(app, source, platform)
+    resources = app / "Contents" / "Resources" if platform == "macOS" else app
+    for name in NOTICES:
+        bundled = resources / Path(name).name
+        check(bundled.is_file() and bundled.read_bytes() == (source.parent / name).read_bytes(),
+              platform + ": missing or changed notice: " + name)
     check(info.get("CFBundlePackageType") == "APPL", platform + ": not an app")
     check(info.get("CFBundleIdentifier") == "org.example.topspot." +
           ("mac" if platform == "macOS" else "ios"), platform + ": unexpected app ID")
+    check_platform(info, platform, ios_sdk)
+    check_app_permissions(info, source, platform)
     if platform == "macOS":
         check(info.get("LSUIElement") is True, "macOS: missing menu-bar app declaration")
         return
@@ -85,13 +118,17 @@ def check_product(app, source, platform):
     check(len(plugins) == 1 and plugins[0].name == "TopspotWidgets.appex",
           "iOS: expected exactly one embedded Topspot widget")
     widget = check_bundle(plugins[0], source, "Widgets")
-    check(widget.get("CFBundlePackageType") == "XPC!" and
-          widget.get("NSExtension", {}).get("NSExtensionPointIdentifier")
-          == "com.apple.widgetkit-extension", "unexpected extension type")
+    check_platform(widget, "Widgets", ios_sdk)
+    extension = widget.get("NSExtension")
+    check(widget.get("CFBundlePackageType") == "XPC!" and isinstance(extension, dict) and
+          extension.get("NSExtensionPointIdentifier") == "com.apple.widgetkit-extension",
+          "unexpected extension type")
     check(widget.get("CFBundleIdentifier") == info["CFBundleIdentifier"] + ".widgets",
           "widget/host identifiers do not match")
     for key in ("CFBundleVersion", "CFBundleShortVersionString"):
-        check(info.get(key) and widget.get(key) == info[key], "widget/host mismatch: " + key)
+        version = info.get(key)
+        check(isinstance(version, str) and version and widget.get(key) == version,
+              "widget/host mismatch: " + key)
 
 
 MIN_FREE = 2 * 1024 ** 3

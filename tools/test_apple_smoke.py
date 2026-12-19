@@ -28,11 +28,16 @@ class Fixtures(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
         self.source = self.work / "source" / "Topspot"
+        self.source.mkdir(parents=True)
+        for name in smoke.NOTICES:
+            dest = self.source.parent / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(smoke.ROOT / name, dest)
         for platform in ("macOS", "iOS", "Widgets"):
-            src = smoke.ROOT / "Topspot" / platform / "PrivacyInfo.xcprivacy"
-            dest = self.source / platform / src.name
-            dest.parent.mkdir(parents=True)
-            shutil.copyfile(src, dest)
+            dest = self.source / platform
+            dest.mkdir(parents=True)
+            for name in ("PrivacyInfo.xcprivacy", "Info.plist"):
+                shutil.copyfile(smoke.ROOT / "Topspot" / platform / name, dest / name)
 
     def bundle(self, root, platform):
         widget = platform == "Widgets"
@@ -43,19 +48,30 @@ class Fixtures(unittest.TestCase):
         info = {"CFBundleExecutable": name, "CFBundlePackageType": "XPC!" if widget else "APPL",
                 "CFBundleVersion": "1", "CFBundleShortVersionString": "0.1.0",
                 "CFBundleIdentifier": "org.example.topspot." +
-                {"macOS": "mac", "iOS": "ios", "Widgets": "ios.widgets"}[platform]}
+                {"macOS": "mac", "iOS": "ios", "Widgets": "ios.widgets"}[platform],
+                "CFBundleSupportedPlatforms": ["MacOSX" if mac else "iPhoneSimulator"]}
         if mac:
-            info["LSUIElement"] = True
+            info.update({"LSUIElement": True, "LSMinimumSystemVersion": "14.5.0"})
         elif widget:
             info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}
         else:
             info.update({"NSSupportsLiveActivities": True, "UIBackgroundModes": ["bluetooth-peripheral"]})
+        if not mac:
+            info.update({"MinimumOSVersion": "17.5", "UIDeviceFamily": [1]})
+        if not widget:
+            declared = smoke.plist(self.source / platform / "Info.plist")
+            info["PassthroughID"] = "org.example.topspot"
+            for key in ("NSBonjourServices", "NSBluetoothAlwaysUsageDescription", "NSLocalNetworkUsageDescription"):
+                info[key] = declared[key]
         write(contents / "Info.plist", info, plistlib.FMT_BINARY)
         exe = (contents / "MacOS" if mac else contents) / name
         exe.parent.mkdir(exist_ok=True)
         exe.write_bytes(b"fixture, not an app")
         exe.chmod(0o755)
         manifest_dir.mkdir(exist_ok=True)
+        if platform != "Widgets":
+            for notice in smoke.NOTICES:
+                shutil.copyfile(self.source.parent / notice, manifest_dir / Path(notice).name)
         write(manifest_dir / "PrivacyInfo.xcprivacy",
               smoke.plist(self.source / platform / "PrivacyInfo.xcprivacy"), plistlib.FMT_BINARY)
 
@@ -72,6 +88,60 @@ class Fixtures(unittest.TestCase):
     def test_products_and_cross_format_plists(self):
         for platform, app in self.products().items():
             smoke.check_product(app, self.source, platform)
+
+    def test_bad_deployment_and_platform_metadata(self):
+        apps = self.products()
+        mac = apps["macOS"] / "Contents" / "Info.plist"
+        phone = apps["iOS"] / "Info.plist"
+        widget = apps["iOS"] / "PlugIns" / "TopspotWidgets.appex" / "Info.plist"
+        for platform, path, key, value in [
+            ("macOS", mac, "LSMinimumSystemVersion", "14.4"),
+            ("macOS", mac, "CFBundleSupportedPlatforms", ["iPhoneSimulator"]),
+            ("iOS", phone, "MinimumOSVersion", "18.0"),
+            ("iOS", phone, "CFBundleSupportedPlatforms", ["iPhoneOS"]),
+            ("iOS", phone, "UIDeviceFamily", [1, 2]),
+            ("iOS", widget, "UIDeviceFamily", [True]),
+            ("iOS", widget, "MinimumOSVersion", "17.5.1"),
+            ("iOS", widget, "CFBundleSupportedPlatforms", ["MacOSX"]),
+        ]:
+            with self.subTest(path=path, key=key):
+                info = smoke.plist(path)
+                write(path, {**info, key: value})
+                try:
+                    with self.assertRaisesRegex(smoke.CheckFailed, key):
+                        smoke.check_product(apps[platform], self.source, platform)
+                finally:
+                    write(path, info)
+
+    def test_generic_iphoneos_metadata_requires_matching_widget_sdk(self):
+        app = self.products()["iOS"]
+        phone = app / "Info.plist"
+        widget = app / "PlugIns" / "TopspotWidgets.appex" / "Info.plist"
+        write(phone, {**smoke.plist(phone), "CFBundleSupportedPlatforms": ["iPhoneOS"]})
+        with self.assertRaisesRegex(smoke.CheckFailed, "Widgets:.*iPhoneOS"):
+            smoke.check_product(app, self.source, "iOS", ios_sdk="iPhoneOS")
+        write(widget, {**smoke.plist(widget), "CFBundleSupportedPlatforms": ["iPhoneOS"]})
+        smoke.check_product(app, self.source, "iOS", ios_sdk="iPhoneOS")
+
+    def test_missing_or_changed_app_permissions(self):
+        app = self.products()["macOS"]
+        path = app / "Contents" / "Info.plist"
+        info = smoke.plist(path)
+        for key in ("PassthroughID", "NSBonjourServices", "NSBluetoothAlwaysUsageDescription",
+                    "NSLocalNetworkUsageDescription"):
+            with self.subTest(key=key):
+                write(path, {**info, key: " "})
+                with self.assertRaisesRegex(smoke.CheckFailed, "Bonjour services" if key ==
+                                            "NSBonjourServices" else key):
+                    smoke.check_product(app, self.source, "macOS")
+
+    def test_original_notices_required_from_both_app_bundles(self):
+        apps = self.products()
+        (apps["macOS"] / "Contents" / "Resources" / "NOTICE").unlink()
+        (apps["iOS"] / "THIRD_PARTY_NOTICES.md").write_bytes(b"changed")
+        for platform, app in apps.items():
+            with self.assertRaisesRegex(smoke.CheckFailed, "missing or changed notice"):
+                smoke.check_product(app, self.source, platform)
 
     def test_widget_missing_duplicate_and_version(self):
         app = self.products()["iOS"]

@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · N1.1 — Compiled against macOS, iOS Simulator and generic iPhone SDKs; verified app and widget packaging and included dependency notices.
+
 - 2026-12-19 · Q1.2 — Removed the lone tracked Python bytecode file and ignored generated Python caches.
 
 - 2026-12-19 · D1.11 — Recorded simulated one-sided BLE retire failures and the foreground test gate; wire behavior remains unchanged.

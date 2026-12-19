@@ -1,7 +1,7 @@
 # Topspot · work board · 2026-12-19
 
 **Active:** Continuation from `7e29f63` on `feature/topspot-continuation`. No changes to main, baseline, or upstream. Apple build and physical device gates are open.
-- `N1.1 | Apple packaging | feature/topspot-continuation | Topspot.yml and smoke runner | inherited Mac app built unsigned; eight tool fixtures passed | compile phone simulator and verify packaged widget | signed/device tests not run`
+- `N1.1 | Apple packaging | feature/topspot-continuation | Apple project and smoke fixtures | all three unsigned builds passed on Xcode 27.2; package checks passed | owner-authorized signing and physical install | no physical relay`
 - `W1.1 | Mac client | feature/topspot-continuation | macOS client and local listener | unsigned Mac built; real loopback fixture passed | confirm first pairing and transfer on devices | physical relay not run`
 - `I1.1 | iPhone and widget | feature/topspot-continuation | iOS Pocket Mode and widgets | unsigned simulator and two policy fixtures passed | test real activity expiry and foreground-restoration on authorized device | device unavailable`
 - `D1.11 | Session correctness | feature/topspot-continuation | session evidence and tests | reproduced two 11-second simulated divergences; one 30-second in-memory watchdog result | bounded after-W1 trials | wire decision deferred`

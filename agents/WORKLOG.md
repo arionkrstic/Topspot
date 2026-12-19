@@ -751,3 +751,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: The Git index contains no .pyc; representative cache paths are ignored. No runtime or crypto source changed.
 - Blockers: None for cache hygiene. W1 remains open.
 - Next: Recreate any local caches normally from source; revert this commit only if a specific tracked fixture is needed.
+
+## 2026-12-19 · N1.1 · Apple packaging · feature/topspot-continuation · active
+- Work: Bundle the existing fork and pinned dependency notices, check deployed platform and OS floors, and distinguish the generic iPhone SDK build from running on hardware.
+- Evidence: XcodeGen 2.49.1 generated one privacy copy per target and exactly one widget embed. Combined candidate compiled unsigned in macOS, generic iOS Simulator and generic iOS using Xcode 27.2. Mac and Simulator bundles passed executable, privacy and exact notice-byte checks; device-SDK app/widget platform, iOS 17.5 and iPhone family checked. Twelve Python fixtures passed. No claims of binary linkage or legal clearance.
+- Blockers: No signed provisioning or physical pairing, route, or egress proof.
+- Next: Run python3 tools/apple-smoke.py on a clean authorized Mac checkout. Continue physical W1 only with owner permission. Revert this packaging/checker commit to roll back.

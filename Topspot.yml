@@ -46,6 +46,19 @@ targets:
     deploymentTarget: "14.5"
     sources:
       - path: Topspot/macOS
+      # Preserve Passthrough's original, unmodified legal files in the app.
+      # THIRD_PARTY_NOTICES.md inventories the inherited repository, not the linked product graph.
+      - path: LICENSE
+        buildPhase: resources
+      - path: NOTICE
+        buildPhase: resources
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      # Pinned Apple package notices (preserving a notice does not imply linkage).
+      - path: Config/Notices/SwiftCrypto-NOTICE.txt
+        buildPhase: resources
+      - path: Config/Notices/SwiftASN1-NOTICE.txt
+        buildPhase: resources
       - path: Topspot/Shared
       # Only usbmuxd's client from PhoneTransport (D10: no hotspot or Android code linked).
       - path: Packages/PassthroughCore/Sources/PhoneTransport/USBMuxClient.swift
@@ -115,6 +128,19 @@ targets:
     deploymentTarget: "17.5"
     sources:
       - path: Topspot/iOS
+      # Preserve Passthrough's original, unmodified legal files in the app.
+      # THIRD_PARTY_NOTICES.md inventories the inherited repository, not the linked product graph.
+      - path: LICENSE
+        buildPhase: resources
+      - path: NOTICE
+        buildPhase: resources
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      # Pinned Apple package notices (preserving a notice does not imply linkage).
+      - path: Config/Notices/SwiftCrypto-NOTICE.txt
+        buildPhase: resources
+      - path: Config/Notices/SwiftASN1-NOTICE.txt
+        buildPhase: resources
       - path: Topspot/Shared
       - path: Topspot/Activity
     dependencies:
