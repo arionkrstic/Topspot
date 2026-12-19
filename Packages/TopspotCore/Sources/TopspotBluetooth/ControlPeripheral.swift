@@ -8,7 +8,12 @@ import TopspotCore
 /// central, it proves no identity; the session layer authenticates before anything
 /// beyond control messages is allowed.
 ///
+/// Fragments pass through a `BLEFlowEndpoint`: control first, data paced by
+/// `peripheralManagerIsReady` and the Mac's credit grants, credit returned as received data
+/// is handed to `onMessage`.
+///
 /// Status: written against the public CoreBluetooth API; not yet compiled on an Apple SDK.
+/// The `BLEFlowEndpoint` wiring is not yet compiled either.
 /// Background advertising needs the `bluetooth-peripheral` background mode and is limited
 /// by iOS (service UUIDs move to an overflow area); measure before relying on it.
 public final class ControlPeripheral: NSObject {
@@ -16,15 +21,15 @@ public final class ControlPeripheral: NSObject {
     public var onClientSubscribed: ((UUID) -> Void)?
     public var onClientGone: ((UUID) -> Void)?
     public var onMessage: ((BLEChannel, Data) -> Void)?
-    public var onProtocolError: ((BLEFramingError) -> Void)?
+    /// Framing, credit or envelope violation. The flow is failed; drop the client.
+    public var onProtocolError: ((BLEFlowError) -> Void)?
 
     private let queue: DispatchQueue
     private var manager: CBPeripheralManager!
     private var characteristics: [BLEChannel: CBMutableCharacteristic] = [:]
     private var client: CBCentral?
     private var subscribed: Set<BLEChannel> = []
-    private var outbox = BLEOutbox(maximumWriteLength: BLEFragmenter.minimumWriteLength)
-    private var reassembler = BLEReassembler()
+    private var flow = BLEFlowEndpoint(maximumWriteLength: BLEFragmenter.minimumWriteLength)
     private let clock: () -> TimeInterval
     private var wantsAdvertising = false
 
@@ -57,14 +62,23 @@ public final class ControlPeripheral: NSObject {
         dropClient()
     }
 
+    /// Queues a message. Data is a byte stream, split into flow-sized messages and queued
+    /// all or nothing. Returns false when the send buffer or control queue is full.
     @discardableResult
     public func send(_ message: Data, on channel: BLEChannel) throws -> Bool {
-        let queued = try outbox.enqueue(message, on: channel)
+        let queued: Bool
+        switch channel {
+        case .control: queued = try flow.sendControl(message)
+        case .data: queued = try flow.enqueueDataStream(message, now: clock())
+        }
         pump()
         return queued
     }
 
-    public var queuedDataBytes: Int { outbox.queuedDataBytes }
+    public var queuedDataBytes: Int { flow.metrics(now: clock()).queuedDataBytes }
+
+    /// Queue, credit and traffic figures for the demand policy.
+    public var flowMetrics: BLEFlowMetrics { flow.metrics(now: clock()) }
 
     private func publishIfReady() {
         guard manager.state == .poweredOn, wantsAdvertising else { return }
@@ -90,22 +104,26 @@ public final class ControlPeripheral: NSObject {
         if let client { onClientGone?(client.identifier) }
         client = nil
         subscribed = []
-        outbox = BLEOutbox(maximumWriteLength: BLEFragmenter.minimumWriteLength)
-        reassembler.reset()
+        flow = BLEFlowEndpoint(configuration: flow.configuration,
+                               maximumWriteLength: BLEFragmenter.minimumWriteLength)
     }
 
     private func pump() {
         guard let client, subscribed.count == BLEChannel.allCases.count else { return }
-        while let fragment = outbox.peek() {
+        while let fragment = flow.peekFragment() {
+            // Dropping a fragment would desynchronise reassembly and credit, so wait instead.
             guard let channel = BLEChannel(rawValue: fragment[fragment.startIndex] & 0x3F),
-                  let characteristic = characteristics[channel] else {
-                _ = outbox.next()
-                continue
-            }
+                  let characteristic = characteristics[channel] else { return }
             // false means the transmit queue is full; resume in peripheralManagerIsReady.
             guard manager.updateValue(fragment, for: characteristic, onSubscribedCentrals: [client]) else { return }
-            _ = outbox.next()
+            flow.commitFragment(fragment)
         }
+    }
+
+    /// Hands every received data message up; reading returns credit, sent by `pump`.
+    private func deliverData() {
+        while let message = flow.readData() { onMessage?(.data, message) }
+        pump()
     }
 }
 
@@ -144,7 +162,7 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
         }
         client = central
         subscribed.insert(channel)
-        outbox.updateMaximumWriteLength(max(BLEFragmenter.minimumWriteLength, central.maximumUpdateValueLength))
+        flow.updateMaximumWriteLength(central.maximumUpdateValueLength)
         if subscribed.count == BLEChannel.allCases.count {
             onClientSubscribed?(central.identifier)
             pump()
@@ -162,15 +180,19 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
             guard request.central.identifier == client?.identifier,
                   let expected = TopspotGATT.channel(for: request.characteristic.uuid),
                   let value = request.value else { continue }
+            if let flags = value.first, flags & 0x3F != expected.rawValue {
+                onProtocolError?(.framing(.unknownChannel(flags & 0x3F)))
+                continue
+            }
             do {
-                guard let result = try reassembler.accept(value, now: clock()) else { continue }
-                if result.0 != expected {
-                    onProtocolError?(.unknownChannel(result.0.rawValue))
-                    continue
+                switch try flow.receive(value, now: clock()) {
+                case .control(let message)?: onMessage?(.control, message)
+                case .dataAvailable?: deliverData()
+                case .creditGranted?: pump()
+                case nil: break
                 }
-                onMessage?(result.0, result.1)
-            } catch let framing as BLEFramingError {
-                onProtocolError?(framing)
+            } catch let failure as BLEFlowError {
+                onProtocolError?(failure)
             } catch {}
         }
     }
