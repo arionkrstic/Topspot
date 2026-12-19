@@ -34,7 +34,7 @@ struct GatewayLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.leading) { Text(context.state.transport) }
                 DynamicIslandExpandedRegion(.trailing) { Text(context.state.throughput) }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text("\(context.state.health) · \(context.state.clients) client\(context.state.clients == 1 ? "" : "s")"
+                    Text("\(context.state.health) · \(context.state.clients) Mac\(context.state.clients == 1 ? "" : "s")"
                          + (context.isStale ? " · not current" : ""))
                 }
             } compactLeading: {

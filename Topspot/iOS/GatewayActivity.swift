@@ -7,14 +7,24 @@ import TopspotCore
 /// after the system ended the app), since a fresh gateway is never serving. Updates
 /// follow `ActivityThrottle`, and data is marked stale if updates stop. The activity is
 /// status only; it never extends execution.
+///
+/// Wording: health is Serving only while a data link is bound and cellular is available;
+/// a Bluetooth control link alone reads Waiting, with no transport, and nothing here ever
+/// says Internet or Online (`StatusPresentation`).
 /// Status: not yet compiled on an Apple SDK.
 final class GatewayActivity {
     private var activity: Activity<GatewayActivityAttributes>?
     private var throttle = ActivityThrottle()
+    /// When content was last pushed (uptime).
+    private var lastPushAt: TimeInterval = -.infinity
+    /// The last update handed to ActivityKit. Updates and the end run in this order, so a
+    /// late update can never land after the end.
+    private var pending: Task<Void, Never>?
 
     func start() {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, activity == nil else { return }
         throttle = ActivityThrottle()
+        lastPushAt = ProcessInfo.processInfo.systemUptime
         let state = Self.content(GatewaySummary(clients: 0, transport: nil, health: .waiting, bytesPerSecond: 0, sessionBytes: 0))
         activity = try? Activity.request(attributes: GatewayActivityAttributes(startedAt: Date()),
                                          content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(throttle.staleAfter)))
@@ -23,20 +33,36 @@ final class GatewayActivity {
     func update(_ summary: GatewaySummary) {
         guard let activity else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard throttle.shouldPush(summary, now: now) else { return }
+        // The throttle decides every change. When nothing changed for half the stale span,
+        // the same content goes out again with a new stale date, at most once a minute, so
+        // an idle but running gateway does not read as stale; stale then means updates
+        // really stopped (the process is suspended or gone).
+        let changed = throttle.shouldPush(summary, now: now)
+        guard changed || now - lastPushAt >= throttle.staleAfter / 2 else { return }
+        lastPushAt = now
         let content = ActivityContent(state: Self.content(summary), staleDate: Date().addingTimeInterval(throttle.staleAfter))
-        Task { await activity.update(content) }
+        let previous = pending
+        pending = Task {
+            await previous?.value
+            await activity.update(content)
+        }
     }
 
     func end() {
         guard let activity else { return }
         self.activity = nil
-        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        let previous = pending
+        pending = nil
+        Task {
+            await previous?.value
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
     }
 
     /// Ends this app's every gateway activity, including ones from an earlier process.
     func endAll() {
         activity = nil
+        pending = nil
         let existing = Activity<GatewayActivityAttributes>.activities
         guard !existing.isEmpty else { return }
         Task {
@@ -45,7 +71,10 @@ final class GatewayActivity {
     }
 
     private static func content(_ summary: GatewaySummary) -> GatewayActivityAttributes.ContentState {
-        let transport = summary.transport.map(StatusPresentation.name) ?? "None"
+        let transport = summary.transport.map { kind in
+            let name = StatusPresentation.name(kind)
+            return name.prefix(1).uppercased() + name.dropFirst()
+        } ?? "None"
         let health: String
         switch summary.health {
         case .serving: health = "Serving"

@@ -7,6 +7,8 @@ import TopspotCore
 /// Status: not yet compiled on an Apple SDK.
 struct MenuView: View {
     @ObservedObject var client: ClientController
+    /// The paired iPhone whose removal is waiting for confirmation (N1.5).
+    @State private var phoneToRemove: PeerID?
 
     var body: some View {
         let presentation = StatusPresentation(client.status)
@@ -46,7 +48,17 @@ struct MenuView: View {
             } else {
                 Picker("iPhone", selection: $client.selectedPhone) {
                     ForEach(client.pairedPhones, id: \.self) { phone in
-                        Text("iPhone " + String(phone.raw.prefix(6))).tag(Optional(phone))
+                        Text(Self.phoneName(phone)).tag(Optional(phone))
+                    }
+                }
+                // N1.5: each paired iPhone can be removed here, after a confirmation.
+                ForEach(client.pairedPhones, id: \.self) { phone in
+                    HStack {
+                        Text(Self.phoneName(phone)).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Remove…") { phoneToRemove = phone }
+                            .controlSize(.small)
+                            .accessibilityLabel("Remove " + Self.phoneName(phone))
                     }
                 }
                 HStack {
@@ -67,6 +79,11 @@ struct MenuView: View {
                 .font(.caption).foregroundStyle(.secondary)
 
             Divider()
+            // N1.5: what the export holds and where the clipboard may take it, shown before
+            // the user copies (matches the iPhone's Share diagnostics note).
+            Text("Copies this Mac's connection timeline, with no websites, addresses or device identifiers; Universal Clipboard may pass it to your other Apple devices.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Button("Copy diagnostics") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(client.exportTrace(), forType: .string)
@@ -78,6 +95,24 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 300)
+        .alert("Remove this iPhone?",
+               isPresented: Binding(get: { phoneToRemove != nil }, set: { if !$0 { phoneToRemove = nil } }),
+               presenting: phoneToRemove) { phone in
+            Button("Remove", role: .destructive) {
+                client.revoke(phone)
+                phoneToRemove = nil
+            }
+            Button("Cancel", role: .cancel) { phoneToRemove = nil }
+        } message: { phone in
+            Text(Self.phoneName(phone) + " can no longer connect with this Mac, and a session with it ends now. "
+                 + "To use it again, pair it again. You can also remove this Mac in Topspot on the iPhone.")
+        }
+    }
+
+    /// The short name the menu shows for a paired iPhone: a prefix of its key hash, never a
+    /// device name.
+    static func phoneName(_ phone: PeerID) -> String {
+        "iPhone " + String(phone.raw.prefix(6))
     }
 }
 

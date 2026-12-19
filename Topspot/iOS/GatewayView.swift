@@ -106,6 +106,16 @@ struct GatewayView: View {
                 Text(code).font(.system(.largeTitle, design: .monospaced))
                 Button("Codes match") { gateway.answerPairingCode(matches: true) }
                 Button("Don't match", role: .destructive) { gateway.answerPairingCode(matches: false) }
+            } else if gateway.pairingLocked {
+                // Counts down in wall-clock time, as the lockout itself is measured.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = gateway.pairingLockoutRemaining(at: context.date)
+                    if remaining > 0 {
+                        Text("Too many failed attempts. You can pair again in \(Self.waitText(remaining)).")
+                    } else {
+                        Button("Pair a Mac") { gateway.openPairingWindow() }
+                    }
+                }
             } else {
                 Button("Pair a Mac") { gateway.openPairingWindow() }
             }
@@ -181,6 +191,17 @@ struct GatewayView: View {
     }
 
     static func label(_ client: PeerID) -> String { "Mac " + String(client.raw.prefix(6)) }
+
+    /// Plain time left, rounded up to the minute: "less than a minute", "9 minutes",
+    /// "1 hour", "2 hours 5 minutes".
+    static func waitText(_ seconds: TimeInterval) -> String {
+        guard seconds >= 60 else { return "less than a minute" }
+        let minutes = Int((seconds / 60).rounded(.up))
+        func count(_ value: Int, _ unit: String) -> String { "\(value) \(unit)" + (value == 1 ? "" : "s") }
+        guard minutes >= 60 else { return count(minutes, "minute") }
+        let hours = count(minutes / 60, "hour")
+        return minutes % 60 == 0 ? hours : hours + " " + count(minutes % 60, "minute")
+    }
 
     static func rate(_ bytesPerSecond: Double) -> String {
         bytes(Int64(max(0, bytesPerSecond))) + "/s"

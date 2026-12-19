@@ -78,13 +78,13 @@ It does not keep the Mac running with the lid closed. Never run a Mac in a close
 ## Remove a paired device
 
 - **On the iPhone:** under **Paired Macs**, swipe a Mac and tap **Remove**, then confirm. It is disconnected at once and must pair again before it can use the iPhone.
-- **On the Mac:** the menu has no way to remove a paired iPhone yet. Removing the Mac on the iPhone is enough to stop it using that iPhone: the Mac can no longer connect to it until you pair the two again.
+- **On the Mac:** under the iPhone picker, click **Remove…** next to the iPhone, then confirm. A session with it ends at once, and you must pair the two again before the Mac can use it. Removing the Mac on the iPhone also stops it using that iPhone.
 
 ## Share diagnostics
 
 If something goes wrong, a timeline of connection events helps find out why. It holds event types, link names and times in seconds since the app started, and no sites, addresses, device names, identifiers, keys or traffic. It lives in memory and is lost when the app quits.
 
 - **iPhone:** **Diagnostics** › **Share diagnostics** opens the share sheet.
-- **Mac:** **Copy diagnostics** copies it to the clipboard, ready to paste.
+- **Mac:** **Copy diagnostics** copies it to the clipboard, ready to paste. Universal Clipboard may pass it to your other Apple devices.
 
 It leaves your device only when you send it. Details are in the [privacy policy](PRIVACY-TOPSPOT.md#diagnostics-you-choose-to-share). To report a problem: [maintainer contact].

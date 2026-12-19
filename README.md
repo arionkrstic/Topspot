@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · N1 — Fixed problems a review found in both apps (not yet compiled). Mac: a Remove… button with confirmation for each paired iPhone, a note on what Copy diagnostics contains, skipping a nearby stranger's Topspot iPhone that fails authentication, preferring the iPhone that last authenticated, treating an unqueued encrypted message as lost control, and the listener-reuse trial variant. iPhone: Bluetooth data closes with its Bluetooth connection, an unqueued encrypted message ends the session, the pairing screen counts down a lockout, the Live Activity ends when its Mac is removed and stays current while idle, Stop lets its goodbye go out, and pairing steps time out.
+
 - 2026-12-19 · D1 — Every data path now has a setup deadline on both devices (peer Wi-Fi and USB 20 seconds, Bluetooth 15): a path the iPhone armed but never bound is cleared through the normal fallback or bounded retry instead of waiting forever. Bluetooth credit now starts locked until authentication by default, and the peer Wi-Fi listener can be reused for the listener trial variant. Written by a parallel worker; CI result in the next record.
 
 - 2026-12-19 · Q1 — Checked the Topspot documents against the source and fixed stale statements, added a one-page architecture map (docs/ARCHITECTURE.md), and drafted Topspot's own privacy policy and a short user help page for the maintainer to review. The privacy review flagged two inherited behaviours to decide on: the iPhone's SOCKS server writes destinations to the system log (private in release builds), and DNS falls back to a public resolver when the iPhone has none. Documentation only.

@@ -7,8 +7,8 @@ import Foundation
 struct GatewayActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         var clients: Int
-        var transport: String      // "Peer Wi-Fi", "Bluetooth", "USB" or "None"
-        var health: String         // "Serving", "Waiting", "Reconnecting", "Offline"
+        var transport: String      // "Peer-to-peer Wi-Fi", "Bluetooth", "USB" or "None": the data link, never control
+        var health: String         // "Serving" (data link and cellular up), "Waiting", "Reconnecting", "Offline"
         var throughput: String     // "Idle", "Light", "Moderate", "Heavy"
         var sessionBytes: Int64
     }

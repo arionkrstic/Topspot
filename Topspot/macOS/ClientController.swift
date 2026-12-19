@@ -51,6 +51,23 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// rediscovery; only used when that debug variant is set).
     private var knownGateway: UUID?
     private var knownGatewayAttempt = 0
+    /// N1.5 discovery: peripherals whose control link failed authentication in this session,
+    /// oldest first. Skipped on rediscovery so a stranger's Topspot iPhone nearby cannot keep
+    /// the Mac from finding the user's own. Bounded; cleared on Connect, Disconnect and pairing.
+    /// Never traced or stored: the identifier is CoreBluetooth's local handle and proves nothing.
+    private var deniedPeripherals: [UUID] = []
+    private static let deniedPeripheralLimit = 8
+    /// N1.5 discovery: the peripheral that last authenticated as each paired iPhone, in memory
+    /// for this launch only. Preferred when seen; identity is still proven only by Noise.
+    private var lastAuthenticated: [PeerID: UUID] = [:]
+    /// Another Topspot peripheral seen while the preferred one may still appear.
+    private var heldPeripheral: UUID?
+    private var discoveryGeneration = 0
+    /// How long a scan waits for the preferred peripheral before trying another one.
+    private static let preferredPeripheralWait: TimeInterval = 2
+    /// N1.5 listener reuse (docs/RECOVERY.md edit 4): the control session hash the running
+    /// peer Wi-Fi listener was started for; nil when it is stopped.
+    private var listenerSession: Data?
     private var dataLinks: [TransportKind: SecureConnection] = [:]
     private var bleData: SecureStreamSession?
     private var streams: [TransportKind: RecordByteStream] = [:]
@@ -126,12 +143,14 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     func connect() {
         guard let phone = selectedPhone else { return }
         sessionPhone = phone
+        clearDiscoveryMemory()
         driver.post(.userConnect(phone))
         startSampling()  // after the session starts; a refused connect stops it at once
     }
 
     func disconnect() {
         knownGateway = nil
+        clearDiscoveryMemory()
         driver.post(.userDisconnect)
         stopSampling()
         retireMux()
@@ -245,6 +264,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// Starts pairing with a nearby iPhone that has its pairing window open.
     func startPairing() {
         knownGateway = nil
+        clearDiscoveryMemory()
         driver.post(.userDisconnect)
         stopSampling()
         pairingMode = true
@@ -260,8 +280,19 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         perform(actions)
     }
 
+    /// Removes a paired iPhone (the menu's Remove…, after the user confirms).
     func revoke(_ phone: PeerID) {
-        try? store.revoke(phone)
+        do {
+            try store.revoke(phone)
+        } catch {
+            // N1.5: nothing was removed, so say so rather than hide a pairing that still works.
+            pairingMessage = "Topspot couldn't remove that iPhone. Try again."
+            return
+        }
+        lastAuthenticated[phone] = nil
+        // N1.5: a session with the removed iPhone ends as Disconnect ends one, so its data
+        // links, mux, proxy, sampling and keep-awake stop too, not only BLE control (gap 7).
+        if phone == sessionPhone, driver.machine.isStarted { disconnect() }
         knownGateway = nil
         driver.post(.peerRevoked(phone))
         // A live session with the removed iPhone ends now, not at the next reconnect (gap 7).
@@ -270,6 +301,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             disconnect()
             disconnectControl()
         }
+        if sessionPhone == phone { sessionPhone = nil }
         pairedPhones.removeAll { $0 == phone }
         if selectedPhone == phone { selectedPhone = pairedPhones.first }
     }
@@ -278,13 +310,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     private func wireCentral() {
         central.onAvailability = { [weak self] in self?.driver.post(.bluetoothChanged($0)) }
-        central.onDiscovered = { [weak self] device in
-            guard let self, self.gatewayDevice == nil else { return }
-            // Identity is proven by Noise (or pairing), never by the advertisement.
-            self.gatewayDevice = device
-            self.central.stopScanning()
-            self.central.connect(device)
-        }
+        central.onDiscovered = { [weak self] device in self?.discovered(device) }
         central.onLinkReady = { [weak self] _ in
             guard let self else { return }
             if self.pairingMode {
@@ -293,10 +319,18 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 self.driver.post(.controlConnected(phone))
             }
         }
-        central.onLinkLost = { [weak self] _, _ in
+        central.onLinkLost = { [weak self] device, error in
             guard let self else { return }
+            // N1.5: a gateway that withdrew its service before the Noise handshake finished
+            // refused this Mac (a stranger's iPhone answers an unknown Mac this way).
+            if !self.pairingMode, (error as? ControlServiceInvalidated) != nil,
+               let link = self.secure, !link.isEstablished {
+                self.deny(device)
+            }
             self.gatewayDevice = nil
             self.secure = nil
+            // RECOVERY.md edit 4: a kept listener ends with its control session (gated).
+            if Self.recovery.recreateListenerOnConfirmedFailure { self.stopListener() }
             let hadBluetoothData = self.bleData != nil
             if self.pairingMode { self.endPairing("The iPhone went out of range.") }
             self.driver.post(.controlLost)
@@ -308,7 +342,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             }
         }
         central.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
-        central.onProtocolError = { [weak self] _ in self?.central.disconnect() }
+        central.onProtocolError = { [weak self] _ in self?.controlProtocolFailed() }
         central.onDataSpace = { [weak self] in self?.drainBluetooth() }
         // BLE credit grants travel sealed in the control session (B2.3). Not yet compiled.
         central.sealCredit = { [weak self] grant in self?.sealCreditGrant(grant) }
@@ -338,6 +372,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             secure = link
             if !wasEstablished && link.isEstablished {
                 knownGateway = gatewayDevice
+                if let device = gatewayDevice {
+                    lastAuthenticated[phone] = device
+                    deniedPeripherals.removeAll { $0 == device }
+                }
                 driver.post(.peerAuthenticated(phone))
             } else if let plaintext {
                 // B2.3 (not yet compiled): sealed BLE credit grants go to the flow, and the
@@ -351,15 +389,94 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             }
         } catch {
             secure = nil
+            if !wasEstablished, let device = gatewayDevice, device != lastAuthenticated[phone] {
+                // N1.5: a peripheral never proven to be this iPhone failed the handshake. It may
+                // be someone else's Topspot iPhone, so skip it and look again within the
+                // session's bounded recovery instead of ending the session.
+                deny(device)
+                disconnectControl()
+                driver.post(.controlLost)
+                return
+            }
             driver.post(wasEstablished ? .controlLost : .peerAuthenticationFailed(phone))
             central.disconnect()
         }
+    }
+
+    /// The BLE flow failed (framing, credit or envelope), or a sealed credit grant could not be
+    /// queued after it spent a control-session nonce (D21). Either way the two ends are out of
+    /// step, so control is lost now (N1.5): no further message is sealed on this session, and
+    /// the machine hears of the loss without waiting for CoreBluetooth's disconnect callback.
+    private func controlProtocolFailed() {
+        guard !pairingMode, secure != nil else {
+            central.disconnect()  // pairing, or no session yet: as before
+            return
+        }
+        let hadBluetoothData = bleData != nil
+        disconnectControl()
+        driver.post(.controlLost)
+        if hadBluetoothData {
+            closeData(.bluetooth)
+            driver.post(.dataFailed(.bluetooth))
+        }
+    }
+
+    // MARK: Discovery (N1.5)
+
+    /// A peripheral advertising the Topspot service. Identity is proven by Noise (or pairing),
+    /// never by the advertisement: this only chooses which peripheral to try first.
+    private func discovered(_ device: UUID) {
+        guard gatewayDevice == nil else { return }
+        if pairingMode { return connectGateway(device) }
+        guard !deniedPeripherals.contains(device) else { return }
+        let preferred = sessionPhone.flatMap { lastAuthenticated[$0] }
+        if preferred == nil || device == preferred { return connectGateway(device) }
+        // Another Topspot peripheral: wait briefly for the one that last authenticated as this
+        // iPhone, then try this one if it has not appeared.
+        guard heldPeripheral == nil else { return }
+        heldPeripheral = device
+        let generation = discoveryGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.preferredPeripheralWait) { [weak self] in
+            guard let self, self.discoveryGeneration == generation, self.gatewayDevice == nil,
+                  !self.pairingMode, self.driver.machine.controlConnecting,
+                  let held = self.heldPeripheral else { return }
+            self.connectGateway(held)
+        }
+    }
+
+    private func connectGateway(_ device: UUID) {
+        cancelHeldPeripheral()
+        gatewayDevice = device
+        central.stopScanning()
+        central.connect(device)
+    }
+
+    /// Forgets a peripheral held while waiting for the preferred one, and its timer.
+    private func cancelHeldPeripheral() {
+        heldPeripheral = nil
+        discoveryGeneration &+= 1
+    }
+
+    /// Remembers that `device` failed authentication in this session. The peripheral that last
+    /// authenticated as this session's iPhone is never denied, so a radio fault cannot lock the
+    /// user's own iPhone out until the next Connect.
+    private func deny(_ device: UUID) {
+        if let phone = sessionPhone, lastAuthenticated[phone] == device { return }
+        guard !deniedPeripherals.contains(device) else { return }
+        deniedPeripherals.append(device)
+        if deniedPeripherals.count > Self.deniedPeripheralLimit { deniedPeripherals.removeFirst() }
+    }
+
+    private func clearDiscoveryMemory() {
+        deniedPeripherals.removeAll()
+        cancelHeldPeripheral()
     }
 
     // MARK: ControlLinkAdapter
 
     func connectControl(to peer: PeerID) {
         gatewayDevice = nil
+        cancelHeldPeripheral()
         switch Self.recovery.controlConnectPlan(hasKnownGateway: knownGateway != nil) {
         case .scan:
             central.startScanning()
@@ -388,19 +505,40 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             return
         }
         secure = link
-        _ = try? central.send(first, on: .control)
+        // N1.5: a handshake message that cannot be queued would leave the handshake waiting
+        // with nothing sent, so treat it as control loss now; recovery stays bounded.
+        guard (try? central.send(first, on: .control)) == true else {
+            disconnectControl()
+            driver.post(.controlLost)
+            return
+        }
     }
 
     func disconnectControl() {
         secure = nil
         central.disconnect()
         gatewayDevice = nil
+        cancelHeldPeripheral()
+        // RECOVERY.md edit 4: a kept listener ends with its control session (gated).
+        if Self.recovery.recreateListenerOnConfirmedFailure { stopListener() }
     }
 
+    /// Seals and queues one control message. ControlCentral offers no way to check control
+    /// queue room before sealing (its flow is private), so a sealed message that cannot be
+    /// queued is control loss at once (N1.5): it already spent a Noise nonce, so the next sealed
+    /// message would not open on the iPhone. The session is dropped here, before returning, so
+    /// nothing else (a credit grant included) is sealed on it; the driver then disconnects and
+    /// posts the loss, as it does for any refused send.
     func sendControl(_ bytes: Data) -> Bool {
         guard var link = secure, let sealed = try? link.seal(bytes) else { return false }
+        // Stored before sending: the central's pump may seal a credit grant on this session
+        // from inside `send`, and it must see the nonce this message used.
         secure = link
-        return (try? central.send(sealed, on: .control)) ?? false
+        guard (try? central.send(sealed, on: .control)) == true else {
+            secure = nil
+            return false
+        }
+        return true
     }
 
     // MARK: DataPathAdapter
@@ -416,7 +554,11 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             // The listener holds a few pending handshakes and hands over the first link whose
             // session-bound handshake completes on a peer-to-peer path (W1.2, docs/LINKS.md).
             listener.onBound = { [weak self] link in
-                guard let self, self.dataLinks[.peerWiFi] == nil else { return link.cancel() }
+                // With listener reuse a kept listener may bind after its open was closed, so a
+                // link is adopted only while the machine's candidate is peer Wi-Fi (edit 4).
+                guard let self, self.dataLinks[.peerWiFi] == nil,
+                      !Self.recovery.recreateListenerOnConfirmedFailure || self.driver.machine.candidate == .peerWiFi
+                else { return link.cancel() }
                 self.dataLinks[.peerWiFi] = link
                 self.streams[.peerWiFi] = RecordByteStream(sendRecord: { [weak link] bytes in
                     DispatchQueue.main.async { link?.send(bytes) }
@@ -430,16 +572,25 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 self.trace.record(.pathObserved(observed, for: .peerWiFi), now: ProcessInfo.processInfo.systemUptime)
             }
             listener.onFailure = { [weak self] _ in
-                self?.listener.stop()
+                self?.stopListener()  // a confirmed failure: the next open starts a new listener
                 self?.driver.post(.dataFailed(.peerWiFi))
             }
-            let identity = self.identity
-            do {
-                try listener.start(sessionHash: sessionHash) {
-                    try SecureStreamSession(initiator: identity, gatewayKey: key, sessionHash: sessionHash, transport: .peerWiFi)
+            // RECOVERY.md edit 4 (W2.3 `listener`): the control always starts a new listener;
+            // the variant reuses one already running for this authenticated control session,
+            // keeping its advertisement. Every link still runs its own bound handshake.
+            if Self.recovery.peerWiFiListenerOnOpen(listenerState()) == .reuse {
+                listener.acceptNext()
+            } else {
+                let identity = self.identity
+                do {
+                    try listener.start(sessionHash: sessionHash) {
+                        try SecureStreamSession(initiator: identity, gatewayKey: key, sessionHash: sessionHash, transport: .peerWiFi)
+                    }
+                    listenerSession = sessionHash
+                } catch {
+                    listenerSession = nil
+                    driver.post(.dataFailed(.peerWiFi))
                 }
-            } catch {
-                driver.post(.dataFailed(.peerWiFi))
             }
         case .bluetooth:
             guard var session = try? SecureStreamSession(initiator: identity, gatewayKey: key,
@@ -475,7 +626,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     func closeData(_ kind: TransportKind) {
         switch kind {
         case .peerWiFi:
-            listener.stop()
+            // RECOVERY.md edit 4: the control always stops the listener; the variant keeps it
+            // while the same authenticated control session continues.
+            if Self.recovery.peerWiFiListenerOnClose(listenerState()) == .stop { stopListener() }
             dataLinks.removeValue(forKey: .peerWiFi)?.close()
         case .bluetooth:
             bleData = nil
@@ -489,6 +642,20 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
         if muxTransport == kind { muxTransport = nil }
         if awaitingResume == kind { awaitingResume = nil }
+    }
+
+    /// The peer Wi-Fi listener as `RecoverySettings` sees it (RECOVERY.md edit 4).
+    private func listenerState() -> PeerWiFiListenerState {
+        PeerWiFiListenerState(running: listenerSession != nil,
+                              sameControlSession: listenerSession != nil && listenerSession == secure?.sessionHash,
+                              controlAuthenticated: driver.machine.peerMessagesAccepted)
+    }
+
+    /// Stops the peer Wi-Fi listener; the next open starts a new one. A link it already handed
+    /// over stays open, so live data keeps the control-loss grace as before.
+    private func stopListener() {
+        listener.stop()
+        listenerSession = nil
     }
 
     /// Runs the mux on the newly ready link, after it is ready (make before break). An
