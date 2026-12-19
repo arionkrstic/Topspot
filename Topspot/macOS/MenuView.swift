@@ -36,6 +36,9 @@ struct MenuView: View {
                     Text(StatusPresentation.modeName(mode)).tag(mode)
                 }
             }
+            if let note = client.usbNote {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+            }
 
             if client.pairedPhones.isEmpty {
                 Button("Pair an iPhone…") { client.startPairing() }

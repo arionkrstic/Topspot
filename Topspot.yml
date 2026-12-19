@@ -33,6 +33,8 @@ targets:
     sources:
       - path: Topspot/macOS
       - path: Topspot/Shared
+      # Only usbmuxd's client from PhoneTransport (D10: no hotspot or Android code linked).
+      - path: Packages/PassthroughCore/Sources/PhoneTransport/USBMuxClient.swift
     dependencies:
       - package: PassthroughCore
         product: PassthroughCore

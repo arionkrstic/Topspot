@@ -51,6 +51,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var muxTransport: TransportKind?
     private var awaitingResume: TransportKind?
     private let proxy = LocalProxy()
+    /// usbmuxd attachment and the USB data path (U1.1). Attachment is reported to the
+    /// machine but never selects USB; only the user's USB-only choice does.
+    private let usb = USBLink()
+    @Published private(set) var usbNote: String?
     private let muxQueue = DispatchQueue(label: "topspot.mux")
     private var pairing: (initiator: PairingInitiator, confirmation: PairingConfirmation?)?
     private var pairingMode = false
@@ -76,6 +80,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         selectedPhone = pairedPhones.first
         driver = makeDriver(pairedPeers: peers)
         wireCentral()
+        usb.onAttachmentChanged = { [weak self] attachment in
+            guard let self else { return }
+            self.usbNote = attachment.note
+            self.driver.post(.usbAttachment(attachment.isAttached))
+        }
+        usb.start()
     }
 
     /// A driver whose events and demand samples go through `TransportCoordinator`.
@@ -360,9 +370,21 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 return true
             }, closeLink: { [weak self] in DispatchQueue.main.async { self?.closeData(.bluetooth) } })
         case .usb:
-            // Needs the usbmuxd device ID from the inherited USBMuxWatcher, which lives in
-            // PhoneTransport and still pulls iroh through its package (N1). Reported honestly.
-            driver.post(.dataFailed(.usb))
+            usb.open(sessionHash: sessionHash, identity: identity, gatewayKey: key,
+                     onEvent: { [weak self] event in self?.dataEvent(event, kind: .usb) }) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .failure(let error):
+                    self.usbNote = error.localizedDescription
+                    self.driver.post(.dataFailed(.usb))
+                case .success(let link):
+                    self.dataLinks[.usb] = link
+                    self.streams[.usb] = RecordByteStream(sendRecord: { [weak link] bytes in
+                        DispatchQueue.main.async { link?.send(bytes) }
+                        return link != nil
+                    }, closeLink: { [weak link] in DispatchQueue.main.async { link?.close() } })
+                }
+            }
         }
     }
 
@@ -375,7 +397,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             bleData = nil
             bluetoothBacklog.removeAll()
         case .usb:
+            // Removing the link first means its `.closed` event does not report a failure.
             dataLinks.removeValue(forKey: .usb)?.close()
+            usb.close()  // also abandons an open still waiting on usbmuxd
         }
         // Detaching the link suspends a resumable mux; it ends only by timeout or Stop.
         streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
@@ -558,6 +582,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 if !pairedPhones.contains(peer) { pairedPhones.append(peer) }
                 selectedPhone = peer
                 driver = makeDriver(pairedPeers: Set(pairedPhones))
+                // A new machine starts with no cable; tell it what usbmuxd reports.
+                driver.post(.usbAttachment(usb.attachment.isAttached))
                 endPairing("Paired.")
             case .abort:
                 _ = try? central.send(PairingMessage.abort.encoded(), on: .control)
