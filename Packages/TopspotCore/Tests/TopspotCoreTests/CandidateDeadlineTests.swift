@@ -199,17 +199,9 @@ final class CandidateDeadlineTests: XCTestCase {
 
     // MARK: Gateway
 
-    private func connectedGateway(deadlines: DataSetupDeadlines = DataSetupDeadlines()) -> GatewayMachine {
-        var gateway = GatewayMachine(pairedClients: [mac], localTransports: everything, dataSetupDeadlines: deadlines)
-        _ = gateway.handle(.userStart, now: 0)
-        _ = gateway.handle(.controlConnected, now: 0)
-        _ = gateway.handle(.clientAuthenticated(mac), now: 0)
-        return gateway
-    }
-
     func testArmedPathThatNeverBindsIsDisarmedAtItsDeadline() {
-        var gateway = connectedGateway()
-        let armed = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
+        var gateway = authenticatedGateway()
+        let armed = gateway.handle(propose(1, .auto, .peerWiFi), now: 1)
         XCTAssertEqual(armed, [.armData(.peerWiFi), .send(.modeDecision(ModeDecision(proposalID: 1, accepted: true))),
                                .wake(at: 21)])
         XCTAssertEqual(gateway.handle(.tick, now: 20.9), [])
@@ -225,16 +217,14 @@ final class CandidateDeadlineTests: XCTestCase {
     }
 
     func testBindingOrReArmingResetsTheGatewayDeadline() {
-        var gateway = connectedGateway()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
+        var gateway = authenticatedGateway()
+        _ = gateway.handle(propose(1, .auto, .peerWiFi), now: 1)
         XCTAssertEqual(gateway.handle(.dataLinkBound(.peerWiFi), now: 2), [])
         XCTAssertEqual(gateway.handle(.tick, now: 21), [], "bound in time")
 
         // The client proposes BLE twice; the second acceptance starts a fresh deadline.
-        XCTAssertTrue(gateway.handle(.received(.proposeMode(ModeProposal(id: 2, mode: .auto, transport: .bluetooth))), now: 30)
-                        .contains(.wake(at: 45)))
-        XCTAssertTrue(gateway.handle(.received(.proposeMode(ModeProposal(id: 3, mode: .auto, transport: .bluetooth))), now: 40)
-                        .contains(.wake(at: 55)))
+        XCTAssertTrue(gateway.handle(propose(2, .auto, .bluetooth), now: 30).contains(.wake(at: 45)))
+        XCTAssertTrue(gateway.handle(propose(3, .auto, .bluetooth), now: 40).contains(.wake(at: 55)))
         XCTAssertEqual(gateway.handle(.tick, now: 45), [])
         XCTAssertEqual(gateway.handle(.tick, now: 55), [.closeData(.bluetooth)])
         XCTAssertEqual(gateway.status, .serving(mac, .peerWiFi), "the working link is untouched")
@@ -243,8 +233,8 @@ final class CandidateDeadlineTests: XCTestCase {
     /// The defect's own sequence: the dialer gives up and the gateway releases its arm without
     /// telling the Mac. Nothing is left armed, and no later wake closes anything.
     func testDialerGivingUpReleasesTheArmAndLeavesNothingToExpire() {
-        var gateway = connectedGateway()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
+        var gateway = authenticatedGateway()
+        _ = gateway.handle(propose(1, .auto, .peerWiFi), now: 1)
         XCTAssertEqual(gateway.handle(.dataLinkClosed(.peerWiFi), now: 10), [])
         XCTAssertNil(gateway.armed)
         XCTAssertEqual(gateway.handle(.tick, now: 21), [])
@@ -254,10 +244,8 @@ final class CandidateDeadlineTests: XCTestCase {
     /// A client that proposes the active transport again cannot make the deadline close the
     /// working link: the arm is dropped and counted, the link keeps carrying data.
     func testDeadlineNeverClosesTheActiveLink() {
-        var gateway = connectedGateway()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 2, mode: .auto, transport: .peerWiFi))), now: 10)
+        var gateway = authenticatedGateway(servingPeerWiFi: true)
+        _ = gateway.handle(propose(2, .auto, .peerWiFi), now: 10)
         XCTAssertEqual(gateway.armed, .peerWiFi)
         XCTAssertEqual(gateway.handle(.tick, now: 30), [])
         XCTAssertNil(gateway.armed)
@@ -266,9 +254,8 @@ final class CandidateDeadlineTests: XCTestCase {
     }
 
     func testGatewayUsesItsConfiguredDeadlines() {
-        var gateway = connectedGateway(deadlines: DataSetupDeadlines(peerWiFi: 5, usb: 6, bluetooth: 2))
-        XCTAssertTrue(gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .bluetooth))), now: 1)
-                        .contains(.wake(at: 3)))
+        var gateway = authenticatedGateway(dataSetupDeadlines: DataSetupDeadlines(peerWiFi: 5, usb: 6, bluetooth: 2))
+        XCTAssertTrue(gateway.handle(propose(1, .auto, .bluetooth), now: 1).contains(.wake(at: 3)))
         XCTAssertEqual(gateway.handle(.tick, now: 3), [.closeData(.bluetooth)])
     }
 

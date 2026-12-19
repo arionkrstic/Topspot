@@ -40,6 +40,12 @@ struct SplitMix64: RandomSource {
 let phone = PeerID("phone-A")
 let stranger = PeerID("not-paired")
 let mac = PeerID("mac-A")
+/// A second paired Mac, for gateway tests where another client takes over or is refused.
+let otherMac = PeerID("mac-B")
+/// `SessionConfiguration` and `GatewayMachine` default: 30 s of live data without control (D19).
+let graceSeconds: TimeInterval = 30
+/// Every data mode, in the order the soaks draw from.
+let everyMode: [DataMode] = [.auto, .bluetoothOnly, .peerWiFiOnly, .usbOnly]
 let allWireless: Set<TransportKind> = [.bluetooth, .peerWiFi]
 let everything: Set<TransportKind> = [.bluetooth, .peerWiFi, .usb]
 
@@ -128,6 +134,29 @@ func proposals(_ effects: [SessionEffect]) -> [ModeProposal] {
         if case .send(.proposeMode(let proposal)) = effect { return proposal }
         return nil
     }
+}
+
+/// A proposal as the gateway receives it.
+func propose(_ id: UInt32, _ mode: DataMode, _ transport: TransportKind) -> GatewayEvent {
+    .received(.proposeMode(ModeProposal(id: id, mode: mode, transport: transport)))
+}
+
+/// A gateway started with its control link up and `client` authenticated, all at t = 0 (cellular on
+/// just before authentication when `cellular`); when `servingPeerWiFi`, proposal 1 in Auto is then
+/// accepted and peer Wi-Fi bound at t = 1.
+func authenticatedGateway(paired: Set<PeerID> = [mac], client: PeerID = mac, transports: Set<TransportKind> = everything,
+                          dataSetupDeadlines: DataSetupDeadlines = DataSetupDeadlines(), cellular: Bool = false,
+                          servingPeerWiFi: Bool = false) -> GatewayMachine {
+    var gateway = GatewayMachine(pairedClients: paired, localTransports: transports, dataSetupDeadlines: dataSetupDeadlines)
+    _ = gateway.handle(.userStart, now: 0)
+    _ = gateway.handle(.controlConnected, now: 0)
+    if cellular { _ = gateway.handle(.cellularChanged(true), now: 0) }
+    _ = gateway.handle(.clientAuthenticated(client), now: 0)
+    if servingPeerWiFi {
+        _ = gateway.handle(propose(1, .auto, .peerWiFi), now: 1)
+        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+    }
+    return gateway
 }
 
 /// The time a client or gateway wake effect asks for, or nil for any other effect.
@@ -261,4 +290,30 @@ final class FakeScheduler: WakeScheduler {
         }
         setClock(time)
     }
+}
+
+/// Control bytes as the link carries them.
+func encoded(_ message: ControlMessage) -> Data { try! ControlCodec.encode(message) }
+
+/// A control message's wire form: `[version 1][sorted-keys JSON]`.
+func controlFrame(_ json: String) -> Data { Data([1]) + Data(json.utf8) }
+
+/// BLE power, the user's connect and the control link through `driver`; then authentication unless
+/// `authenticate` is false.
+func connectDriver(_ driver: SessionDriver<FixedRandom>, authenticate: Bool = true) {
+    driver.post(.bluetoothChanged(.poweredOn))
+    driver.post(.userConnect(phone))
+    driver.post(.controlConnected(phone))
+    if authenticate { driver.post(.peerAuthenticated(phone)) }
+}
+
+/// `connectDriver`, the gateway's status and advert (BLE and peer Wi-Fi) over encoded bytes, then the
+/// gateway accepts the proposal last sent on `control` and its path becomes ready.
+func bringOnline(_ driver: SessionDriver<FixedRandom>, _ control: FakeControl) {
+    connectDriver(driver)
+    driver.receiveControl(encoded(.gatewayStatus(GatewayStatus(cellularAvailable: true))))
+    driver.receiveControl(encoded(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
+    guard case .proposeMode(let proposal)? = control.sent.last else { return XCTFail("no first proposal") }
+    driver.receiveControl(encoded(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
+    driver.post(.dataReady(proposal.transport))
 }

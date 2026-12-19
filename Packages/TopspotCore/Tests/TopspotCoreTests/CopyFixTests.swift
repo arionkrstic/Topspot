@@ -74,9 +74,8 @@ final class CopyFixTests: XCTestCase {
 
     // MARK: ControlCodec.encode
 
-    /// `[version 1][sorted-keys JSON]`; enum cases use Swift's synthesized form,
-    /// `{"case":{"_0":{...}}}`, and a case with no value `{"case":{}}`.
-    private func copyFixExpected(_ json: String) -> Data { Data([1]) + Data(json.utf8) }
+    // `controlFrame`: enum cases use Swift's synthesized form, `{"case":{"_0":{...}}}`, and a case
+    // with no value `{"case":{}}`.
 
     func testControlEncodingBytesArePinned() throws {
         let cases: [(ControlMessage, String)] = [
@@ -101,7 +100,7 @@ final class CopyFixTests: XCTestCase {
         ]
         for (message, json) in cases {
             let encoded = try ControlCodec.encode(message)
-            XCTAssertEqual(encoded, copyFixExpected(json), json)
+            XCTAssertEqual(encoded, controlFrame(json), json)
             XCTAssertEqual(encoded.startIndex, 0)
             XCTAssertEqual(encoded.first, 1, "the version byte comes first")
             XCTAssertEqual(try ControlCodec.decode(encoded), message)

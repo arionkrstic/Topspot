@@ -124,7 +124,7 @@ final class WakeCoalescingTests: XCTestCase {
         post(.userStart, at: 0)
         post(.controlConnected, at: 0)
         post(.clientAuthenticated(mac), at: 0)
-        post(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), at: 1)
+        post(propose(1, .auto, .peerWiFi), at: 1)
         post(.dataLinkBound(.peerWiFi), at: 1)
         post(.controlLost, at: 5)
         post(.controlConnected, at: 6)    // never authenticates

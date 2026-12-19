@@ -324,8 +324,8 @@ final class ControlDeadlineTests: XCTestCase {
 
     // MARK: Gateway
 
-    private func startedGateway(deadlines: ControlDeadlines = ControlDeadlines()) -> GatewayMachine {
-        var gateway = GatewayMachine(pairedClients: [mac], localTransports: everything, controlDeadlines: deadlines)
+    private func startedGateway() -> GatewayMachine {
+        var gateway = GatewayMachine(pairedClients: [mac], localTransports: everything)
         _ = gateway.handle(.userStart, now: 0)
         return gateway
     }
@@ -365,11 +365,7 @@ final class ControlDeadlineTests: XCTestCase {
     /// Live data keeps the gateway's grace window from the first loss; a reconnection that never
     /// authenticates neither extends it nor holds the link.
     func testGatewayTimeoutKeepsTheGraceWindowFromTheFirstLoss() {
-        var gateway = startedGateway()
-        _ = gateway.handle(.controlConnected, now: 0)
-        _ = gateway.handle(.clientAuthenticated(mac), now: 0)
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+        var gateway = authenticatedGateway(servingPeerWiFi: true)
         XCTAssertEqual(gateway.handle(.controlLost, now: 5), [.wake(at: 35)])
         XCTAssertEqual(gateway.handle(.controlConnected, now: 6), [.wake(at: 16)])
         XCTAssertEqual(gateway.handle(.tick, now: 16), [.disconnectControl, .wake(at: 35)])

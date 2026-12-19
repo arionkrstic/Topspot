@@ -11,23 +11,13 @@ final class SessionDriverTests: XCTestCase {
                       scheduler: scheduler, clock: { [unowned self] in self.now })
     }
 
-    /// BLE power, the user's connect and the control link; then authentication unless `authenticate` is false.
-    private func connect(_ driver: SessionDriver<FixedRandom>, authenticate: Bool = true) {
-        driver.post(.bluetoothChanged(.poweredOn))
-        driver.post(.userConnect(phone))
-        driver.post(.controlConnected(phone))
-        if authenticate { driver.post(.peerAuthenticated(phone)) }
-    }
-
-    private func encoded(_ message: ControlMessage) -> Data { try! ControlCodec.encode(message) }
-
     func testEndToEndNegotiationThroughEncodedControlBytes() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = makeDriver(control, data, scheduler)
         var statuses: [SessionStatus] = []
         driver.onStatus = { statuses.append($0) }
 
-        connect(driver)
+        connectDriver(driver)
         XCTAssertEqual(control.log, ["connect phone-A", "authenticate phone-A"])
         XCTAssertEqual(control.sent.count, 2, "capabilities and settings")
 
@@ -49,7 +39,7 @@ final class SessionDriverTests: XCTestCase {
     func testMalformedControlBytesEndTheControlLink() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = makeDriver(control, data, scheduler)
-        connect(driver)
+        connectDriver(driver)
         driver.receiveControl(Data([1, 0x7b]))
         XCTAssertEqual(control.log.last, "disconnect")
         XCTAssertFalse(driver.machine.controlUp)
@@ -59,7 +49,7 @@ final class SessionDriverTests: XCTestCase {
     func testUnsendableControlMessageIsTreatedAsLoss() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = makeDriver(control, data, scheduler)
-        connect(driver, authenticate: false)
+        connectDriver(driver, authenticate: false)
         control.accepting = false
         driver.post(.peerAuthenticated(phone))
         XCTAssertEqual(control.log.last, "disconnect")
@@ -69,7 +59,7 @@ final class SessionDriverTests: XCTestCase {
     func testRecoveryWakesReconnectThroughScheduler() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = makeDriver(control, data, scheduler)
-        connect(driver)
+        connectDriver(driver)
         now = 10
         driver.post(.controlLost)
         scheduler.run(until: 12) { self.now = $0 }
@@ -81,17 +71,6 @@ final class SessionDriverTests: XCTestCase {
     private func lastProposal(_ control: FakeControl) -> ModeProposal? {
         guard case .proposeMode(let proposal)? = control.sent.last else { return nil }
         return proposal
-    }
-
-    /// BLE power, control, authentication, the gateway's status and advert over encoded bytes,
-    /// then the gateway accepts the first proposal and its path becomes ready.
-    private func bringOnline(_ driver: SessionDriver<FixedRandom>, _ control: FakeControl) {
-        connect(driver)
-        driver.receiveControl(encoded(.gatewayStatus(GatewayStatus(cellularAvailable: true))))
-        driver.receiveControl(encoded(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
-        guard let proposal = lastProposal(control) else { return XCTFail("no first proposal") }
-        driver.receiveControl(encoded(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
-        driver.post(.dataReady(proposal.transport))
     }
 
     /// Application traffic measured by a real `DemandMeter`, sampled once a second, fed to

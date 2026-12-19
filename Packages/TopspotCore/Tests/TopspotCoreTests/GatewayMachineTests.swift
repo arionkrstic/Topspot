@@ -3,8 +3,6 @@ import XCTest
 import TopspotCore
 
 final class GatewayMachineTests: XCTestCase {
-    private let other = PeerID("mac-B")
-
     /// Started with the control link up, before authentication.
     private func controlUp(_ paired: Set<PeerID>, _ transports: Set<TransportKind>) -> GatewayMachine {
         var gateway = GatewayMachine(pairedClients: paired, localTransports: transports)
@@ -13,23 +11,14 @@ final class GatewayMachineTests: XCTestCase {
         return gateway
     }
 
-    private func connected(transports: Set<TransportKind> = [.bluetooth, .peerWiFi, .usb]) -> GatewayMachine {
-        var gateway = controlUp([mac, other], transports)
-        _ = gateway.handle(.cellularChanged(true), now: 0)
-        _ = gateway.handle(.clientAuthenticated(mac), now: 0)
-        return gateway
+    /// `mac` and `otherMac` paired, cellular on and `mac` authenticated at t = 0.
+    private func connected(transports: Set<TransportKind> = everything) -> GatewayMachine {
+        authenticatedGateway(paired: [mac, otherMac], transports: transports, cellular: true)
     }
 
-    /// `connected()`, then serving `mac` over peer Wi-Fi from proposal 1, all at t = 1.
+    /// `connected()`, then serving `mac` over peer Wi-Fi from proposal 1 at t = 1.
     private func servingPeerWiFi() -> GatewayMachine {
-        var gateway = connected()
-        _ = gateway.handle(propose(1, .auto, .peerWiFi), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
-        return gateway
-    }
-
-    private func propose(_ id: UInt32, _ mode: DataMode, _ transport: TransportKind) -> GatewayEvent {
-        .received(.proposeMode(ModeProposal(id: id, mode: mode, transport: transport)))
+        authenticatedGateway(paired: [mac, otherMac], cellular: true, servingPeerWiFi: true)
     }
 
     private func decision(_ effects: [GatewayEffect]) -> ModeDecision? {
@@ -109,7 +98,7 @@ final class GatewayMachineTests: XCTestCase {
         XCTAssertEqual(gateway.handle(.controlLost, now: 5), [.wake(at: 35)])
         XCTAssertEqual(gateway.status, .controlRecovering(mac))
         _ = gateway.handle(.controlConnected, now: 6)
-        XCTAssertEqual(gateway.handle(.clientAuthenticated(other), now: 6), [.closeData(.peerWiFi), .disconnectControl])
+        XCTAssertEqual(gateway.handle(.clientAuthenticated(otherMac), now: 6), [.closeData(.peerWiFi), .disconnectControl])
         XCTAssertNil(gateway.active)
     }
 
@@ -207,7 +196,7 @@ final class GatewayMachineTests: XCTestCase {
         XCTAssertEqual(restarted.spanMilliseconds, 0, "a new series: no rate against the old link's report")
 
         // Another client takes over: it gets nothing of the first client's series.
-        _ = gateway.handle(.clientAuthenticated(other), now: 9)
+        _ = gateway.handle(.clientAuthenticated(otherMac), now: 9)
         XCTAssertNil(gateway.client)
         XCTAssertEqual(gateway.handle(sample(9, 100_000), now: 9), [])
     }

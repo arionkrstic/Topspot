@@ -302,13 +302,14 @@ final class GatewayController: ObservableObject {
             guard let self else { return }
             // SECURITY.md gap 12 (app side, D31): `ControlPeripheral` holds one central and
             // ignores another's subscription, so a subscription while one is held is that same
-            // central subscribing again before, or without, its unsubscribe being reported. Its
-            // old link is gone: clean up exactly as `onClientGone` would and report the loss
-            // before the new link's `controlConnected`, so the machine sees the same events as an
-            // unsubscribe then a subscribe (its D31 handling stays as the backstop). The
-            // peripheral still holds this client, so it reports no loss for the old link and one
-            // for the new link; `markClientLossReported()` must not be called here, or the new
-            // link's writes would be ignored.
+            // central subscribing again before, or without, its unsubscribe being reported. The
+            // peripheral now treats that as the old link's loss (worker CG): it reports
+            // `onClientGone` (so `controlLinkGone` has already run and `bluetoothCentral` is nil
+            // here) and resets its flow at the new link's first subscription, before any of its
+            // fragments arrive. This check stays as a backstop, so the machine always sees a
+            // loss before the new link's `controlConnected` (its D31 handling stays as the last
+            // one). `markClientLossReported()` must not be called here, or the new link's writes
+            // would be ignored.
             if self.bluetoothCentral != nil { self.controlLinkGone() }
             self.bluetoothCentral = central
             self.quarantined = false
@@ -343,9 +344,10 @@ final class GatewayController: ObservableObject {
         }
     }
 
-    /// The BLE control link ended by radio: the client unsubscribed or Bluetooth changed state
-    /// (`onClientGone`), or the held central subscribed again before its loss was reported
-    /// (`onClientSubscribed`, gap 12). Not a protocol failure, so the link is not reset and
+    /// The BLE control link ended by radio: the client unsubscribed, Bluetooth changed state or
+    /// the held central subscribed again (`onClientGone`; gap 12, the peripheral reports that
+    /// before resetting its flow), or, as a backstop, a new link subscribed while one was still
+    /// held (`onClientSubscribed`). Not a protocol failure, so the link is not reset and
     /// peer Wi-Fi, USB and the mux are kept: the machine's bounded grace covers them and the
     /// same Mac may authenticate again.
     private func controlLinkGone() {

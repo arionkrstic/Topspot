@@ -475,7 +475,7 @@ final class RecoverySwitchDriverTests: XCTestCase {
         driver.post(.userConnect(phone))  // already started: not a new session
         driver.post(.controlConnected(phone))
         driver.post(.peerAuthenticated(phone))
-        driver.receiveControl(try! ControlCodec.encode(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
+        driver.receiveControl(encoded(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
         XCTAssertEqual(trace.filter { if case .recovery = $0 { return true } else { return false } },
                        [.recovery(RecoverySettings(heartbeat: .every5s))])
         XCTAssertEqual(trace.first, .bluetooth(.poweredOn))
@@ -503,7 +503,7 @@ final class RecoverySwitchDriverTests: XCTestCase {
         driver.post(.userConnect(phone))
         driver.post(.controlConnected(phone))
         driver.post(.peerAuthenticated(phone))
-        driver.receiveControl(try! ControlCodec.encode(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
+        driver.receiveControl(encoded(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
         scheduler.run(until: 120) { self.now = $0 }
         XCTAssertEqual(Array(trace.prefix(3)), [.bluetooth(.poweredOn), .recovery(.control), .proposal(.auto, .peerWiFi)])
         // D1.6: nothing answers, so each proposal is dropped at its answer deadline and the next

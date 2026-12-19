@@ -8,8 +8,6 @@ final class GatewayDemandTests: XCTestCase {
 
     // MARK: - Wire format
 
-    private func control(_ json: String) -> Data { Data([1]) + Data(json.utf8) }
-
     private func reportJSON(v: String = "1", q: String = "65536", age: String = "250", down: String = "123456789",
                             span: String = "1000") -> String {
         #"{"gatewayDemand":{"_0":{"v":\#(v),"q":\#(q),"age":\#(age),"down":\#(down),"span":\#(span)}}}"#
@@ -30,7 +28,7 @@ final class GatewayDemandTests: XCTestCase {
         for message in messages {
             XCTAssertEqual(try ControlCodec.decode(ControlCodec.encode(message)), message, "\(message)")
         }
-        XCTAssertEqual(try ControlCodec.decode(control(reportJSON())), .gatewayDemand(report),
+        XCTAssertEqual(try ControlCodec.decode(controlFrame(reportJSON())), .gatewayDemand(report),
                        "the hand-written layout below is the real one")
         XCTAssertEqual(report.oldestQueuedAge, 0.25, accuracy: 1e-12)
         XCTAssertEqual(report.span, 1, accuracy: 1e-12)
@@ -46,18 +44,18 @@ final class GatewayDemandTests: XCTestCase {
                        #"{"capabilities":{"_0":{"dataTransports":["bluetooth"],"protocolVersion":1}}}"#)
 
         // An older peer's advert has no features key: it supports none of the additions.
-        let old = try ControlCodec.decode(control(#"{"capabilities":{"_0":{"dataTransports":["peerWiFi"],"protocolVersion":1}}}"#))
+        let old = try ControlCodec.decode(controlFrame(#"{"capabilities":{"_0":{"dataTransports":["peerWiFi"],"protocolVersion":1}}}"#))
         XCTAssertEqual(old, .capabilities(CapabilityAdvert(dataTransports: [.peerWiFi], features: [])))
 
         // Bits from a newer peer are carried and ignored.
-        let newer = try ControlCodec.decode(control(
+        let newer = try ControlCodec.decode(controlFrame(
             #"{"capabilities":{"_0":{"dataTransports":[],"features":2147483651,"protocolVersion":1}}}"#))
         guard case .capabilities(let advert) = newer else { return XCTFail("not an advert") }
         XCTAssertTrue(advert.features.contains(.gatewayDemand))
         XCTAssertTrue(advert.features.contains(.controlPing))
         XCTAssertEqual(advert.features.subtracting(.supported).rawValue, 1 << 31)
 
-        XCTAssertThrowsError(try ControlCodec.decode(control(
+        XCTAssertThrowsError(try ControlCodec.decode(controlFrame(
             #"{"capabilities":{"_0":{"dataTransports":[],"features":-1,"protocolVersion":1}}}"#))) {
             XCTAssertEqual($0 as? ControlCodecError, .malformed)
         }
@@ -80,12 +78,12 @@ final class GatewayDemandTests: XCTestCase {
             ("a pong with a negative identifier", #"{"pong":{"_0":{"id":-3}}}"#),
         ]
         for (label, json) in bad {
-            XCTAssertThrowsError(try ControlCodec.decode(control(json)), label) {
+            XCTAssertThrowsError(try ControlCodec.decode(controlFrame(json)), label) {
                 XCTAssertEqual($0 as? ControlCodecError, .malformed, label)
             }
         }
         // The limits themselves are accepted.
-        XCTAssertNoThrow(try ControlCodec.decode(control(reportJSON(q: "1073741824", age: "3600000",
+        XCTAssertNoThrow(try ControlCodec.decode(controlFrame(reportJSON(q: "1073741824", age: "3600000",
                                                                     down: "9007199254740991", span: "60000"))))
     }
 

@@ -105,9 +105,6 @@ struct SoakStats {
 
 private let soakMac = PeerID("soak-mac")
 private let soakPhone = PeerID("soak-phone")
-/// `SessionConfiguration` and `GatewayMachine` default: 30 s of live data without control.
-private let soakGrace: TimeInterval = 30
-private let soakModes: [DataMode] = [.auto, .bluetoothOnly, .peerWiFiOnly, .usbOnly]
 private let soakEpsilon: TimeInterval = 1e-9
 
 private enum SoakProfile: CaseIterable {
@@ -304,7 +301,7 @@ final class SoakWorld {
         setupFailPercent = family == .demand ? 0 : rng.pick([0, 5, 20])
         let transportChoices: [Set<TransportKind>] = [everything, everything, [.bluetooth, .peerWiFi], [.bluetooth, .usb]]
         let gatewayTransports: Set<TransportKind> = family == .demand ? everything : rng.pick(transportChoices)
-        let mode: DataMode = family == .demand ? .auto : rng.pick(soakModes)
+        let mode: DataMode = family == .demand ? .auto : rng.pick(everyMode)
         cable = family != .demand && rng.chance(30)
         self.rng = rng
         var configuration = SessionConfiguration()
@@ -530,8 +527,8 @@ final class SoakWorld {
         try check(machine.pendingProposal == nil || negotiating, "proposal pending without authenticated control after \(cause)")
         // Live data without control only inside the bounded grace window.
         if let active = machine.active, !negotiating {
-            try check(now <= lastNegotiatingAt + soakGrace + soakEpsilon,
-                      "\(active) still active \(now - lastNegotiatingAt) s after authenticated control ended (grace \(soakGrace) s) after \(cause)")
+            try check(now <= lastNegotiatingAt + graceSeconds + soakEpsilon,
+                      "\(active) still active \(now - lastNegotiatingAt) s after authenticated control ended (grace \(graceSeconds) s) after \(cause)")
         }
 
         if case .event(.received(.modeDecision(let decision))) = cause, !decision.accepted,
@@ -918,7 +915,7 @@ final class SoakWorld {
         if let active = gateway.active {
             try check(gateway.running && gateway.client != nil, "the iPhone serves \(active) without a client")
             if !authenticated {
-                try check(now <= gatewayLastAuthenticatedAt + soakGrace + soakEpsilon,
+                try check(now <= gatewayLastAuthenticatedAt + graceSeconds + soakEpsilon,
                           "the iPhone still serves \(active) \(now - gatewayLastAuthenticatedAt) s after authenticated control ended")
             }
         }
@@ -1172,7 +1169,7 @@ final class SoakWorld {
             profile = rng.pick(SoakProfile.allCases)
             return "profile"
         case ..<260:
-            soon(.client(.userSelectMode(rng.pick(soakModes))))
+            soon(.client(.userSelectMode(rng.pick(everyMode))))
             return "mode"
         case ..<272:
             soon(.client(.userDisconnect))
@@ -1373,14 +1370,6 @@ final class SoakTests: XCTestCase {
 // MARK: - Regressions for defects the soak found (D1.4)
 
 final class SoakRegressionTests: XCTestCase {
-    private func connectedGateway() -> GatewayMachine {
-        var gateway = GatewayMachine(pairedClients: [mac], localTransports: everything)
-        _ = gateway.handle(.userStart, now: 0)
-        _ = gateway.handle(.controlConnected, now: 0)
-        _ = gateway.handle(.clientAuthenticated(mac), now: 0)
-        return gateway
-    }
-
     /// Defect 1: a BLE control link that reconnected but never authenticated cleared the grace
     /// timer, so live data flowed without authenticated control for as long as authentication
     /// took, and a further drop restarted the window.
@@ -1449,9 +1438,7 @@ final class SoakRegressionTests: XCTestCase {
     /// Defect 3: the gateway restarted its grace window on every control loss, so any central that
     /// connected and dropped (it need not authenticate) kept the old client's data link alive.
     func testGatewayGraceRunsFromTheFirstLoss() {
-        var gateway = connectedGateway()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+        var gateway = authenticatedGateway(servingPeerWiFi: true)
         XCTAssertEqual(gateway.handle(.controlLost, now: 5), [.wake(at: 35)])
         _ = gateway.handle(.controlConnected, now: 6)
         XCTAssertEqual(gateway.handle(.controlLost, now: 20), [.wake(at: 35)])
@@ -1528,9 +1515,9 @@ final class SoakRegressionTests: XCTestCase {
     /// after the Mac switched from USB only to Auto, until another proposal was accepted; a link
     /// of that kind arriving meanwhile was bound.
     func testGatewayDisarmsWhenSettingsLeaveTheArmedTransportsMode() {
-        var gateway = connectedGateway()
+        var gateway = authenticatedGateway()
         _ = gateway.handle(.usbAttachment(true), now: 0)
-        let armed = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .usbOnly, transport: .usb))), now: 1)
+        let armed = gateway.handle(propose(1, .usbOnly, .usb), now: 1)
         XCTAssertTrue(armed.contains(.armData(.usb)))
         XCTAssertEqual(gateway.handle(.received(.settings(SessionSettings(mode: .auto))), now: 2), [.closeData(.usb)])
         XCTAssertNil(gateway.armed)
@@ -1538,7 +1525,7 @@ final class SoakRegressionTests: XCTestCase {
         XCTAssertNil(gateway.active)
 
         // Settings that still allow the armed path leave it alone.
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 2, mode: .auto, transport: .peerWiFi))), now: 4)
+        _ = gateway.handle(propose(2, .auto, .peerWiFi), now: 4)
         XCTAssertEqual(gateway.handle(.received(.settings(SessionSettings(mode: .peerWiFiOnly))), now: 5), [])
         XCTAssertEqual(gateway.armed, .peerWiFi)
     }

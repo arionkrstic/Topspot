@@ -14,8 +14,15 @@ import TopspotCore
 /// boundaries) is the base class's, `BLELinkCore`, shared with `ControlCentral`.
 ///
 /// Client loss is reported once per client through `onClientGone` (unsubscribe, Bluetooth
-/// state change or `stop()`), and never for a client the app has already declared lost with
-/// `markClientLossReported()` (B2.4).
+/// state change, `stop()`, or the held central subscribing again to a characteristic it is
+/// already subscribed to, which is a new link: SECURITY.md gap 12), and never for a client the
+/// app has already declared lost with `markClientLossReported()` (B2.4). Every loss resets the
+/// flow, so each link starts with fresh reassembly, no credit and no credit mode.
+///
+/// Callbacks (worker CG): `onMessage`, `onDataSpace` and `onClientGone` run only from a
+/// CoreBluetooth delegate callback on the manager's queue, or (`onDataSpace`) from the app's own
+/// `negotiateCredit(sealed:)` or `receiveSealedCredit(_:)`, never from inside `send`, so a data
+/// read is never delivered from inside a write; see `BLELinkCore`.
 ///
 /// Radio use (P2.4, docs/RADIO.md): the service UUID alone is advertised, only while the app
 /// wants it (`startAdvertising()` until `stopAdvertising()` or `stop()`) and no client holds the
@@ -32,8 +39,8 @@ import TopspotCore
 public final class ControlPeripheral: BLELinkCore {
     public var onAvailability: ((BluetoothAvailability) -> Void)?
     public var onClientSubscribed: ((UUID) -> Void)?
-    /// The client is gone. Called at most once per client, and never after
-    /// `markClientLossReported()` for that client.
+    /// The client is gone. Called at most once per client (each link of a central is a client),
+    /// and never after `markClientLossReported()` for that client.
     public var onClientGone: ((UUID) -> Void)?
 
     private var manager: CBPeripheralManager!
@@ -128,8 +135,10 @@ public final class ControlPeripheral: BLELinkCore {
     /// Forgets the client and resets the flow, reporting the loss first unless the app already
     /// declared it. Reported before the reset, as before B2.4, so anything the app queues from
     /// inside `onClientGone` goes into the old flow and is discarded with it, never sent to the
-    /// next client.
+    /// next client. The link is closed before the report (worker CG), so nothing queued there
+    /// is written either, not even to the same central's next link when it subscribed again.
     private func dropClient() {
+        subscribed = []
         if let client, !clientLossReported {
             // Counted as reported first, so a `stop()` from inside the callback stays quiet.
             clientLossReported = true
@@ -185,6 +194,28 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
         }
         // A client the app declared lost stays lost until it is dropped (the service reset).
         guard !clientLossReported else { return }
+        if client != nil, subscribed.contains(channel) {
+            // SECURITY.md gap 12 (worker CG): the held central subscribed again to a
+            // characteristic it already had, so its old link is gone (the Mac never turns a
+            // notification on twice on one link) and this is a new link whose unsubscribe iOS
+            // has not reported, or never will. Give it the reset a fresh client gets, here at its
+            // first subscription: the old link's loss is reported first (`onClientGone`, the
+            // app's `controlLinkGone`), then the flow is reset, so whatever the old session
+            // queued is discarded; the new link's `onClientSubscribed` (the app's
+            // `beginControlSession`) follows once it holds both characteristics again. The Mac
+            // writes nothing before both notifications are on, and CoreBluetooth delivers its
+            // writes after these subscriptions on this queue, so none of the new link's fragments
+            // reaches the old flow. A half-open link was never reported subscribed, so it is
+            // reset without a report, as a fresh client would be.
+            if isLinkOpen {
+                dropClient()
+                // The app stopped the gateway from inside `onClientGone`: the service is gone.
+                guard characteristics[channel] != nil else { return }
+            } else {
+                subscribed = []
+                resetFlow()
+            }
+        }
         client = central
         subscribed.insert(channel)
         flow.updateMaximumWriteLength(central.maximumUpdateValueLength)

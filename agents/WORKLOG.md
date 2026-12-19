@@ -607,3 +607,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Run 50482431940 on 2e7fc97: Executed 663 tests, with 0 failures (650 + 13 FastPathReviewTests), first compile of round 21. testDifferentialFuzzAgainstTheReference passed in 0.352 s. A/B base 726164c: 0 cases changed, 0 in the median only, 0 noisy.
 - Blockers: None.
 - Next: Round 22: ControlPeripheral flow reset on re-subscription, SECURITY gap 5 status, synchronous read inside write in the BLE adapters.
+
+## 2026-12-19 · S1 · Claude workers CG and CH · claude/topspot-foundation-yctv24 · active
+- Work: Parallel worker CG: ControlPeripheral now treats the held central subscribing again to a characteristic it already has as a new link: it reports onClientGone and resets the flow (reassembly, credits, credit mode) at that first subscription, then takes the new subscription fresh; `dropClient()` now clears the subscription set before reporting, so nothing queued during onClientGone is written to the new link. The app's gap-12 branch stays as a backstop. Traced every path into BLELinkCore, ControlCentral and ControlPeripheral: no inbound data read can be delivered from inside BluetoothDataChannel's write (data reads come only from CoreBluetooth delegate callbacks dispatched on the manager's queue); recorded as settled and written into BLELinkCore's contract. SECURITY gap 5 updated (counter limit tested via test-only counters; no rekeying) and gap 12 updated; BUILD-RISKS line references refreshed. Parallel worker CH merged the core test target's gateway and driver bring-up helpers and shared constants into Support.swift (13,917 to 13,859 lines, 466 test methods unchanged per file).
+- Evidence: Nothing compiled locally (CG's code is Apple-only). CH grepped every new name and per-file test counts.
+- Blockers: CI; Apple build; device check whether iOS sends a repeated subscription without an unsubscribe first.
+- Next: CI.

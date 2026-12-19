@@ -47,12 +47,9 @@ import TopspotCore
 
 private let duoMacID = PeerID("duo-mac")
 private let duoPhoneID = PeerID("duo-phone")
-/// `SessionConfiguration` and `GatewayMachine` default: 30 s of live data without control (D19).
-private let duoGrace: TimeInterval = 30
 private let duoEpsilon: TimeInterval = 1e-6
 /// The longest a data link's close takes to reach the other end (a socket or USB close).
 private let duoCloseNotice: TimeInterval = 0.5
-private let duoModes: [DataMode] = [.auto, .bluetoothOnly, .peerWiFiOnly, .usbOnly]
 
 private struct DuoOptions {
     /// Mac control sends the link refuses (a full control queue); the driver treats them as loss.
@@ -268,7 +265,7 @@ private final class DuoWorld {
         connectDelay = rng.pick([0.05, 0.3, 1.0])
         authDelay = rng.pick([0.05, 0.4, 2.0])
         cable = rng.chance(40)
-        let mode = rng.pick(duoModes)
+        let mode = rng.pick(everyMode)
         let recovery = rng.pick(RecoverySettings.known.filter { $0.isValid })
         self.rng = rng
         var configuration = SessionConfiguration()
@@ -1028,7 +1025,7 @@ private final class DuoWorld {
         case ..<200:
             profile = rng.below(4)
         case ..<260:
-            let mode = rng.pick(duoModes)
+            let mode = rng.pick(everyMode)
             note("select \(mode)")
             macDriver.post(.userSelectMode(mode))
         case ..<272:
@@ -1115,7 +1112,7 @@ private final class DuoWorld {
         macWasNegotiating = negotiating
         if let active = mac.active, !negotiating {
             stats.graceChecks += 1
-            check(now - macLastNegotiatingAt <= duoGrace + duoEpsilon,
+            check(now - macLastNegotiatingAt <= graceSeconds + duoEpsilon,
                   "the Mac still uses \(active) \(now - macLastNegotiatingAt) s after authenticated control ended")
         }
         let authenticated = gateway.running && gateway.controlUp && gateway.client != nil
@@ -1124,7 +1121,7 @@ private final class DuoWorld {
         phoneWasAuthenticated = authenticated
         if let active = gateway.active, !authenticated {
             stats.graceChecks += 1
-            check(now - phoneLastAuthenticatedAt <= duoGrace + duoEpsilon,
+            check(now - phoneLastAuthenticatedAt <= graceSeconds + duoEpsilon,
                   "the iPhone still serves \(active) \(now - phoneLastAuthenticatedAt) s after authenticated control ended")
         }
 
@@ -1283,13 +1280,8 @@ final class DriverPairSoakTests: XCTestCase {
     /// with nothing left to report it closed. `expireArm` already kept it.
     func testDroppingAnArmOnTheActiveTransportKeepsItsLink() {
         func servingRearmed() -> GatewayMachine {
-            var gateway = GatewayMachine(pairedClients: [duoMacID], localTransports: [.bluetooth, .peerWiFi, .usb])
-            _ = gateway.handle(.userStart, now: 0)
-            _ = gateway.handle(.controlConnected, now: 0)
-            _ = gateway.handle(.clientAuthenticated(duoMacID), now: 0)
-            _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-            _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
-            _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 2, mode: .auto, transport: .peerWiFi))), now: 2)
+            var gateway = authenticatedGateway(paired: [duoMacID], client: duoMacID, servingPeerWiFi: true)
+            _ = gateway.handle(propose(2, .auto, .peerWiFi), now: 2)
             XCTAssertEqual(gateway.armed, .peerWiFi)
             XCTAssertEqual(gateway.active, .peerWiFi)
             return gateway
@@ -1301,7 +1293,7 @@ final class DriverPairSoakTests: XCTestCase {
         XCTAssertEqual(modeChange.active, .peerWiFi)
 
         var laterProposal = servingRearmed()
-        let effects = laterProposal.handle(.received(.proposeMode(ModeProposal(id: 3, mode: .auto, transport: .bluetooth))), now: 3)
+        let effects = laterProposal.handle(propose(3, .auto, .bluetooth), now: 3)
         XCTAssertFalse(effects.contains(.closeData(.peerWiFi)))
         XCTAssertEqual(laterProposal.armed, .bluetooth)
         XCTAssertEqual(laterProposal.handle(.dataLinkBound(.bluetooth), now: 4), [.closeData(.peerWiFi)],
@@ -1318,16 +1310,7 @@ final class DriverPairSoakTests: XCTestCase {
     private func onlineOnPeerWiFi(_ control: FakeControl, _ data: FakeData) -> SessionDriver<FixedRandom> {
         let driver = SessionDriver(machine: makeMachine(), random: FixedRandom(value: 0.5), control: control, data: data,
                                    scheduler: FakeScheduler(), clock: { 0 })
-        driver.post(.bluetoothChanged(.poweredOn))
-        driver.post(.userConnect(phone))
-        driver.post(.controlConnected(phone))
-        driver.post(.peerAuthenticated(phone))
-        driver.receiveControl(try! ControlCodec.encode(.gatewayStatus(GatewayStatus(cellularAvailable: true))))
-        driver.receiveControl(try! ControlCodec.encode(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
-        if case .proposeMode(let proposal)? = control.sent.last {
-            driver.receiveControl(try! ControlCodec.encode(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
-        }
-        driver.post(.dataReady(.peerWiFi))
+        bringOnline(driver, control)
         return driver
     }
 

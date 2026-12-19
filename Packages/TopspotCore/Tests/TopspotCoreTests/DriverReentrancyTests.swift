@@ -58,22 +58,13 @@ final class DriverReentrancyTests: XCTestCase {
         return (app, driver)
     }
 
-    /// BLE power, Connect and the control link, up to authentication.
-    private func reentrantControlUp(_ driver: SessionDriver<FixedRandom>) {
-        driver.post(.bluetoothChanged(.poweredOn))
-        driver.post(.userConnect(phone))
-        driver.post(.controlConnected(phone))
-    }
-
-    private func reentrantBytes(_ message: ControlMessage) -> Data { try! ControlCodec.encode(message) }
-
     /// R7's example: the app loses control inside a send. Authentication's pass sends capabilities
     /// then settings; the loss posted from the first send is handled after the second.
     func testALossPostedFromInsideASendWaitsForTheRestOfThePass() {
         let (app, driver) = makeReentrantApp()
         var statuses: [SessionStatus] = []
         driver.onStatus = { statuses.append($0) }
-        reentrantControlUp(driver)
+        connectDriver(driver, authenticate: false)
         var controlUpAtSettings: Bool?
         app.onSend = { [unowned app] message in
             switch message {
@@ -99,17 +90,16 @@ final class DriverReentrancyTests: XCTestCase {
         let (app, driver) = makeReentrantApp()
         var trace: [TraceEvent] = []
         driver.onTrace = { trace.append($0) }
-        reentrantControlUp(driver)
-        driver.post(.peerAuthenticated(phone))
-        driver.receiveControl(reentrantBytes(.gatewayStatus(GatewayStatus(cellularAvailable: true))))
-        driver.receiveControl(reentrantBytes(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
+        connectDriver(driver)
+        driver.receiveControl(encoded(.gatewayStatus(GatewayStatus(cellularAvailable: true))))
+        driver.receiveControl(encoded(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
         guard case .proposeMode(let proposal)? = app.sent.last else { return XCTFail("no first proposal") }
         XCTAssertEqual(proposal.transport, .peerWiFi)
         XCTAssertEqual(app.wakes.last, 10, "its answer deadline")
 
         app.onOpen = { [unowned app] kind in app.driver?.post(.dataFailed(kind)) }  // as openData does when it cannot start
         now = 1
-        driver.receiveControl(reentrantBytes(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
+        driver.receiveControl(encoded(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
         XCTAssertEqual(Array(app.wakes.suffix(2)), [21, 11])
         XCTAssertEqual(app.wakes.last, driver.machine.scheduledWake)
         XCTAssertEqual(driver.machine.pendingProposal?.transport, .bluetooth, "fell back to BLE")
@@ -132,12 +122,12 @@ final class DriverReentrancyTests: XCTestCase {
                 app.driver?.post(.received(.gatewayStatus(GatewayStatus(cellularAvailable: false))))
             }
         }
-        reentrantControlUp(driver)
+        connectDriver(driver, authenticate: false)
         app.onSend = { [unowned app] message in
             guard case .settings = message, let driver = app.driver else { return }
             driver.post(.received(.gatewayStatus(GatewayStatus(cellularAvailable: false))))
             driver.post(.bluetoothChanged(.poweredOn))
-            driver.receiveControl(try! ControlCodec.encode(.gatewayStatus(GatewayStatus(cellularAvailable: true))))
+            driver.receiveControl(encoded(.gatewayStatus(GatewayStatus(cellularAvailable: true))))
         }
         driver.post(.peerAuthenticated(phone))
         XCTAssertEqual(Array(trace.suffix(4)), [.cellular(false), .bluetooth(.poweredOn), .cellular(true), .cellular(false)])
@@ -148,7 +138,7 @@ final class DriverReentrancyTests: XCTestCase {
     /// Malformed control bytes received inside an effect end control after the pass, not inside it.
     func testMalformedBytesReceivedWhileBusyEndControlAfterThePass() {
         let (app, driver) = makeReentrantApp()
-        reentrantControlUp(driver)
+        connectDriver(driver, authenticate: false)
         app.onSend = { [unowned app] message in
             if case .capabilities = message { app.driver?.receiveControl(Data([1, 0x7b])) }
         }
@@ -162,7 +152,7 @@ final class DriverReentrancyTests: XCTestCase {
     /// the reading still counts, as the baseline of the next one.
     func testAReadingTakenWhileBusyIsQueuedAndStillCounts() {
         let (app, driver) = makeReentrantApp()
-        reentrantControlUp(driver)
+        connectDriver(driver, authenticate: false)
         var inner: DemandMeasurement?
         var readInside = false
         app.onSend = { [unowned app] message in
@@ -185,7 +175,7 @@ final class DriverReentrancyTests: XCTestCase {
         let (app, driver) = makeReentrantApp()
         var trace: [TraceEvent] = []
         driver.onTrace = { trace.append($0) }
-        reentrantControlUp(driver)
+        connectDriver(driver, authenticate: false)
         app.onSend = { [unowned app] message in
             if case .capabilities = message {
                 app.driver?.post(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))))

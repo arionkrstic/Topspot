@@ -78,14 +78,8 @@ private struct GatewayDriverState: Equatable {
     }
 }
 
-private let gatewayDriverOtherMac = PeerID("mac-B")
-
 private func gatewayDriverMachine() -> GatewayMachine {
-    GatewayMachine(pairedClients: [mac, gatewayDriverOtherMac], localTransports: everything)
-}
-
-private func gatewayDriverPropose(_ id: UInt32, _ mode: DataMode, _ transport: TransportKind) -> GatewayEvent {
-    .received(.proposeMode(ModeProposal(id: id, mode: mode, transport: transport)))
+    GatewayMachine(pairedClients: [mac, otherMac], localTransports: everything)
 }
 
 private func gatewayDriverAccepted(_ id: UInt32) -> GatewayEffect {
@@ -103,7 +97,7 @@ private func gatewayDriverConnectSteps(at time: TimeInterval = 0,
 /// `gatewayDriverConnectSteps`, then serving `mac` over peer Wi-Fi from proposal 1, all at `time`.
 private func gatewayDriverServingSteps(at time: TimeInterval) -> [(TimeInterval, GatewayEvent)] {
     var steps = gatewayDriverConnectSteps(at: time)
-    steps.append((time, gatewayDriverPropose(1, .auto, .peerWiFi)))
+    steps.append((time, propose(1, .auto, .peerWiFi)))
     steps.append((time, .dataLinkBound(.peerWiFi)))
     return steps
 }
@@ -191,17 +185,17 @@ final class GatewayDriverTests: XCTestCase {
 
     func testAuthenticateProposeBindSampleAndStopMatchTheMachine() {
         let session: [(TimeInterval, GatewayEvent)] = [
-            (2, gatewayDriverPropose(1, .auto, .peerWiFi)),
+            (2, propose(1, .auto, .peerWiFi)),
             (3, .dataLinkBound(.peerWiFi)),
             (4, .demandSampled(GatewayDemandReading(time: 4, bytesFromInternet: 1_000))),
             (5, .demandSampled(GatewayDemandReading(time: 5, bytesFromInternet: 50_000, queuedBytes: 2_000, oldestQueuedAge: 0.2))),
             (5.5, .received(.ping(ControlPing(id: 7)))),
             (5.6, .received(.ping(ControlPing(id: 8)))),
             (6, .received(.settings(SessionSettings(mode: .bluetoothOnly)))),
-            (6, gatewayDriverPropose(2, .bluetoothOnly, .bluetooth)),
+            (6, propose(2, .bluetoothOnly, .bluetooth)),
             (7, .dataLinkBound(.bluetooth)),
             (8, .dataLinkClosed(.peerWiFi)),
-            (9, gatewayDriverPropose(3, .usbOnly, .usb)),
+            (9, propose(3, .usbOnly, .usb)),
             (9, .usbAttachment(false)),
             (10, .received(.settings(SessionSettings(mode: .auto)))),
             (11, .localTransportsChanged([.bluetooth, .peerWiFi])),
@@ -226,7 +220,7 @@ final class GatewayDriverTests: XCTestCase {
     func testRevokingClientsMatchesTheMachine() {
         let revocations: [(TimeInterval, GatewayEvent)] = [
             (2, .clientPaired(PeerID("mac-C"))),
-            (2, .clientRevoked(gatewayDriverOtherMac)),
+            (2, .clientRevoked(otherMac)),
             (3, .clientRevoked(mac)),
             (3, .controlConnected),
             (4, .clientAuthenticated(mac)),
@@ -242,9 +236,9 @@ final class GatewayDriverTests: XCTestCase {
             (10, .tick),  // D1.6: never authenticated
             (11, .controlConnected), (12, .pairingInProgress(true)), (21, .tick),
             (30, .pairingInProgress(false)), (31, .clientAuthenticated(mac)),
-            (32, gatewayDriverPropose(1, .auto, .peerWiFi)),
+            (32, propose(1, .auto, .peerWiFi)),
             (52, .tick),  // D1.5: never bound
-            (53, gatewayDriverPropose(2, .auto, .bluetooth)), (60, .dataLinkBound(.bluetooth)),
+            (53, propose(2, .auto, .bluetooth)), (60, .dataLinkBound(.bluetooth)),
             (61, .controlLost), (62, .controlConnected),
             (72, .tick),  // authentication again, inside the grace
             (91, .tick),  // the grace ends
@@ -269,7 +263,7 @@ final class GatewayDriverTests: XCTestCase {
             var counter: UInt64 = 0
             var steps: [(TimeInterval, GatewayEvent)] = []
             let kinds: [TransportKind] = [.bluetooth, .peerWiFi, .usb]
-            let peers = [mac, gatewayDriverOtherMac, stranger]
+            let peers = [mac, otherMac, stranger]
             for _ in 0..<400 {
                 time += random.unit() * 6
                 let event: GatewayEvent
@@ -280,7 +274,7 @@ final class GatewayDriverTests: XCTestCase {
                 case 3: event = .controlLost
                 case 4: event = .clientAuthenticated(random.pick(peers))
                 case 5: event = random.chance(30) ? .clientRevoked(random.pick(peers)) : .clientPaired(random.pick(peers))
-                case 6: event = gatewayDriverPropose(UInt32(random.below(1_000)), random.pick(DataMode.allCases), random.pick(kinds))
+                case 6: event = propose(UInt32(random.below(1_000)), random.pick(DataMode.allCases), random.pick(kinds))
                 case 7:
                     let transports = Set(kinds.filter { _ in random.chance(70) })
                     event = .received(.capabilities(CapabilityAdvert(dataTransports: transports,
@@ -341,7 +335,7 @@ final class GatewayDriverTests: XCTestCase {
         app.fireAtOnce = true
         now = 1
         let before = app.log.count
-        driver.post(gatewayDriverPropose(1, .auto, .peerWiFi)) { [unowned app] in app.log.append(.then("proposal")) }
+        driver.post(propose(1, .auto, .peerWiFi)) { [unowned app] in app.log.append(.then("proposal")) }
         XCTAssertEqual(Array(app.log[before...]), [
             .pass([.armData(.peerWiFi), gatewayDriverAccepted(1)]), .wake(21), .then("proposal"), .pass([]),
         ])
@@ -356,7 +350,7 @@ final class GatewayDriverTests: XCTestCase {
     func testALossPostedFromInsideAnArmKeepsTheGraceWakeLast() {
         let serving = gatewayDriverServingSteps(at: 1)
         var old = gatewayDriverReference(gatewayDriverMachine(), serving).machine
-        let oldWakes = gatewayDriverOldNestedApply(&old, gatewayDriverPropose(2, .auto, .bluetooth), now: 5) { effect in
+        let oldWakes = gatewayDriverOldNestedApply(&old, propose(2, .auto, .bluetooth), now: 5) { effect in
             effect == .armData(.bluetooth) ? .controlLost : nil
         }
         XCTAssertEqual(oldWakes, [35, 20], "nested: the stale setup wake is requested last")
@@ -376,7 +370,7 @@ final class GatewayDriverTests: XCTestCase {
             }
         }
         let before = app.log.count
-        driver.post(gatewayDriverPropose(2, .auto, .bluetooth))
+        driver.post(propose(2, .auto, .bluetooth))
         XCTAssertEqual(Array(app.log[before...]), [
             .pass([.armData(.bluetooth), gatewayDriverAccepted(2)]), .wake(20),
             .pass([.closeData(.bluetooth)]), .wake(35), .status(.controlRecovering(mac)),
@@ -409,7 +403,7 @@ final class GatewayDriverTests: XCTestCase {
             }
         }
         let before = app.log.count
-        driver.post(gatewayDriverPropose(1, .auto, .peerWiFi))
+        driver.post(propose(1, .auto, .peerWiFi))
         XCTAssertEqual(Array(app.log[before...]), [
             .pass([.armData(.peerWiFi), gatewayDriverAccepted(1)]), .wake(21),
             .trace(.dataLinkFailed(.peerWiFi)), .pass([]),
@@ -428,9 +422,9 @@ final class GatewayDriverTests: XCTestCase {
         let (app, driver) = makeGatewayDriver()
         runSteps(driver, gatewayDriverConnectSteps())
         now = 1
-        driver.post(gatewayDriverPropose(1, .auto, .peerWiFi))
+        driver.post(propose(1, .auto, .peerWiFi))
         app.onTraced = { [unowned driver] event in
-            if event == .dataLinkFailed(.peerWiFi) { driver.post(gatewayDriverPropose(2, .auto, .bluetooth)) }
+            if event == .dataLinkFailed(.peerWiFi) { driver.post(propose(2, .auto, .bluetooth)) }
         }
         now = 21
         let before = app.log.count
@@ -497,7 +491,7 @@ final class GatewayDriverTests: XCTestCase {
             activeRightAfterPost = driver.machine.active
         }
         let before = app.log.count
-        driver.post(gatewayDriverPropose(1, .auto, .peerWiFi))
+        driver.post(propose(1, .auto, .peerWiFi))
         XCTAssertNil(activeRightAfterPost)
         XCTAssertEqual(activeInThen, .peerWiFi)
         XCTAssertEqual(Array(app.log[before...]), [
@@ -531,7 +525,7 @@ final class GatewayDriverTests: XCTestCase {
         XCTAssertEqual(baseline.count, 1)
         XCTAssertEqual(app.log.last, .pass(baseline), "the baseline report, a negative count read as 0")
 
-        let bluetooth: [(TimeInterval, GatewayEvent)] = [(2, gatewayDriverPropose(1, .auto, .bluetooth)), (2, .dataLinkBound(.bluetooth))]
+        let bluetooth: [(TimeInterval, GatewayEvent)] = [(2, propose(1, .auto, .bluetooth)), (2, .dataLinkBound(.bluetooth))]
         runSteps(driver, bluetooth)
         for (time, event) in bluetooth { _ = reference.handle(event, now: time) }
         now = 3
@@ -587,7 +581,7 @@ final class GatewayDriverTests: XCTestCase {
         XCTAssertEqual(status(), .authenticating)
         _ = machine.handle(.clientAuthenticated(mac), now: 0)
         XCTAssertEqual(status(), .controlConnected)
-        _ = machine.handle(gatewayDriverPropose(1, .auto, .peerWiFi), now: 0)
+        _ = machine.handle(propose(1, .auto, .peerWiFi), now: 0)
         XCTAssertEqual(status(), .establishingData(.peerWiFi))
         _ = machine.handle(.dataLinkBound(.peerWiFi), now: 0)
         XCTAssertEqual(status(), .online(.peerWiFi))

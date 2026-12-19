@@ -13,23 +13,8 @@ import TopspotCore
 // nothing extends it. `controlConnected` while control is up is now handled as the old link's
 // loss first, in either order of events.
 
-private let reconnectOther = PeerID("mac-B")
-private let reconnectGraceSeconds: TimeInterval = 30
-
-private func reconnectPropose(_ id: UInt32, _ transport: TransportKind) -> GatewayEvent {
-    .received(.proposeMode(ModeProposal(id: id, mode: .auto, transport: transport)))
-}
-
 /// `mac` authenticated at t = 0 and served over peer Wi-Fi from t = 1.
-private func reconnectServing() -> GatewayMachine {
-    var gateway = GatewayMachine(pairedClients: [mac, reconnectOther], localTransports: [.bluetooth, .peerWiFi, .usb])
-    _ = gateway.handle(.userStart, now: 0)
-    _ = gateway.handle(.controlConnected, now: 0)
-    _ = gateway.handle(.clientAuthenticated(mac), now: 0)
-    _ = gateway.handle(reconnectPropose(1, .peerWiFi), now: 1)
-    _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
-    return gateway
-}
+private func reconnectServing() -> GatewayMachine { authenticatedGateway(paired: [mac, otherMac], servingPeerWiFi: true) }
 
 /// Control is up, the client authenticated and the machine waits on nothing else.
 private func reconnectAuthenticated(_ gateway: GatewayMachine) -> Bool {
@@ -80,7 +65,7 @@ final class ReconnectGraceTests: XCTestCase {
         XCTAssertNil(linkFirst.nextDeadline, "authenticated again: no grace and no deadline left")
         XCTAssertEqual(linkFirst.handle(.tick, now: 100), [])
         XCTAssertEqual(linkFirst.status, .serving(mac, .peerWiFi))
-        XCTAssertFalse(linkFirst.handle(reconnectPropose(2, .bluetooth), now: 101).isEmpty, "control counts again")
+        XCTAssertFalse(linkFirst.handle(propose(2, .auto, .bluetooth), now: 101).isEmpty, "control counts again")
 
         // The old link's loss reported late, after the new link authenticated: the machine cannot
         // tell the links apart, so it takes the loss as the current link's. That shortens nothing
@@ -95,20 +80,20 @@ final class ReconnectGraceTests: XCTestCase {
     func testAnotherCentralCannotInheritTheDataPath() {
         var linkFirst = reconnectServing()
         _ = linkFirst.handle(.controlConnected, now: 5)
-        XCTAssertEqual(linkFirst.handle(.clientAuthenticated(reconnectOther), now: 6), [.closeData(.peerWiFi), .disconnectControl])
+        XCTAssertEqual(linkFirst.handle(.clientAuthenticated(otherMac), now: 6), [.closeData(.peerWiFi), .disconnectControl])
         XCTAssertNil(linkFirst.active)
         XCTAssertNil(linkFirst.client)
 
         var lossFirst = reconnectServing()
         _ = lossFirst.handle(.controlLost, now: 5)
         _ = lossFirst.handle(.controlConnected, now: 6)
-        XCTAssertEqual(lossFirst.handle(.clientAuthenticated(reconnectOther), now: 7), [.closeData(.peerWiFi), .disconnectControl])
+        XCTAssertEqual(lossFirst.handle(.clientAuthenticated(otherMac), now: 7), [.closeData(.peerWiFi), .disconnectControl])
         XCTAssertNil(lossFirst.active)
 
         var unpaired = reconnectServing()
         _ = unpaired.handle(.controlConnected, now: 5)
         XCTAssertEqual(unpaired.handle(.clientAuthenticated(stranger), now: 6), [])
-        XCTAssertEqual(unpaired.handle(reconnectPropose(2, .bluetooth), now: 6), [], "no control before authentication")
+        XCTAssertEqual(unpaired.handle(propose(2, .auto, .bluetooth), now: 6), [], "no control before authentication")
         XCTAssertEqual(unpaired.handle(.dataLinkBound(.bluetooth), now: 7), [.closeData(.bluetooth)])
         XCTAssertEqual(unpaired.handle(.tick, now: 15), [.disconnectControl, .wake(at: 35)])
         XCTAssertEqual(unpaired.handle(.tick, now: 35), [.closeData(.peerWiFi)])
@@ -119,7 +104,7 @@ final class ReconnectGraceTests: XCTestCase {
     /// even after the same Mac authenticates again (it proposes afresh).
     func testAnArmOfTheOldLinkClosesWhenANewLinkArrives() {
         var gateway = reconnectServing()
-        _ = gateway.handle(reconnectPropose(2, .bluetooth), now: 3)
+        _ = gateway.handle(propose(2, .auto, .bluetooth), now: 3)
         XCTAssertEqual(gateway.armed, .bluetooth)
         XCTAssertEqual(gateway.handle(.controlConnected, now: 5), [.closeData(.bluetooth), .wake(at: 15)])
         XCTAssertNil(gateway.armed)
@@ -131,7 +116,7 @@ final class ReconnectGraceTests: XCTestCase {
 
     /// A control link with an authenticated client and no data: a new link starts from nothing.
     func testANewLinkForgetsAnAuthenticatedClientWithoutData() {
-        var gateway = GatewayMachine(pairedClients: [mac, reconnectOther], localTransports: [.peerWiFi])
+        var gateway = GatewayMachine(pairedClients: [mac, otherMac], localTransports: [.peerWiFi])
         _ = gateway.handle(.userStart, now: 0)
         _ = gateway.handle(.controlConnected, now: 0)
         _ = gateway.handle(.clientAuthenticated(mac), now: 0)
@@ -139,8 +124,8 @@ final class ReconnectGraceTests: XCTestCase {
         _ = gateway.handle(.controlConnected, now: 5)
         XCTAssertNil(gateway.client)
         XCTAssertEqual(gateway.status, .authenticating)
-        XCTAssertEqual(gateway.handle(reconnectPropose(1, .peerWiFi), now: 6), [])
-        XCTAssertFalse(gateway.handle(.clientAuthenticated(reconnectOther), now: 6).isEmpty,
+        XCTAssertEqual(gateway.handle(propose(1, .auto, .peerWiFi), now: 6), [])
+        XCTAssertFalse(gateway.handle(.clientAuthenticated(otherMac), now: 6).isEmpty,
                        "no data to inherit, so any paired Mac may start a session")
     }
 
@@ -175,7 +160,7 @@ final class ReconnectGraceTests: XCTestCase {
     /// model of the machine running these scripts found 2,550 breaches, the longest 75 s.
     func testDataNeverOutlivesAuthenticatedControlByMoreThanTheGrace() {
         let kinds: [TransportKind] = [.bluetooth, .peerWiFi, .usb]
-        let peers = [mac, reconnectOther, stranger]
+        let peers = [mac, otherMac, stranger]
         var duplicates = 0
         var graceChecks = 0
         var recoveries = 0
@@ -183,7 +168,7 @@ final class ReconnectGraceTests: XCTestCase {
         var firstViolation = ""
         for seed: UInt64 in [21, 22, 23, 24] {
             var random = SplitMix64(seed: seed)
-            var gateway = GatewayMachine(pairedClients: [mac, reconnectOther], localTransports: Set(kinds))
+            var gateway = GatewayMachine(pairedClients: [mac, otherMac], localTransports: Set(kinds))
             var now: TimeInterval = 0
             var lastAuthenticatedAt: TimeInterval = 0
             var wasAuthenticated = false
@@ -208,7 +193,7 @@ final class ReconnectGraceTests: XCTestCase {
                 if gateway.client != owner { violation("\(active) serves a client that did not bind it after \(event)") }
                 if !authenticated {
                     graceChecks += 1
-                    if now - lastAuthenticatedAt > reconnectGraceSeconds + 1e-9 {
+                    if now - lastAuthenticatedAt > graceSeconds + 1e-9 {
                         violation("\(active) still served \(now - lastAuthenticatedAt) s after authenticated control ended, after \(event)")
                     }
                 }
@@ -230,12 +215,12 @@ final class ReconnectGraceTests: XCTestCase {
                 if !gateway.controlUp { post(.controlConnected) }
                 post(.clientAuthenticated(mac))
                 proposal += 1
-                post(reconnectPropose(proposal, random.pick([TransportKind.peerWiFi, .bluetooth])))
+                post(propose(proposal, .auto, random.pick([TransportKind.peerWiFi, .bluetooth])))
                 advance(random.unit() * 2)
                 if let armed = gateway.armed { post(.dataLinkBound(armed)) }
                 if random.chance(30) {
                     proposal += 1
-                    post(reconnectPropose(proposal, random.pick(kinds)))
+                    post(propose(proposal, .auto, random.pick(kinds)))
                 }
                 for _ in 0..<(1 + random.below(6)) {
                     let event: GatewayEvent
@@ -246,7 +231,7 @@ final class ReconnectGraceTests: XCTestCase {
                     case 5: event = .pairingInProgress(random.chance(60))
                     case 6:
                         proposal += 1
-                        event = reconnectPropose(proposal, random.pick(kinds))
+                        event = propose(proposal, .auto, random.pick(kinds))
                     case 7: event = .dataLinkBound(random.pick(kinds))
                     case 8: event = .dataLinkClosed(random.pick(kinds))
                     default: event = .tick

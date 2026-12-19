@@ -21,6 +21,15 @@ import TopspotCore
 ///   credit moves before the app has authenticated the peer. The app then calls
 ///   `negotiateCredit(sealed:)` from the peer's capability advert, seals the grants this end owes
 ///   through `sealCredit`, and passes opened grants to `receiveSealedCredit(_:)`.
+/// - Re-entry (worker CG, SECURITY.md fast receive path review): `send`, `sendSealedControl`
+///   and the data-boundary calls run only `pump()`, which can call back `sealCredit` and
+///   `onProtocolError`, never `onMessage` or `onDataSpace`. Received fragments come only from
+///   the adapters' CoreBluetooth delegate callbacks, which CoreBluetooth dispatches onto the
+///   adapter's serial queue, never from inside `updateValue` or `writeValue`; so a data message
+///   is never delivered from inside a `send` (`BluetoothDataChannel`'s `write`), and no read
+///   needs queuing. `negotiateCredit(sealed:)` and `receiveSealedCredit(_:)` call `onDataSpace`
+///   synchronously (a write, not a read). Keep it that way: a change that delivers received data
+///   from `pump()` or `send` must defer that delivery to the next turn of the queue, in order.
 ///
 /// Status: P2.3 moved this out of both adapters as a protocol; worker BC made it their base class
 /// so the public flow API is written once. Not yet compiled on an Apple SDK (docs/SIMPLIFY.md).
