@@ -763,3 +763,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Swift 6.2 adapter-side synthetic fixtures covered forty state combinations and persistent store failures. Xcode 27.2 unsigned combined Mac build succeeded. No real Keychain or pairing fixture has been run.
 - Blockers: W1 requires signed matching apps and a physical phone.
 - Next: On authorized devices pair once, then connect without toggling Bluetooth. Confirm preserved USB-only behavior separately. Revert this app commit if necessary.
+
+## 2026-12-19 · I1.1 · iPhone and widget · feature/topspot-continuation · active
+- Work: Use one presentation for transport and cellular state; never display sharing over a bound link while cellular is unavailable. Require durable identity and persisted peer inventory before user-started pairing or sharing; Retry only reloads.
+- Evidence: Portable source-linked Swift fixtures covered three transports, absent cellular, reconnect and store read/write failures. Both iOS Simulator and generic iPhone SDK builds passed unsigned on Xcode 27.2. No radio, device Keychain or restoration-on-lock claim.
+- Blockers: App is not installed or signed. Late restoration and pairing-ledger follow-ups remain distinct.
+- Next: On signed authorized hardware verify explicit start and foreground pairing, then W1 controlled relay. Revert this commit if startup gating shows a regression.

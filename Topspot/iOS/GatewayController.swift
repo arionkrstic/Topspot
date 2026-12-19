@@ -43,6 +43,7 @@ import TopspotSecurity
 ///
 /// Status: not yet compiled on an Apple SDK.
 final class GatewayController: ObservableObject {
+    @Published private(set) var storageUnavailable = true
     @Published private(set) var running = false
     @Published private(set) var status: GatewaySessionStatus = .stopped
     @Published private(set) var cellularAvailable = false
@@ -62,7 +63,7 @@ final class GatewayController: ObservableObject {
     @Published private(set) var pairingLocked = false
 
     private let store: DeviceStore
-    private let identity: DeviceIdentity
+    private var identity: DeviceIdentity?
     private let peripheral = ControlPeripheral(queue: .main, restoreIdentifier: "topspot.gateway")
     private let dialer = PeerWiFiDialer(queue: .main)
     private let usbListener = USBDataListener(queue: .main)
@@ -133,21 +134,13 @@ final class GatewayController: ObservableObject {
 
     init(store: DeviceStore = KeychainDeviceStore(service: (Bundle.main.bundleIdentifier ?? "topspot") + ".keys")) {
         self.store = store
-        identity = (try? store.identity()) ?? DeviceIdentity()
-        // Failures and lockouts persist across launches; a missing or corrupt record starts
-        // a short lockout, and saving it straight away replaces a corrupt one.
-        window = PairingWindow(ledger: store.pairingLedger(now: Date().timeIntervalSince1970))
-        try? store.save(window.ledger)
-        let peers = (try? store.pairedPeers()) ?? []
         // Set last, before any @Published setter (which reads self) runs; the callbacks then
         // capture self weakly (the controller owns the driver).
-        driver = GatewayDriver(machine: GatewayMachine(pairedClients: peers, localTransports: [.bluetooth, .peerWiFi, .usb]),
+        driver = GatewayDriver(machine: GatewayMachine(pairedClients: [], localTransports: [.bluetooth, .peerWiFi, .usb]),
                                scheduler: GatewayWakeScheduler(), clock: { ProcessInfo.processInfo.systemUptime })
         driver.onEffects = { [weak self] effects in self?.apply(effects) }
         // Traces posted with an event, and the tick's deadline traces (D1.5, D1.6).
         driver.onTrace = { [weak self] event in self?.record(event) }
-        pairedClients = Array(peers).sorted { $0.raw < $1.raw }
-        refreshPairingLock()
         record(.lifecycle("launch"))
         record(.recovery(Self.recovery))
         recordStatusIfChanged()
@@ -166,13 +159,27 @@ final class GatewayController: ObservableObject {
                 self.driver.post(.cellularChanged(available))
             }
         }
+        retryStorage()
+    }
+
+    /// Retrying restores the saved credentials only; starting or pairing still requires
+    /// a separate user action. Never replace the identity used by this process.
+    func retryStorage() {
+        guard identity == nil,
+              let credentials = try? GatewayStoredCredentials.load(from: store, now: wallClock) else { return }
+        window = PairingWindow(ledger: credentials.ledger)
+        pairedClients = credentials.peers.sorted { $0.raw < $1.raw }
+        for peer in pairedClients { driver.post(.clientPaired(peer)) }
+        refreshPairingLock()
+        identity = credentials.identity
+        storageUnavailable = false
         cellularMonitor.start(queue: .main)
     }
 
     // MARK: User actions
 
     func start() {
-        guard !running else { return }
+        guard identity != nil, !running else { return }
         // iOS exposes no public signal for a cable to a Mac; the Mac detects it through
         // usbmuxd and USB is used only when the user selects it there.
         driver.post(.usbAttachment(true))
@@ -208,6 +215,7 @@ final class GatewayController: ObservableObject {
     private func saveLedger() -> Bool { (try? store.save(window.ledger)) != nil }
 
     func openPairingWindow() {
+        guard identity != nil else { return }
         let opened = window.open(now: wallClock)
         refreshPairingLock()
         guard opened else {
@@ -221,7 +229,7 @@ final class GatewayController: ObservableObject {
             return
         }
         pairingMessage = "On your Mac, choose Pair an iPhone."
-        peripheral.startAdvertising()
+        advertiseWithIdentity()
         // A window that lapses unused while stopped must not leave BLE advertising on: nothing
         // else stops it (an exchange that starts ends through `endPairing`, which does).
         let until = window.openUntil
@@ -248,6 +256,7 @@ final class GatewayController: ObservableObject {
 
     /// Removes a Mac: its stored key, any live or held session, its data links and its mux.
     func revoke(_ client: PeerID) {
+        guard identity != nil else { return }
         record(.lifecycle("pairingRevoked"))  // T1.4: live access ends even if the Keychain refuses
         let keyRemoved = (try? store.revoke(client)) != nil
         // The machine no longer accepts this Mac for the rest of this run, and replacing the
@@ -297,9 +306,12 @@ final class GatewayController: ObservableObject {
             guard let self else { return }
             if availability != self.bluetooth { self.record(.bluetooth(availability)) }
             self.assignIfChanged(\.bluetooth, availability)
+            // Let CoreBluetooth restore its state so we can clear any old service or
+            // advertisement after a relaunch without credentials.
+            if availability == .poweredOn, self.identity == nil { self.peripheral.stop() }
         }
         peripheral.onClientSubscribed = { [weak self] central in
-            guard let self else { return }
+            guard let self, self.identity != nil else { return }
             // SECURITY.md gap 12 (app side, D31): `ControlPeripheral` holds one central and
             // ignores another's subscription, so a subscription while one is held is that same
             // central subscribing again before, or without, its unsubscribe being reported. The
@@ -367,13 +379,14 @@ final class GatewayController: ObservableObject {
     }
 
     private func beginControlSession() {
+        guard let identity else { return }
         secure = SecureControlResponder(identity: identity, pairedPublicKeys: allowedKeys())
         controlProven = false
         driver.post(.controlConnected)
     }
 
     private func received(_ bytes: Data, on channel: BLEChannel) {
-        guard !quarantined else { return }
+        guard identity != nil, !quarantined else { return }
         if channel == .data { return receivedBluetoothData(bytes) }
         if PairingMessage.isPairing(bytes) { return receivedPairing(bytes) }
         guard var link = secure else { return }
@@ -482,8 +495,13 @@ final class GatewayController: ObservableObject {
             guard let self else { return }
             self.bluetoothResetPending = false
             self.peripheral.stop()
-            if self.running || self.window.isOpen(now: self.wallClock) { self.peripheral.startAdvertising() }
+            if self.running || self.window.isOpen(now: self.wallClock) { self.advertiseWithIdentity() }
         }
+    }
+
+    private func advertiseWithIdentity() {
+        guard identity != nil else { return }
+        peripheral.startAdvertising()
     }
 
     // MARK: Gateway effects
@@ -500,7 +518,7 @@ final class GatewayController: ObservableObject {
         for effect in effects {
             switch effect {
             case .startAdvertising:
-                peripheral.startAdvertising()
+                advertiseWithIdentity()
             case .stopAdvertising:
                 // Stop advertising now, but remove the service one turn later (as the reset
                 // does) so a goodbye queued by the same Stop can still go out.
@@ -565,17 +583,12 @@ final class GatewayController: ObservableObject {
         peripheral.prefersLowLatency = !controlProven || gateway.armed == .bluetooth || gateway.active == .bluetooth
     }
 
+    var readout: GatewayReadout { GatewayReadout(gateway.status, cellularAvailable: cellularAvailable) }
+
     private func summary() -> GatewaySummary {
-        let health: GatewaySummary.Health
-        switch gateway.status {
-        case .serving: health = cellularAvailable ? .serving : .offline
-        case .controlRecovering: health = .reconnecting
-        case .stopped: health = .offline
-        default: health = .waiting
-        }
-        return GatewaySummary(clients: gateway.client == nil ? 0 : 1, transport: gateway.active, health: health,
-                              bytesPerSecond: traffic.value.downloadRate + traffic.value.uploadRate,
-                              sessionBytes: traffic.value.downloaded + traffic.value.uploaded)
+        GatewaySummary(clients: gateway.client == nil ? 0 : 1, transport: gateway.active, health: readout.health,
+                       bytesPerSecond: traffic.value.downloadRate + traffic.value.uploadRate,
+                       sessionBytes: traffic.value.downloaded + traffic.value.uploaded)
     }
 
     // MARK: Traffic
@@ -655,7 +668,7 @@ final class GatewayController: ObservableObject {
     // MARK: Data links
 
     private func arm(_ kind: TransportKind) {
-        guard let control = secure, let sessionHash = control.sessionHash, let client = gateway.client,
+        guard let identity, let control = secure, let sessionHash = control.sessionHash, let client = gateway.client,
               control.peer == client, let clientKey = try? store.publicKey(for: client) else {
             // Nothing can be bound without the client's session and stored key; release the arm.
             // R7: queued behind the rest of the pass that armed it, with its trace.
@@ -668,7 +681,6 @@ final class GatewayController: ObservableObject {
             dialer.onBound = { [weak self] link in self?.adopt(link, kind: .peerWiFi) }
             dialer.onAttemptFailed = { [weak self] _, observed in if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) } }
             dialer.onExhausted = { [weak self] _ in self?.linkFailed(.peerWiFi) }
-            let identity = self.identity
             dialer.start(sessionHash: sessionHash) {
                 try SecureStreamSession(responder: identity, clientKey: clientKey, sessionHash: sessionHash, armed: .peerWiFi)
             }
@@ -683,7 +695,6 @@ final class GatewayController: ObservableObject {
                 self.record(.lifecycle("listenerFailed"))
                 self.linkFailed(.usb)
             }
-            let identity = self.identity
             do {
                 try usbListener.start {
                     try SecureStreamSession(responder: identity, clientKey: clientKey, sessionHash: sessionHash, armed: .usb)
@@ -915,7 +926,7 @@ final class GatewayController: ObservableObject {
     // MARK: Pairing
 
     private func receivedPairing(_ bytes: Data) {
-        guard let message = try? PairingMessage(decoding: bytes) else { return }
+        guard let identity, let message = try? PairingMessage(decoding: bytes) else { return }
         switch message {
         case .commit(let commitment):
             guard pairing == nil, window.beginAttempt(now: wallClock) else { return sendPairing(.abort) }

@@ -19,13 +19,19 @@ struct GatewayView: View {
     var body: some View {
         NavigationStack {
             List {
-                statusSection
-                warningsSection
-                if gateway.running { trafficSection }
-                pairingSection
-                pairedSection
+                if gateway.storageUnavailable {
+                    storageSection
+                } else {
+                    statusSection
+                    warningsSection
+                    if gateway.running { trafficSection }
+                    pairingSection
+                    pairedSection
+                }
                 Section {
-                    Button("Pocket Mode…") { showPocketWarning = true }
+                    if !gateway.storageUnavailable {
+                        Button("Pocket Mode…") { showPocketWarning = true }
+                    }
                     NavigationLink("Diagnostics") { DiagnosticsView(gateway: gateway) }
                     Button("How Topspot works") { showIntro = true }
                 }
@@ -62,7 +68,7 @@ struct GatewayView: View {
 
     private var statusSection: some View {
         Section {
-            LabeledContent("Status", value: describe(gateway.status))
+            LabeledContent("Status", value: gateway.readout.title)
             LabeledContent("Mac", value: gateway.activeClient.map(Self.label) ?? "None")
             LabeledContent("Data link", value: gateway.activeTransport.map(GatewayActivity.title) ?? "None")
             LabeledContent("Bluetooth control", value: bluetoothText)
@@ -84,7 +90,7 @@ struct GatewayView: View {
         let warnings = [
             conditions.thermalWarning,
             conditions.batteryWarning,
-            gateway.running && !gateway.cellularAvailable ? "No cellular data. Your Mac stays connected but has no Internet." : nil,
+            gateway.running && !gateway.cellularAvailable ? "No cellular data. Internet sharing requires a cellular connection." : nil,
         ].compactMap { $0 }
         if !warnings.isEmpty {
             Section {
@@ -151,6 +157,15 @@ struct GatewayView: View {
         }
     }
 
+    private var storageSection: some View {
+        Section {
+            Label("Secure storage unavailable", systemImage: "lock")
+            Text("If your iPhone just restarted, unlock it before retrying.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button("Retry") { gateway.retryStorage() }
+        }
+    }
+
     // MARK: Wording
 
     private var removalPresented: Binding<Bool> {
@@ -167,17 +182,6 @@ struct GatewayView: View {
             if gateway.controlConnected { return "Connected, encrypted" }
             if case .controlRecovering = gateway.status { return "Mac out of reach" }
             return gateway.running ? "Waiting for your Mac" : "Ready"
-        }
-    }
-
-    private func describe(_ status: GatewaySessionStatus) -> String {
-        switch status {
-        case .stopped: return "Stopped"
-        case .waitingForClient: return "Waiting for your Mac"
-        case .authenticating: return "Verifying a Mac"
-        case .clientConnected: return "Connected, no data yet"
-        case .serving(_, let kind): return "Sharing over " + StatusPresentation.name(kind)
-        case .controlRecovering: return "Reconnecting Bluetooth"
         }
     }
 
