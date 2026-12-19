@@ -133,6 +133,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · A1 — Recorded the minimal target graph and license blockers: four inherited packages needed, GPLv2 openvpn and iroh must leave the Topspot graph. Source inspection only.
+
+- 2026-12-19 · L1 — Chose the foreground in-process phone host as the supported first path and recorded inherited platform use. No build or device run.
+
 - 2026-12-19 · A1 — Claimed the dependency trace. Repository verified at 013f191 with no outstanding branches or pull requests. Session has no Swift or Apple toolchain.
 
 - 2026-12-19 · L1 — Claimed the platform review of Network.framework, CoreBluetooth and Network Extension use. Source inspection only.

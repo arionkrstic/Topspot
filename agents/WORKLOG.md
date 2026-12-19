@@ -19,3 +19,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Source inspection only. No Apple SDK, simulator, signing or device available.
 - Blockers: Background and locked behavior need signed builds and physical devices.
 - Next: Write the capability matrix in docs/UPSTREAM.md and name the supported foreground path in docs/DESIGN.md.
+
+## 2026-12-19 · A1 · Claude · claude/topspot-foundation-yctv24 · paused
+- Work: Traced project.yml, Package.swift, imports, scripts and Vendor/ and recorded the minimal graph in docs/UPSTREAM.md. Topspot needs PassthroughCore, PhoneTransport, PassthroughUI and HelperLogic only. Blocking couplings: iroh-ffi is a package-wide dependency, the Mac app copies the GPLv2 openvpn binary, and SessionCoordinator and AppModel own shell, VPN, ADB and hotspot features. HotspotGuard is marked for review as possibly protective rather than deleted.
+- Evidence: Source and grep inspection of 013f191 with file:line references in docs/UPSTREAM.md. Nothing compiled or linked. Classifications other than the GPL finding are inferences from source.
+- Blockers: A1.2 needs a Mac with Xcode. A1.1 isolation of unapproved components is N1 work and not done.
+- Next: N1 adds Topspot targets that link the four packages without Vendor/VPNEngines copy phases.
+
+## 2026-12-19 · L1 · Claude · claude/topspot-foundation-yctv24 · paused
+- Work: Recorded inherited Network.framework, trust and hosting behavior and a capability table in docs/UPSTREAM.md. Decided the supported first phone host is InProcessHost in the foreground; ExtensionHost is a dummy tunnel excluded by TN3120. Peer-to-peer is off by default upstream and cellular-only egress is optional with a silent 10 s fallback, both of which Topspot must change.
+- Evidence: Source inspection only. No Apple SDK, signing, simulator or device.
+- Blockers: Background, locked and AWDL path behavior need signed builds on the test devices.
+- Next: L1.2 foreground echo on a Personal Team build once a Mac is available.

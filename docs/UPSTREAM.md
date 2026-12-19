@@ -43,3 +43,48 @@ Further checks: [capability matrix](https://developer.apple.com/help/account/ref
 [2] https://developer.apple.com/documentation/Technotes/tn3120-expected-use-cases-for-network-extension-packet-tunnel-providers
 [3] https://developer.apple.com/documentation/network/nwparameters/includepeertopeer.md
 [4] https://developer.apple.com/library/archive/documentation/NetworkingInternetWeb/Conceptual/CoreBluetooth_concepts/CoreBluetoothBackgroundProcessingForIOSApps/PerformingTasksWhileYourAppIsInTheBackground.html
+
+## A1.1 · Minimal target graph · 2026-12-19
+
+Source inspection of `013f191` on Linux. Nothing compiled. Paths are relative to the repository root; `PC/` is `Packages/PassthroughCore/Sources/`.
+
+**Packages a Topspot build needs:** `PassthroughCore`, `PhoneTransport`, `PassthroughUI` and `HelperLogic`. None of them links iroh, FreeRDP, `ShellHost` or `ScreenHost`. `PassthroughCore` imports Foundation, Network, CryptoKit, Security, os, notify, Darwin and AVFoundation (`MacSound.swift` only). It still carries shell, screen and push wire code plus `irohID` string fields, so it needs trimming, not replacement. New Topspot logic lives in `Packages/TopspotCore` (Foundation only) so it can be tested without the inherited graph.
+
+**Coupling that blocks a minimal build:**
+- `Package.swift:34-38` declares iroh-ffi 1.1.0 for the whole package, so any consumer resolves it. The deployment floors iOS 17.5 / macOS 14.5 come from iroh.
+- `project.yml:345-354` copies `Vendor/VPNEngines/bin/openvpn` (GPLv2, `Vendor/VPNEngines/licenses/OPENVPN-COPYING`) and `wireguard-go` into the Mac app. **Must be removed from any Topspot target.**
+- The iOS app (`project.yml:36-112`) links IrohTransport, ScreenClient, RemoteDesktop and SwiftTerm and embeds the tunnel, widget and notification extensions. The Mac app links VPNConfig, ShellHost, ScreenHost, ClipSync, ScreenEngine, IrohTransport and SwiftTerm and embeds the screen engine, terminal and microphone driver.
+- `macOS/App/Session/SessionCoordinator.swift:7` imports `ShellHost`; it also owns `vpnLayer`, the ADB watcher and `syncHotspotGuard`. `iOS/App/AppModel.swift:29-32` owns `ShellModel` and `HotspotModel`.
+- `Config/Identity.xcconfig` sets `PASSTHROUGH_ID = dev.dpatel.passthrough`; every bundle ID, App Group and keychain group derives from it.
+
+| Component | Class | Reason |
+|---|---|---|
+| `ByteStream`, `Mux`, `Splice`, `SOCKS5Server`, `ControlAuth`, `PairingRegistry`, `KeychainSecrets`, `HandshakeLimiter`, `CResolv` | Required, reusable | Transport-agnostic relay pieces; verify on Apple toolchain. |
+| `PassthroughService`, `ControlServer`, `WirelessLink`/`WirelessDialer`, `WirelessListener`, `USBMux*`, `ControlClient`, `MacIdentity` | Required, needs adaptation | Remove hotspot branches, iroh fields and shell service; bind to BLE control. |
+| `InProcessHost`, `SessionCoordinator`, `HelperClient`, `PassthroughHelper` + HevSocks5Tunnel (MIT/BSD-3) | Required, needs adaptation | Strip VPN, shell, ADB and screen features. |
+| `HotspotGuard` (Mac helper) | Awaiting review | Rejects routes through a hotspot; may be protective. Do not delete by name. |
+| `PassthroughUI` | Required, reusable | SwiftUI only. |
+| `ExtensionHost`, `PacketTunnelProvider` | Incompatible as relay host | Dummy tunnel hosting a listener; see TN3120. |
+| IrohTransport, ShellHost, CPTY, SwiftTerm, PassthroughTerm, ScreenHost/Client/Engine, CVirtualDisplay, CZlib, ClipSync, RemoteDesktop, FreeRDP, microphone driver, VPNConfig, KillSwitch, VPN runners, ADB, `HotspotClient`, `HotspotModel`, `HotspotRole`, `IPadEnrollment` | Unrelated or incompatible | Excluded features, GPL binary or Personal Hotspot dependency. |
+| Widgets, notifications extension, `MacActivityController` | Unrelated for now | Revisit in I1 with Topspot-specific state. |
+
+**No CoreBluetooth code, Bluetooth usage strings or `UIBackgroundModes` exist anywhere.** BLE control is new work.
+
+Next for N1: add Topspot app targets that link only the four packages above, without copy phases for `Vendor/VPNEngines`, and gate excluded features out of the shared coordinators rather than deleting upstream files.
+
+## L1.1 · Platform use at the pin · 2026-12-19
+
+Source inspection only. On the wireless link the Mac listens (`PC/PhoneTransport/WirelessListener.swift:57-82`, TLS 1.3 server, Bonjour `_passthrough._tcp`) and the phone dials (`PC/PassthroughCore/WirelessLink.swift:321-339`, TLS pinned to the Mac certificate's SHA-256). `includePeerToPeer` follows a setting that is **off by default**; no `requiredInterfaceType` is set on the link. The carrier is only read after the fact from `currentPath.availableInterfaces` names (`awdl`/`llw`, `anpi`, `bridge`/`ap`, `WirelessLink.swift:54-87`). Egress sets `requiredInterfaceType = .cellular` only when `cellularOnly` is on (`SOCKS5.swift:455-476`, off by default) and falls back to any interface after 10 s of cellular loss, which Topspot must not do silently.
+
+Trust is HMAC proof of a code-paired token (`Pairing.swift:314-401`, `ControlAuth.swift`); the wireless link key is handed over only on an authenticated USB control session. USB attachment alone grants nothing. Topspot moves this hand-over to BLE.
+
+The phone host has two forms. `InProcessHost` (`iOS/App/ProxyHost.swift:62-109`) runs the service in the foreground app with the idle timer disabled and no background task, audio or location tricks. `ExtensionHost` runs the service inside a packet tunnel with a single unreachable /32 route (`iOS/Tunnel/PacketTunnelProvider.swift:37-64`), which TN3120 excludes. **Decision: Topspot's supported first path is `InProcessHost` in the foreground.** Background and locked hosting is unresolved until W2.
+
+| Capability | Inherited use | Topspot status |
+|---|---|---|
+| Network.framework peer-to-peer | Optional, off by default | Required on; actual AWDL path needs a device. |
+| CoreBluetooth central (Mac) / peripheral (phone) | None | New. Needs usage strings, `bluetooth-peripheral` background mode review, state restoration and L2CAP trial on hardware. |
+| Network Extension packet tunnel | Dummy tunnel host | Not used as a relay host. |
+| App Groups, keychain sharing | `group.$(ID)`, `.widget`, `.push` | Needed only if an extension shares state; Personal Team limits unverified. |
+| ActivityKit / WidgetKit | Mac keep-awake status | Rebuild for gateway status in I1; not an execution mechanism. |
+| Cellular-required egress | Optional | Required in Topspot; verify while the phone is also on Wi-Fi. |
