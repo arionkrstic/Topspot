@@ -1,6 +1,14 @@
 # Topspot · work board · 2026-12-19
 
-**Active:** Live session resumed 2026-12-19 by Claude, working until the Duet credit is spent. Claims on `claude/topspot-foundation-yctv24` (last recorded CI: a01e036 passed, 740 tests, end-to-end BLE data rows, run 50494060035; later commits recorded in agents/WORKLOG.md):
+**Active:** Continuation from `7e29f63` on `feature/topspot-continuation`. No changes to main, baseline, or upstream. Apple build and physical device gates are open.
+- `N1.1 | Apple packaging | feature/topspot-continuation | Topspot.yml, Config templates, build tooling | source only | run unsigned Mac and iOS simulator baseline | Apple SDK and XcodeGen needed`
+- `W1.1 | Mac client | feature/topspot-continuation | Topspot/macOS/ | source only | verify loopback listener failure and clean teardown | Apple compile outstanding`
+- `I1.1 | iPhone and widget | feature/topspot-continuation | Topspot/iOS, Activity, Widgets Swift | source only | verify entry and restoration safety; compile | Apple compile outstanding`
+- `D1.11 | Session correctness | feature/topspot-continuation | session/gateway machines and drivers, focused soak tests | R10 documented | reproduce peer-closed BLE data and USB-only no-cable states | wire change awaits decision`
+- `B2.1 | Data transport | feature/topspot-continuation | BLE flow, Bluetooth and network adapters, focused tests and benchmark | prior Linux CI only | verify bounded queue, readiness and path classification | no radio evidence`
+- `Q1.2 | Trust and evidence | feature/topspot-continuation | security except BluetoothDataChannel, SOCKS5/DNS overrides, isolated evidence tools | source only | audit trust, privacy and acceptance checks | device trials not run`
+
+**Historical handoff:** Duet's former active claims are retired, not erased. These rows record inherited work, not current ownership.
 - `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | pairing flow and ledger pass Linux CI; next compile KeychainDeviceStore on a Mac | no Apple SDK`
 - `B1.1 + D1.1 (logic) | Claude | same branch | Packages/TopspotCore/ | session, gateway, policy, framing, driver pass CI | compile TopspotBluetooth on a Mac (ControlCentral already wired to SessionDriver in ClientController, uncompiled) | macOS runner declined for now`
 - `W1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotNetwork/, TopspotSecurity/SecureStreamSession.swift | stream protocol tested on Linux (127 tests at ee0851e); adapters, proxy and SOCKS wired into both apps, uncompiled | compile on a Mac, then run evidence/W1-first-demo-procedure.md | devices for AWDL path proof`
@@ -55,7 +63,7 @@
 - `P2 (round 27) | Claude workers CT and CU (integrated by Claude) | same branch | topspot-bench ble data cases, BLEDataPathTests, BLEFlow and BLEFraming compression | written | CI and A/B; decide grant coalescing from the new rows | none`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
-**Next:** First Apple build on a Mac: `xcodegen generate --spec Topspot.yml`, then build TopspotMac and TopspotPhone with `CODE_SIGNING_ALLOWED=NO` (docs/APPSTORE.md checklist), looking up each error in docs/BUILD-RISKS.md (19 spots). Then evidence/W1-first-demo-procedure.md. Owner decision pending: BUILD-RISKS R10 (a BLE data close is not signalled to the peer; gateway timeout or a new control message). Linux-only work left: none blocking; rollback for any round is reverting its commit (each round's commits are listed in agents/WORKLOG.md).
+**Next:** First Apple build on a Mac: `xcodegen generate --spec Topspot.yml`, then build TopspotMac and TopspotPhone with `CODE_SIGNING_ALLOWED=NO` (docs/APPSTORE.md checklist), looking up each error in docs/BUILD-RISKS.md (19 spots). Then evidence/W1-first-demo-procedure.md. Owner decision pending: BUILD-RISKS R10 (a BLE data close is not signalled to the peer; gateway timeout or a new control message). Linux regression work continues independently; rollback for any round is reverting its commit (each round's commits are listed in agents/WORKLOG.md).
 
 **Then:** Device checks: BLE-only data trial (handshake, bulk under backpressure, mode switch away from and back to BLE), SECURITY gap 12 re-subscription order, R3 goodbye delivery, R5 10 s positions wait, R6 AWDL advertising energy, D29/D30 radio checks RT1–RT6 (docs/EFFICIENCY.md). N1 app icons, Topspot privacy policy review, export-compliance answer. S1 device checks of gaps 1, 4, 7, 8, 11 and 12. U1 sandbox check of usbmuxd. LT1–LT7 link trials (docs/LINKS.md). [Execution order](../ROADMAP.md) · [Live checks](../README.md#roadmap).
 

@@ -673,3 +673,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Run 50494060035 on a01e036: Executed 740 tests, with 0 failures. A/B base 62d414a: no change beyond ±5% (CU's tidy pass). New rows (HEAD): ble data send+receive 1024/w=185 93.43 MB/s against plaintext credit 152.74 (sealed grants about 39% of the time), 16384/w=185 232.70 against 346.46 (33%); 4096/w=185 168.99 against 4078/w=185 221.25 (the 18-byte tail message about 24%).
 - Blockers: None.
 - Next: Round 28: coalesce BLE credit grants without any stall (new design entry), measured by these rows.
+
+## 2026-12-19 · N1.1 · Topspot integrator · feature/topspot-continuation · active
+- Work: Retired former active claims without rewriting history and split application builds, Mac client, iPhone and widget, session correctness, transport, and trust evidence into six isolated lanes. Prioritized an unsigned Apple baseline over benchmark changes.
+- Evidence: The foundation tip is 7e29f63 and retains the full inherited range, 104 commits ahead of main; no continuation branch or open fork pull request was found. The last recorded Linux run reports 740 passing tests at a01e036. This Linux workspace has no Swift, Xcode or XcodeGen; no fresh Swift or device tests were run here.
+- Blockers: Apple build and foreground relay have not been demonstrated. R10 wire behavior remains unchanged pending a decision.
+- Next: In a clean Mac checkout run `xcodegen generate --spec Topspot.yml`, then run unsigned `xcodebuild` for TopspotMac and TopspotPhone on macOS and generic iOS Simulator respectively. Keep signing and physical networking separate. If this records an incorrect state, revert this checkpoint on the continuation branch only.
