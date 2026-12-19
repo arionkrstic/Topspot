@@ -2,9 +2,13 @@
 import CoreBluetooth
 import TopspotCore
 
-/// Topspot's custom GATT service. Two characteristics, each carrying `BLEFragmenter`
-/// fragments: control (acknowledged writes, notifications) and data (writes without
-/// response, notifications). Random UUIDs, owned by Topspot.
+/// Topspot's custom GATT service. Two characteristics, control and data, each carrying
+/// `BLEFragmenter` fragments with the same properties: writes without response (Mac to iPhone)
+/// and notifications (iPhone to Mac), never acknowledged writes or indications, which cost an
+/// ATT round trip per fragment. The link layer acknowledges and retransmits every packet, the
+/// senders pace on `canSendWriteWithoutResponse` / `updateValue`, and the Noise session fails on
+/// a lost or reordered control message, so control needs nothing more (P2.4, docs/RADIO.md).
+/// Random UUIDs, owned by Topspot.
 public enum TopspotGATT {
     public static let service = CBUUID(string: "DBC06F40-92A0-41E7-927C-BEF67BDCC2D5")
     public static let control = CBUUID(string: "2B457773-9A82-4E81-98C9-E8DDB7459C91")

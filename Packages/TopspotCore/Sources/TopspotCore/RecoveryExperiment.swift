@@ -70,27 +70,23 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
         /// No extra heartbeat and none of the recovery changes.
         public static let control = Strategy()
 
-        /// Variables that differ from the control, in `Variable.allCases` order.
-        public var changedVariables: [Variable] {
-            var changed: [Variable] = []
-            if heartbeat != nil { changed.append(.heartbeat) }
-            if recreateListenerOnConfirmedFailure { changed.append(.listenerRecreation) }
-            if selectiveRediscovery { changed.append(.selectiveRediscovery) }
-            if bleTriggeredReconnection { changed.append(.bleTriggeredReconnection) }
-            if warmAuthenticatedSession { changed.append(.warmAuthenticatedSession) }
-            return changed
+        /// Each changed variable with its token part, in `Variable.allCases` order.
+        private var changes: [(Variable, String)] {
+            let all: [(Variable, String)?] = [
+                heartbeat.map { (Variable.heartbeat, "hb\($0.rawValue)") },
+                recreateListenerOnConfirmedFailure ? (Variable.listenerRecreation, "listener") : nil,
+                selectiveRediscovery ? (Variable.selectiveRediscovery, "rediscovery") : nil,
+                bleTriggeredReconnection ? (Variable.bleTriggeredReconnection, "bleTrigger") : nil,
+                warmAuthenticatedSession ? (Variable.warmAuthenticatedSession, "warmSession") : nil,
+            ]
+            return all.compactMap { $0 }
         }
 
+        /// Variables that differ from the control, in `Variable.allCases` order.
+        public var changedVariables: [Variable] { changes.map { $0.0 } }
+
         /// Short, stable token for file names: "control", "hb15", "listener", or several joined by "+".
-        public var token: String {
-            var parts: [String] = []
-            if let heartbeat = heartbeat { parts.append("hb\(heartbeat.rawValue)") }
-            if recreateListenerOnConfirmedFailure { parts.append("listener") }
-            if selectiveRediscovery { parts.append("rediscovery") }
-            if bleTriggeredReconnection { parts.append("bleTrigger") }
-            if warmAuthenticatedSession { parts.append("warmSession") }
-            return parts.isEmpty ? "control" : parts.joined(separator: "+")
-        }
+        public var token: String { changes.isEmpty ? "control" : changes.map { $0.1 }.joined(separator: "+") }
 
         /// The single-variable variants in the order the trial protocol compares them:
         /// heartbeat 5, 15, 30 and 60 s, then listener recreation, selective
@@ -170,11 +166,9 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
     /// lifecycle, so each variant has a control with the same lifecycle and duration.
     public static func matrix(lifecycles: [Lifecycle] = Lifecycle.allCases,
                               duration: TimeInterval = RecoveryExperiment.standardDuration) -> [RecoveryExperiment] {
-        var trials = lifecycles.map { RecoveryExperiment(strategy: .control, lifecycle: $0, duration: duration) }
-        for strategy in Strategy.variants {
-            trials += lifecycles.map { RecoveryExperiment(strategy: strategy, lifecycle: $0, duration: duration) }
+        ([Strategy.control] + Strategy.variants).flatMap { strategy in
+            lifecycles.map { RecoveryExperiment(strategy: strategy, lifecycle: $0, duration: duration) }
         }
-        return trials
     }
 
     /// Overnight repeats of the best valid strategies (step 5): for each, an 8-hour
@@ -188,11 +182,9 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
         for strategy in best where strategy.changedVariables.count <= 1 && !strategies.contains(strategy) {
             strategies.append(strategy)
         }
-        var trials: [RecoveryExperiment] = []
-        for strategy in strategies {
-            trials.append(RecoveryExperiment(strategy: strategy, lifecycle: .lockIdle, duration: duration))
-            trials.append(RecoveryExperiment(strategy: strategy, lifecycle: .lockBursts, duration: burstDuration))
+        return strategies.flatMap {
+            [RecoveryExperiment(strategy: $0, lifecycle: .lockIdle, duration: duration),
+             RecoveryExperiment(strategy: $0, lifecycle: .lockBursts, duration: burstDuration)]
         }
-        return trials
     }
 }

@@ -23,11 +23,7 @@ public enum TraceReport {
 
     /// Why an input line was refused.
     public enum RejectionReason: String, CaseIterable, Equatable, Hashable, Sendable {
-        case ipAddress
-        case hostname
-        case uuid
-        case macAddress
-        case longHexIdentifier
+        case ipAddress, hostname, uuid, macAddress, longHexIdentifier
         /// A kind or value with characters, or a length, the recorder never writes.
         case unexpectedText
     }
@@ -112,8 +108,8 @@ public enum TraceReport {
     /// Kinds are short ASCII identifiers such as `status` or `dataLinkReady`.
     static func isSafeKind(_ kind: String) -> Bool {
         let scalars = Array(kind.unicodeScalars)
-        guard let first = scalars.first, scalars.count <= 32 else { return false }
-        guard (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") else { return false }
+        guard let first = scalars.first, scalars.count <= 32,
+              (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") else { return false }
         return scalars.allSatisfy(isAlphanumeric)
     }
 
@@ -145,13 +141,8 @@ public enum TraceReport {
 
     public static let unspecifiedLabel = "unspecified"
 
-    public static func variantLabel(_ variant: RecoveryExperiment.Strategy?) -> String {
-        variant?.token ?? unspecifiedLabel
-    }
-
-    public static func lifecycleLabel(_ lifecycle: RecoveryExperiment.Lifecycle?) -> String {
-        lifecycle?.rawValue ?? unspecifiedLabel
-    }
+    public static func variantLabel(_ variant: RecoveryExperiment.Strategy?) -> String { variant?.token ?? unspecifiedLabel }
+    public static func lifecycleLabel(_ lifecycle: RecoveryExperiment.Lifecycle?) -> String { lifecycle?.rawValue ?? unspecifiedLabel }
 
     /// Line counts for one trace file.
     public struct LineCounts: Equatable, Sendable {
@@ -172,6 +163,9 @@ public enum TraceReport {
             self.init(lines: screened.lineCount, rejected: screened.rejectedCount,
                       malformed: parsed.malformedLines, outOfOrder: parsed.outOfOrderLines)
         }
+
+        /// The four counts as CSV fields, in `csvHeader` order.
+        var fields: [String] { [lines, rejected, malformed, outOfOrder].map { String($0) } }
 
         /// More than 1 % of lines malformed or refused (the procedure's reliability rule).
         public var isUnreliable: Bool { lines > 0 && (rejected + malformed) * 100 > lines }
@@ -196,17 +190,11 @@ public enum TraceReport {
             }
         }
 
+        /// The source whose `token` this is; only the tokens above parse.
         public init?(token: String) {
-            switch token {
-            case "supplied": self = .supplied
-            case "unaligned": self = .unaligned
-            case "none": self = .noGateway
-            default:
-                guard token.hasPrefix("estimated("), token.hasSuffix(")") else { return nil }
-                let inner = String(token.dropFirst("estimated(".count).dropLast())
-                guard let kind = TransportKind(rawValue: inner) else { return nil }
-                self = .estimated(kind)
-            }
+            let all: [OffsetSource] = [.supplied, .unaligned, .noGateway] + TransportKind.allCases.map(OffsetSource.estimated)
+            guard let match = all.first(where: { $0.token == token }) else { return nil }
+            self = match
         }
     }
 
@@ -274,8 +262,7 @@ public enum TraceReport {
             TraceAnalysis.bleFlow(of: $0, side: .gateway, offset: used ?? 0, end: used == nil ? nil : options.observationEnd)
         }
 
-        var gatewayCounts: LineCounts?
-        if let screened = gatewayScreen, let parsed = gateway { gatewayCounts = LineCounts(screened, parsed) }
+        let gatewayCounts = gatewayScreen.flatMap { screened in gateway.map { LineCounts(screened, $0) } }
         return Trial(variant: variant, lifecycle: lifecycle, offset: used, offsetSource: source, options: options,
                      client: LineCounts(clientScreen, client), clientRejections: clientScreen.rejections,
                      gateway: gatewayCounts, gatewayRejections: gatewayScreen?.rejections ?? [:],
@@ -287,8 +274,7 @@ public enum TraceReport {
                                gateway: TraceAnalysis.ParsedTrace) -> (kind: TransportKind, offset: Double)? {
         var tried: Set<TransportKind> = []
         for entry in client.entries where entry.kind == "dataLinkReady" {
-            guard let kind = TransportKind(rawValue: entry.value), !tried.contains(kind) else { continue }
-            tried.insert(kind)
+            guard let kind = TransportKind(rawValue: entry.value), tried.insert(kind).inserted else { continue }
             if let offset = TraceAnalysis.estimateOffset(client: client, gateway: gateway,
                                                          kind: "dataLinkReady", value: kind.rawValue),
                offset.isFinite {
@@ -303,19 +289,14 @@ public enum TraceReport {
     /// Fixed-point text with round-half-away-from-zero; "n/a" when not finite or huge.
     public static func fixed(_ value: Double, decimals: Int = 3) -> String {
         guard value.isFinite, abs(value) < 1e12, (0...6).contains(decimals) else { return "n/a" }
-        var scale = 1.0
         var factor: Int64 = 1
-        for _ in 0..<decimals {
-            scale *= 10
-            factor *= 10
-        }
-        let scaled = (value * scale).rounded()
+        for _ in 0..<decimals { factor *= 10 }
+        let scaled = (value * Double(factor)).rounded()   // powers of ten up to 1e6 are exact
         let magnitude = Int64(abs(scaled))
         let sign = scaled < 0 && magnitude != 0 ? "-" : ""
         guard decimals > 0 else { return "\(sign)\(magnitude)" }
-        var fraction = String(magnitude % factor)
-        while fraction.count < decimals { fraction = "0" + fraction }
-        return "\(sign)\(magnitude / factor).\(fraction)"
+        let fraction = String(magnitude % factor)
+        return "\(sign)\(magnitude / factor)." + String(repeating: "0", count: decimals - fraction.count) + fraction
     }
 
     static func seconds(_ value: Double) -> String { fixed(value, decimals: 3) }
@@ -335,9 +316,7 @@ public enum TraceReport {
         return "\(range); below \(threshold) samples, range only"
     }
 
-    static func sideName(_ side: TraceAnalysis.Side) -> String {
-        side == .client ? "Mac" : "iPhone"
-    }
+    static func sideName(_ side: TraceAnalysis.Side) -> String { side == .client ? "Mac" : "iPhone" }
 
     /// Trace-derived text that passed screening, shown as code so Markdown cannot reinterpret it.
     static func code(_ text: String) -> String {
@@ -349,60 +328,47 @@ public enum TraceReport {
     public static func markdown(_ trial: Trial) -> String {
         let a = trial.analysis
         let threshold = trial.options.minimumSamplesForP95
-        let variant = variantLabel(trial.variant)
-        let lifecycle = lifecycleLabel(trial.lifecycle)
-        var out: [String] = []
-        out += ["# Trace report · \(lifecycle) · \(variant)", ""]
-        out.append("Written by `topspot-trace` from redacted trace exports. It holds only times, counts and the fixed event names those traces record. Refused lines are counted, never shown.")
-        out += ["", "## Run", "", "| Item | Value |", "|---|---|", "| Variant | `\(variant)` |", "| Lifecycle | `\(lifecycle)` |"]
+        let variant = variantLabel(trial.variant), lifecycle = lifecycleLabel(trial.lifecycle)
+        var out = ["# Trace report · \(lifecycle) · \(variant)", "",
+                   "Written by `topspot-trace` from redacted trace exports. It holds only times, counts and the fixed event names those traces record. Refused lines are counted, never shown.",
+                   "", "## Run", "", "| Item | Value |", "|---|---|", "| Variant | `\(variant)` |", "| Lifecycle | `\(lifecycle)` |"]
         if let strategy = trial.variant, strategy.changedVariables.count > 1 {
             out.append("| Variant check | changes more than one variable; not a valid W2 variant |")
         }
-        out += ["| Gateway offset | \(offsetText(trial)) |", "| Observed | \(seconds(a.observedTime)) s |"]
-        out.append("| Online | \(seconds(a.totalOnlineTime)) s (\(percent(a.totalOnlineTime, of: a.observedTime))) |")
-        out.append("| Outages | \(a.outageCount): \(a.recoveredCount) recovered, \(a.censoredCount) censored |")
-        out += ["| Reliability | \(reliabilityText(trial)) |", "", "## Lines", "", "| Trace | Lines | Refused | Malformed | Out of order |"]
-        out.append("|---|---|---|---|---|")
-        out.append(linesRow("Mac (client)", trial.client))
-        if let gateway = trial.gateway {
-            out.append(linesRow("iPhone (gateway)", gateway))
-        } else {
-            out.append("| iPhone (gateway) | not supplied | | | |")
+        out += ["| Gateway offset | \(offsetText(trial)) |", "| Observed | \(seconds(a.observedTime)) s |",
+                "| Online | \(seconds(a.totalOnlineTime)) s (\(percent(a.totalOnlineTime, of: a.observedTime))) |",
+                "| Outages | \(a.outageCount): \(a.recoveredCount) recovered, \(a.censoredCount) censored |",
+                "| Reliability | \(reliabilityText(trial)) |", "", "## Lines", "",
+                "| Trace | Lines | Refused | Malformed | Out of order |", "|---|---|---|---|---|", linesRow("Mac (client)", trial.client),
+                trial.gateway.map { linesRow("iPhone (gateway)", $0) } ?? "| iPhone (gateway) | not supplied | | | |"]
+        let refusals = [("Mac", trial.client.rejected, trial.clientRejections),
+                        ("iPhone", trial.gateway?.rejected ?? 0, trial.gatewayRejections)]
+            .filter { $0.1 > 0 }.map { "\($0.0): " + rejectionText($0.2) }
+        if !refusals.isEmpty {
+            out += ["", "Refused lines by reason. \(refusals.joined(separator: ". ")). A refused line matched an address, host name, UUID, MAC address or long hex pattern, or held text the recorder never writes. Check how the export was made before keeping it anywhere, and never commit it."]
         }
-        if trial.client.rejected + (trial.gateway?.rejected ?? 0) > 0 {
-            out.append("")
-            var parts: [String] = []
-            if trial.client.rejected > 0 { parts.append("Mac: " + rejectionText(trial.clientRejections)) }
-            if (trial.gateway?.rejected ?? 0) > 0 { parts.append("iPhone: " + rejectionText(trial.gatewayRejections)) }
-            out.append("Refused lines by reason. \(parts.joined(separator: ". ")). A refused line matched an address, host name, UUID, MAC address or long hex pattern, or held text the recorder never writes. Check how the export was made before keeping it anywhere, and never commit it.")
-        }
-        out += ["", "## Reconnect and first data", "", "| Measure | Samples | Result |", "|---|---|---|"]
-        out.append("| Reconnect, recovered outages | \(a.reconnect.count) | \(statistic(a.reconnect, threshold: threshold)) |")
-        out += ["| Time to first data after reconnect | \(a.firstData.count) | \(statistic(a.firstData, threshold: threshold)) |", "", "## Outages"]
-        out.append("")
+        out += ["", "## Reconnect and first data", "", "| Measure | Samples | Result |", "|---|---|---|",
+                "| Reconnect, recovered outages | \(a.reconnect.count) | \(statistic(a.reconnect, threshold: threshold)) |",
+                "| Time to first data after reconnect | \(a.firstData.count) | \(statistic(a.firstData, threshold: threshold)) |",
+                "", "## Outages", ""]
         if a.outages.isEmpty {
             out.append("None in the observed time.")
         } else {
-            out.append("| # | Start (s) | End (s) | Duration (s) | End | First failing layer | First failure event | Phone lifecycle at start | First data after (s) |")
-            out.append("|---|---|---|---|---|---|---|---|---|")
+            out += ["| # | Start (s) | End (s) | Duration (s) | End | First failing layer | First failure event | Phone lifecycle at start | First data after (s) |",
+                    "|---|---|---|---|---|---|---|---|---|"]
             for (index, outage) in a.outages.enumerated() {
-                var event = "none in window"
-                if let e = outage.firstFailureEvent {
-                    event = "\(sideName(e.side)) \(code(e.entry.kind)) \(code(e.entry.value)) at \(seconds(e.time)) s"
-                }
-                let phase = outage.gatewayLifecycleAtStart.map(code) ?? "none recorded"
-                let data = outage.timeToFirstData.map(seconds) ?? "none"
-                out.append("| \(index + 1) | \(seconds(outage.start)) | \(seconds(outage.end)) | \(seconds(outage.duration)) | \(outage.endReason.rawValue) | \(outage.firstFailure.rawValue) | \(event) | \(phase) | \(data) |")
+                let event = outage.firstFailureEvent.map {
+                    "\(sideName($0.side)) \(code($0.entry.kind)) \(code($0.entry.value)) at \(seconds($0.time)) s"
+                } ?? "none in window"
+                out.append("| \(index + 1) | \(seconds(outage.start)) | \(seconds(outage.end)) | \(seconds(outage.duration)) | \(outage.endReason.rawValue) | \(outage.firstFailure.rawValue) | \(event) | \(outage.gatewayLifecycleAtStart.map(code) ?? "none recorded") | \(outage.timeToFirstData.map(seconds) ?? "none") |")
             }
         }
-        out.append("")
-        out.append(contentsOf: flowMarkdown(trial))
-        out += ["## Method", "", "- Timeline: the Mac trace; iPhone times plus the gateway offset."]
+        out += [""] + flowMarkdown(trial) + ["## Method", "", "- Timeline: the Mac trace; iPhone times plus the gateway offset."]
         let end = trial.options.observationEnd.map { "\(seconds($0)) s, supplied" } ?? "the last Mac entry"
-        out.append("- Observation end: \(end).")
         let kinds = trial.options.firstDataKinds.filter(isSafeKind).sorted().map { "`\($0)`" }.joined(separator: ", ")
-        out.append("- Failure lookback: \(seconds(trial.options.failureLookback)) s. First data kinds: \(kinds.isEmpty ? "none" : kinds); a `resume` counts only with streams above zero.")
-        out.append("- Statistics: \(TraceAnalysis.DurationSummary.methodDescription). D14: percentiles only at \(threshold) or more samples; below that, ranges.")
+        out += ["- Observation end: \(end).",
+                "- Failure lookback: \(seconds(trial.options.failureLookback)) s. First data kinds: \(kinds.isEmpty ? "none" : kinds); a `resume` counts only with streams above zero.",
+                "- Statistics: \(TraceAnalysis.DurationSummary.methodDescription). D14: percentiles only at \(threshold) or more samples; below that, ranges."]
         return out.joined(separator: "\n") + "\n"
     }
 
@@ -428,79 +394,68 @@ public enum TraceReport {
         return modes.isEmpty ? "none recorded" : modes.map { "`\($0)`" }.joined(separator: " then ")
     }
 
+    /// Sustained rate in whole bytes per second, or nil with no interior interval.
+    static func rate(_ value: Double?) -> String? { value.map { fixed($0, decimals: 0) } }
+
+    /// `a / b` when a run has both figures.
+    static func pair(_ a: UInt64?, _ b: UInt64?) -> String? {
+        guard let a, let b else { return nil }
+        return "\(a) / \(b)"
+    }
+
     static func flowMarkdown(_ trial: Trial) -> [String] {
         let sides = trial.flowSides
         var out: [String] = ["## BLE flow and data-link paths", ""]
         if sides.allSatisfy({ $0.isEmpty }) {
-            out.append("No `bleFlow`, `bleGrants`, `creditMode`, `pathAccepted` or `path` entries in \(trial.gatewayFlow == nil ? "the Mac trace" : "either trace").")
-            out.append("")
-            return out
+            return out + ["No `bleFlow`, `bleGrants`, `creditMode`, `pathAccepted` or `path` entries in \(trial.gatewayFlow == nil ? "the Mac trace" : "either trace").", ""]
         }
         let gatewayAligned = trial.offset != nil
         out.append("Counters are cumulative per BLE link and counted from zero again after a reset. Bytes are BLE flow payload (sealed data-link records), not application bytes. Sustained rates use each run's interior intervals only. \(trial.gatewayFlow == nil ? "" : (gatewayAligned ? "iPhone times are on the Mac timeline." : "iPhone times are on the iPhone's own clock (no offset)."))".trimmingCharacters(in: .whitespaces))
-        out.append("")
-        func cells(_ value: (TraceAnalysis.BLEFlowSide) -> String) -> String {
-            let mac = value(trial.clientFlow)
-            let phone = trial.gatewayFlow.map(value) ?? "not supplied"
-            return "| \(mac) | \(phone) |"
-        }
-        out += ["| Item | Mac | iPhone |", "|---|---|---|"]
-        out.append("| Credit mode " + cells(flowModes))
-        out.append("| Flow samples " + cells({ String($0.samples) }))
-        out.append("| Data sent (B) " + cells({ String($0.bytesSent) }))
-        out.append("| Data received (B) " + cells({ String($0.bytesReceived) }))
-        out.append("| Grants sent / received " + cells({ "\($0.grantsSent) / \($0.grantsReceived)" }))
-        out.append("| Control bytes sent / received " + cells({ "\($0.controlBytesSent) / \($0.controlBytesReceived)" }))
-        out.append("| Grants sent per MiB received " + cells({ perMiB($0.grantsSent, of: $0.bytesReceived) }))
-        out.append("| Grants received per MiB sent " + cells({ perMiB($0.grantsReceived, of: $0.bytesSent) }))
-        out.append("| Control bytes sent, % of data received " + cells({ percent(Double($0.controlBytesSent), of: Double($0.bytesReceived)) }))
-        out.append("| Credit stalls " + cells({ String($0.creditStalls) }))
-        out.append("| Peak queued (B) " + cells({ String($0.peakQueuedBytes) }))
-        out.append("| Peak oldest queued age (s) " + cells({ seconds($0.peakOldestQueuedAge) }))
-        out.append("| Counter resets " + cells({ String($0.counterResets) }))
-        out.append("| Unusable flow entries " + cells({ String($0.unusableEntries) }))
-        out.append("")
-
-        out += ["### Runs", ""]
+        let items: [(String, (TraceAnalysis.BLEFlowSide) -> String)] = [
+            ("Credit mode", flowModes), ("Flow samples", { "\($0.samples)" }),
+            ("Data sent (B)", { "\($0.bytesSent)" }), ("Data received (B)", { "\($0.bytesReceived)" }),
+            ("Grants sent / received", { "\($0.grantsSent) / \($0.grantsReceived)" }),
+            ("Control bytes sent / received", { "\($0.controlBytesSent) / \($0.controlBytesReceived)" }),
+            ("Grants sent per MiB received", { perMiB($0.grantsSent, of: $0.bytesReceived) }),
+            ("Grants received per MiB sent", { perMiB($0.grantsReceived, of: $0.bytesSent) }),
+            ("Control bytes sent, % of data received", { percent(Double($0.controlBytesSent), of: Double($0.bytesReceived)) }),
+            ("Credit stalls", { "\($0.creditStalls)" }), ("Peak queued (B)", { "\($0.peakQueuedBytes)" }),
+            ("Peak oldest queued age (s)", { seconds($0.peakOldestQueuedAge) }),
+            ("Counter resets", { "\($0.counterResets)" }), ("Unusable flow entries", { "\($0.unusableEntries)" }),
+        ]
+        out += ["", "| Item | Mac | iPhone |", "|---|---|---|"]
+        out += items.map { "| \($0.0) | \($0.1(trial.clientFlow)) | \(trial.gatewayFlow.map($0.1) ?? "not supplied") |" }
+        out += ["", "### Runs", ""]
         if sides.allSatisfy({ $0.runs.isEmpty }) {
             out.append("No run: no data moved between two flow samples.")
         } else {
-            out.append("| Side | # | Start (s) | End (s) | Sent (B) | Received (B) | Sustained send (B/s) | Sustained receive (B/s) | Interior intervals | Grants sent / received | Control bytes sent / received | Stalls | Peak queue age (s) |")
-            out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+            out += ["| Side | # | Start (s) | End (s) | Sent (B) | Received (B) | Sustained send (B/s) | Sustained receive (B/s) | Interior intervals | Grants sent / received | Control bytes sent / received | Stalls | Peak queue age (s) |",
+                    "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
             for side in sides {
+                let name = sideName(side.side)
                 for (index, run) in side.runs.prefix(flowRowLimit).enumerated() {
-                    let send = run.sustainedSendRate.map { fixed($0, decimals: 0) } ?? "n/a"
-                    let receive = run.sustainedReceiveRate.map { fixed($0, decimals: 0) } ?? "n/a"
-                    var grants = "n/a"
-                    if let s = run.grantsSent, let r = run.grantsReceived { grants = "\(s) / \(r)" }
-                    var control = "n/a"
-                    if let s = run.controlBytesSent, let r = run.controlBytesReceived { control = "\(s) / \(r)" }
-                    out.append("| \(sideName(side.side)) | \(index + 1) | \(seconds(run.start)) | \(seconds(run.end)) | \(run.bytesSent) | \(run.bytesReceived) | \(send) | \(receive) | \(run.interiorIntervals) | \(grants) | \(control) | \(run.creditStalls) | \(seconds(run.peakOldestQueuedAge)) |")
+                    out.append("| \(name) | \(index + 1) | \(seconds(run.start)) | \(seconds(run.end)) | \(run.bytesSent) | \(run.bytesReceived) | \(rate(run.sustainedSendRate) ?? "n/a") | \(rate(run.sustainedReceiveRate) ?? "n/a") | \(run.interiorIntervals) | \(pair(run.grantsSent, run.grantsReceived) ?? "n/a") | \(pair(run.controlBytesSent, run.controlBytesReceived) ?? "n/a") | \(run.creditStalls) | \(seconds(run.peakOldestQueuedAge)) |")
                 }
                 if side.runs.count > flowRowLimit {
-                    out.append("| \(sideName(side.side)) | \(side.runs.count - flowRowLimit) more runs not shown; see `--format flowcsv` | | | | | | | | | | | |")
+                    out.append("| \(name) | \(side.runs.count - flowRowLimit) more runs not shown; see `--format flowcsv` | | | | | | | | | | | |")
                 }
             }
         }
-        out.append("")
-
-        out += ["### Data-link paths", ""]
+        out += ["", "### Data-link paths", ""]
         if sides.allSatisfy({ $0.paths.isEmpty }) {
             out.append("No `pathAccepted` or `path` entries.")
         } else {
             out += ["| Side | Time (s) | Check | Path for transport |", "|---|---|---|---|"]
             for side in sides {
                 for item in side.paths.prefix(flowRowLimit) {
-                    let check = item.entry.kind == "pathAccepted" ? "accepted" : "refused"
-                    out.append("| \(sideName(side.side)) | \(seconds(item.time)) | \(check) | \(code(item.entry.value)) |")
+                    out.append("| \(sideName(side.side)) | \(seconds(item.time)) | \(item.entry.kind == "pathAccepted" ? "accepted" : "refused") | \(code(item.entry.value)) |")
                 }
                 if side.paths.count > flowRowLimit {
                     out.append("| \(sideName(side.side)) | \(side.paths.count - flowRowLimit) more not shown | | |")
                 }
             }
         }
-        out.append("")
-        return out
+        return out + [""]
     }
 
     /// T1.4: one `side` row per trace and one `run` row per run, for spreadsheets. Not read
@@ -514,30 +469,20 @@ public enum TraceReport {
     ]
 
     public static func flowCSV(_ trial: Trial) -> String {
-        let variant = variantLabel(trial.variant)
-        let lifecycle = lifecycleLabel(trial.lifecycle)
-        var rows: [[String]] = [flowCSVHeader]
+        let variant = variantLabel(trial.variant), lifecycle = lifecycleLabel(trial.lifecycle)
         func text(_ value: UInt64?) -> String { value.map { String($0) } ?? "" }
-        func rate(_ value: Double?) -> String { value.map { fixed($0, decimals: 0) } ?? "" }
+        var rows: [[String]] = [flowCSVHeader]
         for side in trial.flowSides {
-            let modes = knownCreditModes(side).joined(separator: "+")
-            var row: [String] = ["side", variant, lifecycle, side.side.rawValue, "", "", ""]
-            row += [String(side.bytesSent), String(side.bytesReceived), "", "", "", ""]
-            row += [String(side.grantsSent), String(side.grantsReceived)]
-            row += [String(side.controlBytesSent), String(side.controlBytesReceived)]
-            row += [String(side.creditStalls), String(side.peakQueuedBytes), seconds(side.peakOldestQueuedAge)]
-            row += [modes, String(side.counterResets)]
-            rows.append(row)
+            rows.append(["side", variant, lifecycle, side.side.rawValue, "", "", "", "\(side.bytesSent)", "\(side.bytesReceived)",
+                         "", "", "", "", "\(side.grantsSent)", "\(side.grantsReceived)",
+                         "\(side.controlBytesSent)", "\(side.controlBytesReceived)", "\(side.creditStalls)", "\(side.peakQueuedBytes)",
+                         seconds(side.peakOldestQueuedAge), knownCreditModes(side).joined(separator: "+"), "\(side.counterResets)"])
             for (index, run) in side.runs.enumerated() {
-                var runRow: [String] = ["run", variant, lifecycle, side.side.rawValue, String(index + 1)]
-                runRow += [seconds(run.start), seconds(run.end), String(run.bytesSent), String(run.bytesReceived)]
-                runRow += [String(run.intervals), String(run.interiorIntervals)]
-                runRow += [rate(run.sustainedSendRate), rate(run.sustainedReceiveRate)]
-                runRow += [text(run.grantsSent), text(run.grantsReceived)]
-                runRow += [text(run.controlBytesSent), text(run.controlBytesReceived)]
-                runRow += [String(run.creditStalls), String(run.peakQueuedBytes), seconds(run.peakOldestQueuedAge)]
-                runRow += ["", ""]
-                rows.append(runRow)
+                rows.append(["run", variant, lifecycle, side.side.rawValue, "\(index + 1)", seconds(run.start), seconds(run.end),
+                             "\(run.bytesSent)", "\(run.bytesReceived)", "\(run.intervals)", "\(run.interiorIntervals)",
+                             rate(run.sustainedSendRate) ?? "", rate(run.sustainedReceiveRate) ?? "",
+                             text(run.grantsSent), text(run.grantsReceived), text(run.controlBytesSent), text(run.controlBytesReceived),
+                             "\(run.creditStalls)", "\(run.peakQueuedBytes)", seconds(run.peakOldestQueuedAge), "", ""])
             }
         }
         return csvText(rows)
@@ -557,9 +502,7 @@ public enum TraceReport {
     }
 
     static func reliabilityText(_ trial: Trial) -> String {
-        var sides: [String] = []
-        if trial.client.isUnreliable { sides.append("Mac") }
-        if trial.gateway?.isUnreliable ?? false { sides.append("iPhone") }
+        let sides = [("Mac", trial.client.isUnreliable), ("iPhone", trial.gateway?.isUnreliable ?? false)].filter { $0.1 }.map { $0.0 }
         if sides.isEmpty { return "at most 1 % of lines malformed or refused on each side" }
         return "unreliable: more than 1 % of lines malformed or refused in the \(sides.joined(separator: " and ")) trace"
     }
@@ -594,30 +537,20 @@ public enum TraceReport {
 
     public static func csv(_ trial: Trial) -> String {
         let a = trial.analysis
-        let variant = variantLabel(trial.variant)
-        let lifecycle = lifecycleLabel(trial.lifecycle)
-        var rows: [[String]] = [csvHeader]
-        var trialRow = ["trial", variant, lifecycle,
-                        trial.offset.map(seconds) ?? "", trial.offsetSource.token,
-                        seconds(a.observedTime), seconds(a.totalOnlineTime),
-                        String(a.outageCount), String(a.recoveredCount), String(a.censoredCount),
-                        String(trial.client.lines), String(trial.client.rejected),
-                        String(trial.client.malformed), String(trial.client.outOfOrder)]
-        if let g = trial.gateway {
-            trialRow += [String(g.lines), String(g.rejected), String(g.malformed), String(g.outOfOrder)]
-        } else {
-            trialRow += ["", "", "", ""]
-        }
-        rows.append(trialRow + Array(repeating: "", count: outageColumns))
+        let variant = variantLabel(trial.variant), lifecycle = lifecycleLabel(trial.lifecycle)
+        var trialRow: [String] = ["trial", variant, lifecycle, trial.offset.map(seconds) ?? "", trial.offsetSource.token,
+                                  seconds(a.observedTime), seconds(a.totalOnlineTime),
+                                  "\(a.outageCount)", "\(a.recoveredCount)", "\(a.censoredCount)"]
+        trialRow += trial.client.fields + (trial.gateway?.fields ?? ["", "", "", ""])
+        var rows = [csvHeader, trialRow + Array(repeating: "", count: outageColumns)]
+        // Trace text only when it passes the same checks as the report.
+        func safe(_ text: String?, _ check: (String) -> Bool) -> String { text.flatMap { check($0) ? $0 : nil } ?? "" }
         for (index, outage) in a.outages.enumerated() {
             let e = outage.firstFailureEvent
-            let kind = e.map { $0.entry.kind }.flatMap { isSafeKind($0) ? $0 : nil } ?? ""
-            let value = e.map { $0.entry.value }.flatMap { isSafeValue($0) ? $0 : nil } ?? ""
-            let phase = outage.gatewayLifecycleAtStart.flatMap { isSafeValue($0) ? $0 : nil } ?? ""
-            let fields = [String(index + 1), seconds(outage.start), seconds(outage.end), seconds(outage.duration),
-                          outage.endReason.rawValue, outage.firstFailure.rawValue,
-                          e.map { $0.side.rawValue } ?? "", kind, value, e.map { seconds($0.time) } ?? "",
-                          phase, outage.timeToFirstData.map(seconds) ?? ""]
+            let fields: [String] = ["\(index + 1)", seconds(outage.start), seconds(outage.end), seconds(outage.duration),
+                                    outage.endReason.rawValue, outage.firstFailure.rawValue, e.map { $0.side.rawValue } ?? "",
+                                    safe(e?.entry.kind, isSafeKind), safe(e?.entry.value, isSafeValue), e.map { seconds($0.time) } ?? "",
+                                    safe(outage.gatewayLifecycleAtStart, isSafeValue), outage.timeToFirstData.map(seconds) ?? ""]
             rows.append(["outage", variant, lifecycle] + Array(repeating: "", count: trialColumns - 3) + fields)
         }
         return csvText(rows)
@@ -633,52 +566,31 @@ public enum TraceReport {
         return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
-    /// RFC 4180 fields of one line, or nil if its quoting is broken.
+    /// RFC 4180 fields of one line, or nil if its quoting is broken. A quote right after a
+    /// closing quote is an escaped quote: the quoted section reopens with a literal `"`.
     static func csvFields(_ line: String) -> [String]? {
         var fields: [String] = []
         var current = ""
-        var inQuotes = false
-        var afterClosingQuote = false
-        var fieldStarted = false
-        let chars = Array(line)
-        var i = 0
-        while i < chars.count {
-            let c = chars[i]
+        var inQuotes = false, afterClosingQuote = false, fieldStarted = false
+        for c in line {
             if inQuotes {
-                if c == "\"" {
-                    if i + 1 < chars.count && chars[i + 1] == "\"" {
-                        current.append("\"")
-                        i += 2
-                        continue
-                    }
-                    inQuotes = false
-                    afterClosingQuote = true
-                } else {
-                    current.append(c)
-                }
-                i += 1
-                continue
-            }
-            if c == "," {
+                if c == "\"" { (inQuotes, afterClosingQuote) = (false, true) } else { current.append(c) }
+            } else if c == "," {
                 fields.append(current)
-                current = ""
-                afterClosingQuote = false
-                fieldStarted = false
+                (current, afterClosingQuote, fieldStarted) = ("", false, false)
             } else if afterClosingQuote {
-                return nil
+                guard c == "\"" else { return nil }
+                current.append(c)
+                (inQuotes, afterClosingQuote) = (true, false)
             } else if c == "\"" {
                 guard !fieldStarted else { return nil }
-                inQuotes = true
-                fieldStarted = true
+                (inQuotes, fieldStarted) = (true, true)
             } else {
                 current.append(c)
                 fieldStarted = true
             }
-            i += 1
         }
-        guard !inQuotes else { return nil }
-        fields.append(current)
-        return fields
+        return inQuotes ? nil : fields + [current]
     }
 
     // MARK: - Reading CSVs back
@@ -754,109 +666,85 @@ public enum TraceReport {
     public static func parseCSV(_ text: String) throws -> TrialRecord {
         let screener = Screener()
         var header = false
-        var trial: (variant: RecoveryExperiment.Strategy?, lifecycle: RecoveryExperiment.Lifecycle?,
-                    source: OffsetSource, observed: Double, online: Double,
-                    outages: Int, recovered: Int, censored: Int,
-                    client: LineCounts, gateway: LineCounts?)?
+        // The trial row, its outages left empty, and the outage counts it states.
+        var head: (record: TrialRecord, outages: Int, recovered: Int, censored: Int)?
         var outages: [OutageRecord] = []
         var lineNumber = 0
+        func fail(_ problem: String) -> CSVError { CSVError(line: lineNumber, problem: problem) }
         for raw in text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }) {
             lineNumber += 1
             let line = String(raw)
             if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
-            if let reason = screener.reason(forText: line) {
-                throw CSVError(line: lineNumber, problem: "refused: matches the \(reason.rawValue) pattern")
-            }
-            guard let fields = csvFields(line) else { throw CSVError(line: lineNumber, problem: "broken quoting") }
-            if !header {
-                guard fields == csvHeader else {
-                    throw CSVError(line: lineNumber, problem: "not a topspot-trace CSV header")
-                }
+            if let reason = screener.reason(forText: line) { throw fail("refused: matches the \(reason.rawValue) pattern") }
+            guard let fields = csvFields(line) else { throw fail("broken quoting") }
+            guard header else {
+                guard fields == csvHeader else { throw fail("not a topspot-trace CSV header") }
                 header = true
                 continue
             }
-            guard fields.count == csvHeader.count else {
-                throw CSVError(line: lineNumber, problem: "expected \(csvHeader.count) fields")
-            }
+            guard fields.count == csvHeader.count else { throw fail("expected \(csvHeader.count) fields") }
             let reader = FieldReader(fields: fields, line: lineNumber)
-            let variant = try reader.variant(1)
-            let lifecycle = try reader.lifecycle(2)
+            let variant = try reader.label(1, "unknown variant", TraceReport.variant(named:))
+            let lifecycle = try reader.label(2, "unknown lifecycle", RecoveryExperiment.Lifecycle.init(rawValue:))
             switch fields[0] {
             case "trial":
-                guard trial == nil else { throw CSVError(line: lineNumber, problem: "more than one trial row") }
+                guard head == nil else { throw fail("more than one trial row") }
                 try reader.requireEmpty(trialColumns..<csvHeader.count)
-                let source = try reader.offsetSource(4)
+                let source = try reader.parse(4, "unknown offset source", OffsetSource.init(token:))
                 let offset = try reader.optionalDecimal(3)
                 guard (offset == nil) == (source == .unaligned || source == .noGateway) else {
-                    throw CSVError(line: lineNumber, problem: "offset does not match its source")
+                    throw fail("offset does not match its source")
                 }
-                let client = LineCounts(lines: try reader.count(10), rejected: try reader.count(11),
-                                        malformed: try reader.count(12), outOfOrder: try reader.count(13))
-                var gateway: LineCounts?
-                if fields[14...17].allSatisfy({ $0.isEmpty }) {
-                    guard source == .noGateway else { throw CSVError(line: lineNumber, problem: "gateway counts missing") }
-                } else {
-                    gateway = LineCounts(lines: try reader.count(14), rejected: try reader.count(15),
-                                         malformed: try reader.count(16), outOfOrder: try reader.count(17))
-                }
-                let observed = try reader.decimal(5)
-                let online = try reader.decimal(6)
+                let client = try reader.lineCounts(10)
+                let noGatewayCounts = fields[14...17].allSatisfy { $0.isEmpty }
+                guard !noGatewayCounts || source == .noGateway else { throw fail("gateway counts missing") }
+                let gateway = try noGatewayCounts ? nil : reader.lineCounts(14)
+                let observed = try reader.decimal(5), online = try reader.decimal(6)
                 guard observed >= 0, online >= 0, online <= observed + 0.0015 else {
-                    throw CSVError(line: lineNumber, problem: "online or observed time out of range")
+                    throw fail("online or observed time out of range")
                 }
-                let outageCount = try reader.count(7)
-                let recoveredCount = try reader.count(8)
-                let censoredCount = try reader.count(9)
-                trial = (variant: variant, lifecycle: lifecycle, source: source, observed: observed, online: online,
-                         outages: outageCount, recovered: recoveredCount, censored: censoredCount,
-                         client: client, gateway: gateway)
+                let outageCount = try reader.count(7), recoveredCount = try reader.count(8), censoredCount = try reader.count(9)
+                head = (record: TrialRecord(variant: variant, lifecycle: lifecycle, offsetSource: source, observed: observed,
+                                            online: online, client: client, gateway: gateway, outages: []),
+                        outages: outageCount, recovered: recoveredCount, censored: censoredCount)
             case "outage":
-                guard let t = trial else { throw CSVError(line: lineNumber, problem: "outage row before the trial row") }
-                guard variant == t.variant, lifecycle == t.lifecycle else {
-                    throw CSVError(line: lineNumber, problem: "labels differ from the trial row")
-                }
+                guard let t = head?.record else { throw fail("outage row before the trial row") }
+                guard variant == t.variant, lifecycle == t.lifecycle else { throw fail("labels differ from the trial row") }
                 try reader.requireEmpty(3..<trialColumns)
-                guard try reader.count(18) == outages.count + 1 else {
-                    throw CSVError(line: lineNumber, problem: "outage index out of sequence")
-                }
-                let start = try reader.decimal(19)
-                let end = try reader.decimal(20)
-                let duration = try reader.decimal(21)
+                guard try reader.count(18) == outages.count + 1 else { throw fail("outage index out of sequence") }
+                let start = try reader.decimal(19), end = try reader.decimal(20), duration = try reader.decimal(21)
                 guard duration >= 0, abs(end - start - duration) <= 0.0015 else {
-                    throw CSVError(line: lineNumber, problem: "duration does not match start and end")
+                    throw fail("duration does not match start and end")
                 }
-                guard let endReason = TraceAnalysis.OutageEnd(rawValue: fields[22]) else {
-                    throw CSVError(line: lineNumber, problem: "unknown end reason")
-                }
-                guard let layer = TraceAnalysis.FailureLayer(rawValue: fields[23]) else {
-                    throw CSVError(line: lineNumber, problem: "unknown failure layer")
-                }
+                let endReason = try reader.parse(22, "unknown end reason", TraceAnalysis.OutageEnd.init(rawValue:))
+                let layer = try reader.parse(23, "unknown failure layer", TraceAnalysis.FailureLayer.init(rawValue:))
                 let hasEvent = !fields[24].isEmpty
                 guard fields[24].isEmpty || TraceAnalysis.Side(rawValue: fields[24]) != nil,
                       hasEvent == !fields[25].isEmpty, hasEvent == !fields[27].isEmpty,
                       hasEvent == (layer != .unknown),
                       fields[25].isEmpty || isSafeKind(fields[25]),
                       isSafeValue(fields[26]), isSafeValue(fields[28]) else {
-                    throw CSVError(line: lineNumber, problem: "failure event fields are inconsistent or hold unexpected text")
+                    throw fail("failure event fields are inconsistent or hold unexpected text")
                 }
                 _ = try reader.optionalDecimal(27)
                 let firstData = try reader.optionalDecimal(29)
                 guard firstData == nil || endReason == .recovered else {
-                    throw CSVError(line: lineNumber, problem: "first data on an outage that did not recover")
+                    throw fail("first data on an outage that did not recover")
                 }
                 outages.append(OutageRecord(duration: duration, endReason: endReason, firstFailure: layer,
                                             timeToFirstData: firstData))
             default:
-                throw CSVError(line: lineNumber, problem: "unknown record type")
+                throw fail("unknown record type")
             }
         }
         guard header else { throw CSVError(line: max(lineNumber, 1), problem: "empty file") }
-        guard let t = trial else { throw CSVError(line: lineNumber, problem: "no trial row") }
+        guard let h = head else { throw fail("no trial row") }
         let recovered = outages.filter { $0.endReason == .recovered }.count
-        guard t.outages == outages.count, t.recovered == recovered, t.censored == outages.count - recovered else {
-            throw CSVError(line: lineNumber, problem: "outage counts do not match the outage rows")
+        guard h.outages == outages.count, h.recovered == recovered, h.censored == outages.count - recovered else {
+            throw fail("outage counts do not match the outage rows")
         }
-        return TrialRecord(variant: t.variant, lifecycle: t.lifecycle, offsetSource: t.source,
+        let t = h.record
+        return TrialRecord(variant: t.variant, lifecycle: t.lifecycle, offsetSource: t.offsetSource,
                            observed: t.observed, online: t.online, client: t.client, gateway: t.gateway,
                            outages: outages)
     }
@@ -867,21 +755,15 @@ public enum TraceReport {
 
         func fail(_ problem: String) -> CSVError { CSVError(line: line, problem: problem) }
 
-        func variant(_ i: Int) throws -> RecoveryExperiment.Strategy? {
-            if fields[i] == TraceReport.unspecifiedLabel { return nil }
-            guard let v = TraceReport.variant(named: fields[i]) else { throw fail("unknown variant") }
-            return v
+        /// Field `i` read by `make`; `problem` if it does not read.
+        func parse<T>(_ i: Int, _ problem: String, _ make: (String) -> T?) throws -> T {
+            guard let value = make(fields[i]) else { throw fail(problem) }
+            return value
         }
 
-        func lifecycle(_ i: Int) throws -> RecoveryExperiment.Lifecycle? {
-            if fields[i] == TraceReport.unspecifiedLabel { return nil }
-            guard let l = RecoveryExperiment.Lifecycle(rawValue: fields[i]) else { throw fail("unknown lifecycle") }
-            return l
-        }
-
-        func offsetSource(_ i: Int) throws -> OffsetSource {
-            guard let s = OffsetSource(token: fields[i]) else { throw fail("unknown offset source") }
-            return s
+        /// As `parse`, with `unspecified` read as nil.
+        func label<T>(_ i: Int, _ problem: String, _ make: (String) -> T?) throws -> T? {
+            try fields[i] == TraceReport.unspecifiedLabel ? nil : parse(i, problem, make)
         }
 
         func requireEmpty(_ range: Range<Int>) throws {
@@ -889,17 +771,20 @@ public enum TraceReport {
         }
 
         func count(_ i: Int) throws -> Int {
-            let s = fields[i]
-            guard !s.isEmpty, s.unicodeScalars.count <= 12, s.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }),
-                  let n = Int(s) else { throw fail("expected a whole number in column \(TraceReport.csvHeader[i])") }
-            return n
+            try parse(i, "expected a whole number in column \(TraceReport.csvHeader[i])") { (s: String) -> Int? in
+                guard !s.isEmpty, s.unicodeScalars.count <= 12,
+                      s.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }) else { return nil }
+                return Int(s)
+            }
+        }
+
+        /// Four counts from column `i` on: lines, rejected, malformed, out of order.
+        func lineCounts(_ i: Int) throws -> LineCounts {
+            LineCounts(lines: try count(i), rejected: try count(i + 1), malformed: try count(i + 2), outOfOrder: try count(i + 3))
         }
 
         func decimal(_ i: Int) throws -> Double {
-            guard let v = TraceReport.parseDecimal(fields[i]) else {
-                throw fail("expected a decimal number in column \(TraceReport.csvHeader[i])")
-            }
-            return v
+            try parse(i, "expected a decimal number in column \(TraceReport.csvHeader[i])", TraceReport.parseDecimal)
         }
 
         func optionalDecimal(_ i: Int) throws -> Double? {
@@ -985,23 +870,19 @@ public enum TraceReport {
     public static func summaryMarkdown(_ pooled: [PooledSummary], minimumSamplesForP95: Int = 20) -> String {
         let threshold = minimumSamplesForP95
         let trials = pooled.reduce(0) { $0 + $1.trials }
-        var out: [String] = []
-        out.append("# Trace summary · \(trials) \(trials == 1 ? "trial" : "trials")")
-        out.append("")
-        out.append("Pooled by `topspot-trace summarize` from CSV files written by `topspot-trace analyze --format csv`, one file per trial. It holds only times, counts and fixed names.")
-        out += ["", "| Lifecycle | Variant | Trials | Observed (s) | Online | Outages | Recovered | Censored | Reconnect (s) | First data (s) |"]
-        out.append("|---|---|---|---|---|---|---|---|---|---|")
-        for p in pooled {
-            out.append("| `\(lifecycleLabel(p.lifecycle))` | `\(variantLabel(p.variant))` | \(p.trials) | \(seconds(p.observed)) | \(percent(p.online, of: p.observed)) | \(p.outages) | \(p.recovered) | \(p.censored) | n = \(p.reconnect.count); \(statistic(p.reconnect, threshold: threshold)) | n = \(p.firstData.count); \(statistic(p.firstData, threshold: threshold)) |")
+        func labels(_ p: PooledSummary) -> String { "| `\(lifecycleLabel(p.lifecycle))` | `\(variantLabel(p.variant))` | " }
+        var out = ["# Trace summary · \(trials) \(trials == 1 ? "trial" : "trials")", "",
+                   "Pooled by `topspot-trace summarize` from CSV files written by `topspot-trace analyze --format csv`, one file per trial. It holds only times, counts and fixed names.",
+                   "", "| Lifecycle | Variant | Trials | Observed (s) | Online | Outages | Recovered | Censored | Reconnect (s) | First data (s) |",
+                   "|---|---|---|---|---|---|---|---|---|---|"]
+        out += pooled.map { p in
+            labels(p) + "\(p.trials) | \(seconds(p.observed)) | \(percent(p.online, of: p.observed)) | \(p.outages) | \(p.recovered) | \(p.censored) | n = \(p.reconnect.count); \(statistic(p.reconnect, threshold: threshold)) | n = \(p.firstData.count); \(statistic(p.firstData, threshold: threshold)) |"
         }
-        out += ["", "## First failing layer", ""]
-        out.append("| Lifecycle | Variant | " + layerOrder.map { $0.rawValue }.joined(separator: " | ") + " |")
-        out.append("|---|---|" + layerOrder.map { _ in "---|" }.joined())
-        for p in pooled {
-            out.append("| `\(lifecycleLabel(p.lifecycle))` | `\(variantLabel(p.variant))` | " + layerOrder.map { String(p.failureLayers[$0] ?? 0) }.joined(separator: " | ") + " |")
-        }
-        out += ["", "## Notes", ""]
-        out.append("- Statistics: \(TraceAnalysis.DurationSummary.methodDescription). D14: percentiles only at \(threshold) or more samples; below that, ranges.")
+        out += ["", "## First failing layer", "", "| Lifecycle | Variant | " + layerOrder.map { $0.rawValue }.joined(separator: " | ") + " |",
+                "|---|---|" + layerOrder.map { _ in "---|" }.joined()]
+        out += pooled.map { p in labels(p) + layerOrder.map { String(p.failureLayers[$0] ?? 0) }.joined(separator: " | ") + " |" }
+        out += ["", "## Notes", "",
+                "- Statistics: \(TraceAnalysis.DurationSummary.methodDescription). D14: percentiles only at \(threshold) or more samples; below that, ranges."]
         for p in pooled {
             guard let variant = p.variant, variant != .control, let lifecycle = p.lifecycle else { continue }
             let label = "`\(lifecycle.rawValue)` · `\(variant.token)`"
@@ -1110,101 +991,84 @@ public enum TraceReport {
         }
     }
 
+    static func failure(_ code: Int32, _ message: String) -> CommandResult {
+        CommandResult(exitCode: code, standardOutput: "", standardError: message)
+    }
+
     static func usageError(_ message: String) -> CommandResult {
-        CommandResult(exitCode: ExitCode.usage, standardOutput: "",
-                      standardError: "topspot-trace: \(message)\n\n" + usage)
+        failure(ExitCode.usage, "topspot-trace: \(message)\n\n" + usage)
     }
 
     static func readError(_ path: String, _ error: Error) -> CommandResult {
-        let reason = (error as? InputError)?.message ?? "read failed"
-        return CommandResult(exitCode: ExitCode.noInput, standardOutput: "",
-                             standardError: "topspot-trace: cannot read \(path): \(reason)\n")
+        failure(ExitCode.noInput, "topspot-trace: cannot read \(path): \((error as? InputError)?.message ?? "read failed")\n")
+    }
+
+    /// A usage problem in `analyze` options, as fixed text.
+    struct UsageProblem: Error {
+        let message: String
+        init(_ message: String) { self.message = message }
     }
 
     static func runAnalyze(_ arguments: [String], readFile: (String) throws -> String) -> CommandResult {
-        let allowed: Set<String> = ["--mac", "--phone", "--offset", "--end", "--variant", "--lifecycle", "--format"]
-        var values: [String: String] = [:]
-        var i = 0
-        while i < arguments.count {
-            var name = arguments[i]
-            var value: String?
-            if name.hasPrefix("--"), let equals = name.firstIndex(of: "=") {
-                value = String(name[name.index(after: equals)...])
-                name = String(name[..<equals])
-            }
-            guard allowed.contains(name) else { return usageError("unknown option \(name)") }
-            if value == nil {
-                guard i + 1 < arguments.count, !arguments[i + 1].hasPrefix("--") else {
-                    return usageError("\(name) needs a value")
+        do {
+            let allowed: Set<String> = ["--mac", "--phone", "--offset", "--end", "--variant", "--lifecycle", "--format"]
+            var values: [String: String] = [:]
+            var i = 0
+            while i < arguments.count {
+                var name = arguments[i]
+                var value: String?
+                if name.hasPrefix("--"), let equals = name.firstIndex(of: "=") {
+                    value = String(name[name.index(after: equals)...])
+                    name = String(name[..<equals])
                 }
-                value = arguments[i + 1]
-                i += 2
-            } else {
+                guard allowed.contains(name) else { throw UsageProblem("unknown option \(name)") }
+                if value == nil {
+                    guard i + 1 < arguments.count, !arguments[i + 1].hasPrefix("--") else { throw UsageProblem("\(name) needs a value") }
+                    i += 1
+                    value = arguments[i]
+                }
                 i += 1
+                guard values[name] == nil else { throw UsageProblem("\(name) given more than once") }
+                guard let v = value, !v.isEmpty else { throw UsageProblem("\(name) needs a value") }
+                values[name] = v
             }
-            guard values[name] == nil else { return usageError("\(name) given more than once") }
-            guard let v = value, !v.isEmpty else { return usageError("\(name) needs a value") }
-            values[name] = v
-        }
-        guard let macPath = values["--mac"] else { return usageError("--mac FILE is required") }
-        guard let phonePath = values["--phone"] else { return usageError("--phone FILE is required") }
-        guard macPath != phonePath else { return usageError("--mac and --phone name the same file") }
-
-        var offset: Double?
-        if let text = values["--offset"] {
-            guard let v = Double(text), v.isFinite else { return usageError("--offset needs a number of seconds") }
-            offset = v
-        }
-        var end: Double?
-        if let text = values["--end"] {
-            guard let v = Double(text), v.isFinite, v >= 0 else { return usageError("--end needs a number of seconds, 0 or more") }
-            end = v
-        }
-        var variant: RecoveryExperiment.Strategy?
-        if let name = values["--variant"] {
-            guard let v = TraceReport.variant(named: name) else {
-                return usageError("--variant must be one of \(variantNames)")
+            guard let macPath = values["--mac"] else { throw UsageProblem("--mac FILE is required") }
+            guard let phonePath = values["--phone"] else { throw UsageProblem("--phone FILE is required") }
+            guard macPath != phonePath else { throw UsageProblem("--mac and --phone name the same file") }
+            // The value of option `name` read by `parse`, nil when not given, or `problem`.
+            func option<T>(_ name: String, _ problem: String, _ parse: (String) -> T?) throws -> T? {
+                guard let text = values[name] else { return nil }
+                guard let value = parse(text) else { throw UsageProblem(problem) }
+                return value
             }
-            variant = v
-        }
-        var lifecycle: RecoveryExperiment.Lifecycle?
-        if let name = values["--lifecycle"] {
-            guard let l = RecoveryExperiment.Lifecycle(rawValue: name) else {
-                return usageError("--lifecycle must be one of \(lifecycleNames)")
+            let offset: Double? = try option("--offset", "--offset needs a number of seconds") { (text: String) -> Double? in
+                Double(text).flatMap { $0.isFinite ? $0 : nil }
             }
-            lifecycle = l
-        }
-        let format = values["--format"] ?? "markdown"
-        guard ["markdown", "csv", "flowcsv"].contains(format) else {
-            return usageError("--format must be markdown, csv or flowcsv")
-        }
+            let end: Double? = try option("--end", "--end needs a number of seconds, 0 or more") { (text: String) -> Double? in
+                Double(text).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            }
+            let variant = try option("--variant", "--variant must be one of \(variantNames)", TraceReport.variant(named:))
+            let lifecycle = try option("--lifecycle", "--lifecycle must be one of \(lifecycleNames)",
+                                       RecoveryExperiment.Lifecycle.init(rawValue:))
+            let writers: [String: (Trial) -> String] = ["markdown": markdown, "csv": csv, "flowcsv": flowCSV]
+            let write: (Trial) -> String = try option("--format", "--format must be markdown, csv or flowcsv") { writers[$0] } ?? markdown
 
-        let macText: String
-        let phoneText: String
-        do { macText = try readFile(macPath) } catch { return readError(macPath, error) }
-        do { phoneText = try readFile(phonePath) } catch { return readError(phonePath, error) }
+            let macText: String, phoneText: String
+            do { macText = try readFile(macPath) } catch { return readError(macPath, error) }
+            do { phoneText = try readFile(phonePath) } catch { return readError(phonePath, error) }
 
-        let trial = analyzeTrial(clientJSONLines: macText, gatewayJSONLines: phoneText, variant: variant,
-                                 lifecycle: lifecycle, offset: offset, observationEnd: end)
-        guard trial.hasClientEntries else {
-            return CommandResult(exitCode: ExitCode.dataError, standardOutput: "",
-                                 standardError: "topspot-trace: the Mac trace has no usable entries (\(trial.client.lines) lines: \(trial.client.rejected) refused, \(trial.client.malformed) malformed)\n")
+            let trial = analyzeTrial(clientJSONLines: macText, gatewayJSONLines: phoneText, variant: variant,
+                                     lifecycle: lifecycle, offset: offset, observationEnd: end)
+            guard trial.hasClientEntries else {
+                return failure(ExitCode.dataError, "topspot-trace: the Mac trace has no usable entries (\(trial.client.lines) lines: \(trial.client.rejected) refused, \(trial.client.malformed) malformed)\n")
+            }
+            let refused = trial.client.rejected + (trial.gateway?.rejected ?? 0)
+            let warnings: String = (refused > 0 ? "topspot-trace: warning: \(refused) trace \(refused == 1 ? "line was" : "lines were") refused as possibly sensitive; see the report\n" : "")
+                + (trial.offsetSource == .unaligned ? "topspot-trace: warning: no shared dataLinkReady event; the Mac trace was analyzed alone\n" : "")
+            return CommandResult(exitCode: ExitCode.success, standardOutput: write(trial), standardError: warnings)
+        } catch {
+            return usageError((error as? UsageProblem)?.message ?? "invalid arguments")
         }
-        var warnings: [String] = []
-        let refused = trial.client.rejected + (trial.gateway?.rejected ?? 0)
-        if refused > 0 {
-            warnings.append("topspot-trace: warning: \(refused) trace \(refused == 1 ? "line was" : "lines were") refused as possibly sensitive; see the report\n")
-        }
-        if trial.offsetSource == .unaligned {
-            warnings.append("topspot-trace: warning: no shared dataLinkReady event; the Mac trace was analyzed alone\n")
-        }
-        let output: String
-        switch format {
-        case "csv": output = csv(trial)
-        case "flowcsv": output = flowCSV(trial)
-        default: output = markdown(trial)
-        }
-        return CommandResult(exitCode: ExitCode.success, standardOutput: output, standardError: warnings.joined())
     }
 
     static func runSummarize(_ arguments: [String], readFile: (String) throws -> String) -> CommandResult {
@@ -1219,12 +1083,9 @@ public enum TraceReport {
             do { text = try readFile(path) } catch { return readError(path, error) }
             do {
                 records.append(try parseCSV(text))
-            } catch let error as CSVError {
-                return CommandResult(exitCode: ExitCode.dataError, standardOutput: "",
-                                     standardError: "topspot-trace: \(path) line \(error.line): \(error.problem)\n")
             } catch {
-                return CommandResult(exitCode: ExitCode.dataError, standardOutput: "",
-                                     standardError: "topspot-trace: \(path): unreadable CSV\n")
+                let problem = (error as? CSVError).map { " line \($0.line): \($0.problem)" } ?? ": unreadable CSV"
+                return failure(ExitCode.dataError, "topspot-trace: \(path)\(problem)\n")
             }
         }
         return CommandResult(exitCode: ExitCode.success, standardOutput: summaryMarkdown(pool(records)), standardError: "")

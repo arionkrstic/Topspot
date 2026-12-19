@@ -88,6 +88,19 @@ func codecCase(size: Int) throws {
     row("codec encode+decode", "\(size) B", result)
 }
 
+/// NoiseTransport alone, without record framing: `seal` only, or `seal` then `open`, one message
+/// per round. Against the codec rows this splits a record's cost into sealing, opening and framing.
+func noiseCase(size: Int, opening: Bool) throws {
+    var (client, gateway) = try linkPair()
+    let payload = pattern(size)
+    let result = try run {
+        let sealed = try client.seal(payload)
+        if opening, try gateway.open(sealed).count != size { throw BenchFailure("noise lost bytes") }
+        return (size, 1)
+    }
+    row(opening ? "noise seal+open" : "noise seal", "\(size) B", result)
+}
+
 /// SecureStreamSession end to end: handshake once, then send and receive `size` bytes per
 /// round, delivered in reads of `readSize` bytes (0: the whole output in one read).
 func streamCase(size: Int, readSize: Int) throws {
@@ -176,6 +189,13 @@ do {
     print("topspot-bench · \(String(format: "%.2f", secondsPerCase)) s per case · records/s counts sealed records or BLE fragments")
     print(pad("case", 28) + pad("size", 12) + pad("records", 12, right: true)
           + pad("records/s", 14, right: true) + pad("MB/s", 12, right: true))
+    // An empty round: what `run` itself costs per round (clock read, loop), to subtract from small records.
+    let overhead = try run { (0, 1) }
+    row("timer overhead", "-", overhead)
+    for size in [64, SealedRecordCodec.maximumPlaintext] {
+        try noiseCase(size: size, opening: false)
+        try noiseCase(size: size, opening: true)
+    }
     for size in [64, 1024, 16 * 1024, SealedRecordCodec.maximumPlaintext] { try codecCase(size: size) }
     for (size, read) in [(1024, 0), (64 * 1024, 0), (64 * 1024, 1448), (256 * 1024, 16 * 1024)] {
         try streamCase(size: size, readSize: read)

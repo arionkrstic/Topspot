@@ -19,21 +19,14 @@ func readInput(_ path: String) throws -> String {
     }
     defer { try? handle.close() }
     let data: Data
-    do {
-        data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
-    } catch {
-        throw TraceReport.InputError("read failed")
-    }
+    do { data = try handle.read(upToCount: maximumBytes + 1) ?? Data() } catch { throw TraceReport.InputError("read failed") }
     guard data.count <= maximumBytes else { throw TraceReport.InputError("larger than 64 MiB") }
     guard let text = String(data: data, encoding: .utf8) else { throw TraceReport.InputError("not UTF-8 text") }
     return text
 }
 
 let result = TraceReport.run(arguments: Array(CommandLine.arguments.dropFirst()), readFile: readInput)
-if !result.standardOutput.isEmpty {
-    FileHandle.standardOutput.write(Data(result.standardOutput.utf8))
-}
-if !result.standardError.isEmpty {
-    FileHandle.standardError.write(Data(result.standardError.utf8))
+for (text, handle) in [(result.standardOutput, FileHandle.standardOutput), (result.standardError, FileHandle.standardError)] where !text.isEmpty {
+    handle.write(Data(text.utf8))
 }
 exit(result.exitCode)

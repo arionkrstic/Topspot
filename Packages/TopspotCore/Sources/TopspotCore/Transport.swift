@@ -1,16 +1,11 @@
 /// How proxy data moves. Control always uses Bluetooth LE; these name data paths only.
 public enum TransportKind: String, Codable, CaseIterable, Hashable, Sendable {
-    case bluetooth
-    case peerWiFi
-    case usb
+    case bluetooth, peerWiFi, usb
 }
 
 /// The user's data-plane selection. None of these disables BLE control.
 public enum DataMode: String, Codable, CaseIterable, Hashable, Sendable {
-    case auto
-    case bluetoothOnly
-    case peerWiFiOnly
-    case usbOnly
+    case auto, bluetoothOnly, peerWiFiOnly, usbOnly
 
     /// Transports a mode may carry data on: exactly those in `preference`. Auto never includes
     /// USB: a cable is used only when the user selects it, never because it is attached for charging.
@@ -52,20 +47,14 @@ public enum TransportResolver {
                               usbAttached: Bool,
                               excluding: Set<TransportKind> = []) -> Result<TransportKind, TransportResolverError> {
         let localAllowed = mode.allowedTransports.intersection(local)
-        if localAllowed.isEmpty {
-            return .failure(TransportResolverError(.notSupportedLocally(mode)))
-        }
         let both = localAllowed.intersection(peer)
-        if both.isEmpty {
-            return .failure(TransportResolverError(.notSupportedByPeer(mode)))
+        guard !localAllowed.isEmpty else { return .failure(TransportResolverError(.notSupportedLocally(mode))) }
+        guard !both.isEmpty else { return .failure(TransportResolverError(.notSupportedByPeer(mode))) }
+        guard mode != .usbOnly || usbAttached else { return .failure(TransportResolverError(.cableNotAttached)) }
+        guard let kind = mode.preference.first(where: { both.contains($0) && !excluding.contains($0) }) else {
+            return .failure(TransportResolverError(.allCandidatesFailed(mode)))
         }
-        if mode == .usbOnly && !usbAttached {
-            return .failure(TransportResolverError(.cableNotAttached))
-        }
-        for kind in mode.preference where both.contains(kind) && !excluding.contains(kind) {
-            return .success(kind)
-        }
-        return .failure(TransportResolverError(.allCandidatesFailed(mode)))
+        return .success(kind)
     }
 }
 

@@ -142,15 +142,13 @@ public struct RecoverySettings: Codable, Equatable, Hashable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .version, in: container,
                                                    debugDescription: "unsupported recovery settings version")
         }
-        if let seconds = try container.decodeIfPresent(Int.self, forKey: .heartbeatSeconds) {
-            guard let heartbeat = RecoveryExperiment.Heartbeat(rawValue: seconds) else {
-                throw DecodingError.dataCorruptedError(forKey: .heartbeatSeconds, in: container,
-                                                       debugDescription: "heartbeat interval is not a trial value")
-            }
-            self.heartbeat = heartbeat
-        } else {
-            self.heartbeat = nil
+        let seconds = try container.decodeIfPresent(Int.self, forKey: .heartbeatSeconds)
+        let heartbeat = seconds.flatMap(RecoveryExperiment.Heartbeat.init(rawValue:))
+        guard (seconds == nil) == (heartbeat == nil) else {
+            throw DecodingError.dataCorruptedError(forKey: .heartbeatSeconds, in: container,
+                                                   debugDescription: "heartbeat interval is not a trial value")
         }
+        self.heartbeat = heartbeat
         recreateListenerOnConfirmedFailure = try container.decodeIfPresent(Bool.self, forKey: .listener) ?? false
         selectiveRediscovery = try container.decodeIfPresent(Bool.self, forKey: .rediscovery) ?? false
         bleTriggeredReconnection = try container.decodeIfPresent(Bool.self, forKey: .bleTrigger) ?? false

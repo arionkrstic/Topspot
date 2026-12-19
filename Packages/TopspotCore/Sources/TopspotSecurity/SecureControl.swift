@@ -48,6 +48,15 @@ enum SecureEnvelope: UInt8 {
 
 public let topspotPrologue = Data("topspot-v1".utf8)
 
+extension NoiseTransport {
+    /// `[sealed][Noise message]`, sealed straight after the kind byte instead of concatenated.
+    mutating func sealedEnvelope(_ controlBytes: Data) throws -> Data {
+        var envelope = Data([SecureEnvelope.sealed.rawValue])
+        try seal(controlBytes, appendingTo: &envelope)
+        return envelope
+    }
+}
+
 /// The Mac's encrypted control channel to one paired iPhone.
 public struct SecureControlInitiator {
     public let peer: PeerID
@@ -92,7 +101,7 @@ public struct SecureControlInitiator {
         guard let kindByte = bytes.first, let kind = SecureEnvelope(rawValue: kindByte) else {
             throw SecureControlError.unexpectedMessage
         }
-        let body = Data(bytes.dropFirst())
+        let body = bytes.dropFirst() // A view; the handshake and open read slices in place.
         switch (kind, transport) {
         case (.handshakeSecond, nil):
             do {
@@ -112,7 +121,7 @@ public struct SecureControlInitiator {
     public mutating func seal(_ controlBytes: Data) throws -> Data {
         guard !isRevoked else { throw SecureControlError.revoked }
         guard transport != nil else { throw SecureControlError.notEstablished }
-        return Data([SecureEnvelope.sealed.rawValue]) + (try transport!.seal(controlBytes))
+        return try transport!.sealedEnvelope(controlBytes)
     }
 }
 
@@ -162,7 +171,7 @@ public struct SecureControlResponder {
         guard let kindByte = bytes.first, let kind = SecureEnvelope(rawValue: kindByte) else {
             throw SecureControlError.unexpectedMessage
         }
-        let body = Data(bytes.dropFirst())
+        let body = bytes.dropFirst() // A view; the handshake and open read slices in place.
         switch (kind, transport) {
         case (.handshakeFirst, nil):
             for key in pairedKeys {
@@ -186,6 +195,6 @@ public struct SecureControlResponder {
     public mutating func seal(_ controlBytes: Data) throws -> Data {
         guard !isRevoked else { throw SecureControlError.revoked }
         guard transport != nil else { throw SecureControlError.notEstablished }
-        return Data([SecureEnvelope.sealed.rawValue]) + (try transport!.seal(controlBytes))
+        return try transport!.sealedEnvelope(controlBytes)
     }
 }

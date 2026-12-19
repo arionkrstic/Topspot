@@ -26,8 +26,7 @@ public enum TraceAnalysis {
     // MARK: - Types
 
     public enum Side: String, Equatable, Sendable {
-        case client
-        case gateway
+        case client, gateway
     }
 
     /// One trace, parsed. Entries are sorted by time; lines with equal times keep file order.
@@ -174,15 +173,13 @@ public enum TraceAnalysis {
     /// Merges both traces onto the client timeline. Equal times order client before
     /// gateway, then file order.
     public static func align(client: ParsedTrace, gateway: ParsedTrace?, gatewayOffset: Double) -> [AlignedEntry] {
-        var merged: [(time: Double, side: Int, index: Int, entry: AlignedEntry)] = []
-        for (index, entry) in client.entries.enumerated() {
-            merged.append((time: entry.t, side: 0, index: index, entry: AlignedEntry(time: entry.t, side: .client, entry: entry)))
+        // Sort key: time, then client (0) before gateway (1), then file order.
+        var merged: [(time: Double, side: Int, index: Int, entry: AlignedEntry)] = client.entries.enumerated().map {
+            (time: $0.element.t, side: 0, index: $0.offset, entry: AlignedEntry(time: $0.element.t, side: .client, entry: $0.element))
         }
-        if let gateway = gateway {
-            for (index, entry) in gateway.entries.enumerated() {
-                let time = entry.t + gatewayOffset
-                merged.append((time: time, side: 1, index: index, entry: AlignedEntry(time: time, side: .gateway, entry: entry)))
-            }
+        for (index, entry) in (gateway?.entries ?? []).enumerated() {
+            let time = entry.t + gatewayOffset
+            merged.append((time: time, side: 1, index: index, entry: AlignedEntry(time: time, side: .gateway, entry: entry)))
         }
         merged.sort { ($0.time, $0.side, $0.index) < ($1.time, $1.side, $1.index) }
         return merged.map { $0.entry }
@@ -280,30 +277,24 @@ public enum TraceAnalysis {
         var onlineSince: Double?
         var outageStart: Double?
         var raw: [(start: Double, end: Double, reason: OutageEnd)] = []
+        func closeOutage(at t: Double, _ reason: OutageEnd) {
+            if let s = outageStart { raw.append((start: s, end: t, reason: reason)) }
+            outageStart = nil
+        }
         for entry in client.entries where entry.kind == "status" && entry.t <= end {
-            switch statusClass(entry.value) {
-            case .online:
+            let status = statusClass(entry.value)
+            if status == .online {
                 if onlineSince == nil { onlineSince = entry.t }
-                if let s = outageStart {
-                    raw.append((start: s, end: entry.t, reason: .recovered))
-                    outageStart = nil
-                }
-            case .notOnline:
-                if let since = onlineSince {
-                    online += entry.t - since
-                    onlineSince = nil
-                    outageStart = entry.t
-                }
-            case .stopped:
-                if let since = onlineSince {
-                    online += entry.t - since
-                    onlineSince = nil
-                }
-                if let s = outageStart {
-                    raw.append((start: s, end: entry.t, reason: .stoppedByUser))
-                    outageStart = nil
-                }
+                closeOutage(at: entry.t, .recovered)
+                continue
             }
+            // Not online, or stopped: close the online stretch; only a loss starts an outage.
+            if let since = onlineSince {
+                online += entry.t - since
+                onlineSince = nil
+                if status == .notOnline { outageStart = entry.t }
+            }
+            if status == .stopped { closeOutage(at: entry.t, .stoppedByUser) }
         }
         if let since = onlineSince { online += end - since }
         if let s = outageStart { raw.append((start: s, end: end, reason: .observationEnded)) }
@@ -313,38 +304,23 @@ public enum TraceAnalysis {
         for (i, o) in raw.enumerated() {
             var windowStart = o.start - options.failureLookback
             if i > 0 { windowStart = max(windowStart, raw[i - 1].end) }
+            // Every layer seen failing at the earliest indicator's time.
             var earliest: AlignedEntry?
             var layers: Set<FailureLayer> = []
             for item in timeline where item.time >= windowStart && item.time <= o.end {
                 guard let layer = failureLayer(of: item.entry) else { continue }
-                if let e = earliest {
-                    if item.time > e.time { break }
-                    layers.insert(layer)
-                } else {
-                    earliest = item
-                    layers.insert(layer)
-                }
+                if let e = earliest, item.time > e.time { break }
+                if earliest == nil { earliest = item }
+                layers.insert(layer)
             }
-            let layer: FailureLayer
-            if earliest == nil {
-                layer = .unknown
-            } else if layers.count > 1 {
-                layer = .ambiguous
-            } else {
-                layer = layers.first ?? .unknown
-            }
+            let layer: FailureLayer = layers.count > 1 ? .ambiguous : layers.first ?? .unknown
 
             let lifecycle = timeline.last(where: { $0.side == .gateway && $0.entry.kind == "lifecycle" && $0.time <= o.start })?.entry.value
 
-            var firstData: Double?
-            if o.reason == .recovered {
-                let limit = i + 1 < raw.count ? raw[i + 1].start : end
-                if let hit = timeline.first(where: { item in
-                    item.time >= o.end && item.time <= limit && isDataEvent(item.entry, kinds: options.firstDataKinds)
-                }) {
-                    firstData = hit.time - o.end
-                }
-            }
+            let limit = i + 1 < raw.count ? raw[i + 1].start : end
+            let firstData = o.reason != .recovered ? nil : timeline.first { item in
+                item.time >= o.end && item.time <= limit && isDataEvent(item.entry, kinds: options.firstDataKinds)
+            }.map { $0.time - o.end }
 
             outages.append(Outage(start: o.start, end: o.end, endReason: o.reason, firstFailure: layer,
                                   firstFailureEvent: earliest, timeToFirstData: firstData,
@@ -354,9 +330,7 @@ public enum TraceAnalysis {
     }
 
     static func isDataEvent(_ entry: TraceEntry, kinds: Set<String>) -> Bool {
-        guard kinds.contains(entry.kind) else { return false }
-        if entry.kind == "resume" { return (Int(entry.value) ?? 0) > 0 }
-        return true
+        kinds.contains(entry.kind) && (entry.kind != "resume" || (Int(entry.value) ?? 0) > 0)
     }
 }
 
@@ -623,10 +597,7 @@ extension TraceAnalysis {
         var runs: [BLEFlowRun] = []
         var i = 1
         while i < points.count {
-            guard deltas[i].moved else {
-                i += 1
-                continue
-            }
+            guard deltas[i].moved else { i += 1; continue }
             let first = i
             while i + 1 < points.count && deltas[i + 1].moved { i += 1 }
             runs.append(makeRun(points: points, deltas: deltas, first: first, last: i))

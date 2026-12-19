@@ -119,9 +119,9 @@ public struct SealedRecordCodec {
 
     /// `encode(_:)` appended to `output`, for a caller that keeps one outgoing buffer
     /// (`SecureStreamSession`). Records are sealed in place: the buffer is sized once, each
-    /// plaintext chunk is a view of `plaintext`, and the length prefix is written in front of
-    /// the sealed bytes, so a record costs no intermediate `Data`. If it throws, `output` is
-    /// left exactly as it was.
+    /// plaintext chunk is a view of `plaintext`, and the length prefix (chunk plus tag, known
+    /// before sealing) goes in first, so a record costs no intermediate `Data`. If it throws,
+    /// `output` is left exactly as it was.
     mutating func encode(_ plaintext: Data, appendingTo output: inout Data) throws {
         let mark = output.endIndex
         let records = max(1, (plaintext.count + Self.maximumPlaintext - 1) / Self.maximumPlaintext)
@@ -130,13 +130,10 @@ public struct SealedRecordCodec {
             var offset = plaintext.startIndex
             repeat {
                 let end = plaintext.index(offset, offsetBy: min(Self.maximumPlaintext, plaintext.endIndex - offset))
-                let lengthAt = output.endIndex
-                output.append(UInt8(0))
-                output.append(UInt8(0))
+                let sealed = end - offset + NoiseKK.tagLength
+                output.append(UInt8(sealed >> 8))
+                output.append(UInt8(sealed & 0xFF))
                 try link.seal(plaintext[offset..<end], appendingTo: &output)
-                let sealed = output.endIndex - lengthAt - 2
-                output[lengthAt] = UInt8(sealed >> 8)
-                output[lengthAt + 1] = UInt8(sealed & 0xFF)
                 offset = end
             } while offset < plaintext.endIndex
         } catch {
@@ -163,7 +160,10 @@ public struct SealedRecordCodec {
     /// only the unparsed tail (less than one record) is kept, once per call. Each received
     /// byte is therefore copied at most once into `buffer` and once out of it, instead of the
     /// whole remainder being copied again after every record (O(n) per call, not O(n²)).
-    /// A read that starts on a record boundary is parsed straight from `bytes`.
+    /// A read that starts on a record boundary is parsed straight from `bytes`. A kept tail is
+    /// sized for its whole record (declared length, capped at `maximumBuffered`), so the reads
+    /// that complete it append in place: a 64 KiB record in 1448-byte reads used to regrow the
+    /// buffer nine times, moving up to about three times the record.
     private mutating func decodeRecords(_ bytes: Data) throws -> [Data] {
         guard buffer.count + bytes.count <= maximumBuffered else { throw NoiseError.messageTooLarge }
         let fromBuffer = !buffer.isEmpty
@@ -171,19 +171,22 @@ public struct SealedRecordCodec {
         let pending = fromBuffer ? buffer : bytes
         var cursor = pending.startIndex
         var records: [Data] = []
+        var needed = 0
         while pending.endIndex - cursor >= 2 {
             let length = Int(pending[cursor]) << 8 | Int(pending[cursor + 1])
             guard length >= 16 else { throw NoiseError.invalidMessage }
-            guard pending.endIndex - cursor >= 2 + length else { break }
-            let next = cursor + 2 + length
-            records.append(try link.open(pending[(cursor + 2)..<next]))
-            cursor = next
+            needed = 2 + length
+            guard pending.endIndex - cursor >= needed else { break }
+            records.append(try link.open(pending[(cursor + 2)..<(cursor + needed)]))
+            cursor += needed
+            needed = 0
         }
         if cursor == pending.endIndex {
             buffer = Data()
         } else if cursor != pending.startIndex || !fromBuffer {
             // A fresh copy of the tail alone: never retains the caller's buffer or parsed records.
-            buffer = Data(pending[cursor...])
+            buffer = Data(capacity: max(pending.endIndex - cursor, min(needed, maximumBuffered)))
+            buffer.append(pending[cursor...])
         }
         // Otherwise nothing was parsed and `buffer` already holds exactly `pending`.
         return records

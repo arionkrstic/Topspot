@@ -34,9 +34,15 @@ import TopspotCore
 /// `negotiateCredit(sealed:)` from the gateway's capability advert, seals the grants this end
 /// owes through `sealCredit`, and passes opened grants to `receiveSealedCredit(_:)`.
 ///
+/// Radio use (P2.4, docs/RADIO.md): one scan, filtered by the Topspot service and without
+/// duplicates, runs only between `startScanning()` and the next `stopScanning()`, `connect(_:)`
+/// or `disconnect()`; fragments are sized to `maximumWriteValueLength(for: .withoutResponse)`
+/// read once both notifications are on, when the MTU exchange is over.
+///
 /// Status: written against the public CoreBluetooth API; not yet compiled on an Apple SDK.
-/// The `BLEFlowEndpoint` wiring, the sealed-credit plumbing and the B2.4 room check, data cut
-/// and quiet-disconnect changes are not yet compiled either.
+/// The `BLEFlowEndpoint` wiring, the sealed-credit plumbing, the B2.4 room check, data cut
+/// and quiet-disconnect changes and the P2.4 scan and write-length changes are not yet compiled
+/// either.
 public final class ControlCentral: NSObject {
     public var onAvailability: ((BluetoothAvailability) -> Void)?
     /// A gateway advertising the Topspot service was seen. Identity is not yet proven.
@@ -75,6 +81,9 @@ public final class ControlCentral: NSObject {
     /// nor reset a newer link of the same gateway. A `didConnect` for the identifier clears its
     /// count, because callbacks arrive in order and an owed one would have come first.
     private var owedQuietDisconnects: [UUID: Int] = [:]
+    /// The app asked for a scan and has not since stopped it or started a connection, so a scan
+    /// asked for while Bluetooth is off starts when it comes on (P2.4).
+    private var wantsScan = false
     let clock: () -> TimeInterval
 
     /// - Parameter restoreIdentifier: enables CoreBluetooth state restoration where supported.
@@ -89,17 +98,23 @@ public final class ControlCentral: NSObject {
         manager = CBCentralManager(delegate: self, queue: queue, options: options)
     }
 
+    /// Scans for gateways advertising the Topspot service, each reported once (no
+    /// `AllowDuplicates`), until `stopScanning()`, `connect(_:)` or `disconnect()`.
     public func startScanning() {
-        guard manager.state == .poweredOn else { return }
-        manager.scanForPeripherals(withServices: [TopspotGATT.service], options: nil)
+        wantsScan = true
+        scanIfWanted()
     }
 
-    public func stopScanning() { manager.stopScan() }
+    public func stopScanning() {
+        wantsScan = false
+        if manager.isScanning { manager.stopScan() }
+    }
 
-    /// Connects to a previously discovered or retrieved gateway, from a clean state. Starts a
-    /// new link generation: a link still current is ended quietly first.
+    /// Connects to a previously discovered or retrieved gateway, from a clean state, and stops
+    /// scanning. Starts a new link generation: a link still current is ended quietly first.
     public func connect(_ identifier: UUID) {
         guard let target = manager.retrievePeripherals(withIdentifiers: [identifier]).first else { return }
+        stopScanning()
         if let current = peripheral { endQuietly(current) }
         resetLink()
         peripheral = target
@@ -111,8 +126,10 @@ public final class ControlCentral: NSObject {
     /// Ends the current link without reporting it: call it when the app has already declared
     /// control lost, or wants no report (pairing ended, a fallback to scanning). The link's
     /// later `didDisconnect` is consumed, so it neither fires `onLinkLost` (a second control
-    /// loss) nor resets a newer `connect(_:)` to the same gateway.
+    /// loss) nor resets a newer `connect(_:)` to the same gateway. Also stops a scan, so a
+    /// session ended while still looking for its gateway leaves the radio idle (P2.4).
     public func disconnect() {
+        stopScanning()
         if let peripheral { endQuietly(peripheral) }
         peripheral = nil
         lossReported = true
@@ -179,6 +196,11 @@ public final class ControlCentral: NSObject {
     /// A grant the control session opened (`BLECreditGrant.isGrant`). A violation fails the
     /// flow and is reported through `onProtocolError`.
     public func receiveSealedCredit(_ plaintext: Data) { linkReceiveSealedCredit(plaintext) }
+
+    private func scanIfWanted() {
+        guard wantsScan, manager.state == .poweredOn else { return }
+        manager.scanForPeripherals(withServices: [TopspotGATT.service], options: nil)
+    }
 
     private func resetLink() {
         characteristics = [:]
@@ -254,6 +276,7 @@ extension ControlCentral: CBCentralManagerDelegate {
             owedQuietDisconnects.removeAll()
             if let peripheral { linkLost(peripheral, nil) }
         }
+        scanIfWanted()
         onAvailability?(BluetoothAvailability(central.state))
     }
 
@@ -330,11 +353,7 @@ extension ControlCentral: CBPeripheralDelegate {
             characteristics[channel] = characteristic
             peripheral.setNotifyValue(true, for: characteristic)
         }
-        guard characteristics.count == BLEChannel.allCases.count else {
-            manager.cancelPeripheralConnection(peripheral)
-            return
-        }
-        flow.updateMaximumWriteLength(peripheral.maximumWriteValueLength(for: .withoutResponse))
+        if characteristics.count != BLEChannel.allCases.count { manager.cancelPeripheralConnection(peripheral) }
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
@@ -342,6 +361,9 @@ extension ControlCentral: CBPeripheralDelegate {
         let subscribed = characteristics.values.filter(\.isNotifying).count
         if error == nil, subscribed == BLEChannel.allCases.count, !linkReady {
             linkReady = true
+            // Read here rather than at discovery: the MTU exchange is over by now, and nothing
+            // has been written yet (P2.4).
+            flow.updateMaximumWriteLength(peripheral.maximumWriteValueLength(for: .withoutResponse))
             onLinkReady?(peripheral.identifier)
             pump()
         }

@@ -35,24 +35,19 @@ public struct PairingLedger: Codable, Equatable, Sendable {
     static let maximumEncodedSize = 4096
     static let maximumLockoutCount = 64
 
-    public private(set) var format: Int
+    // Every field is decoded from a saved ledger; the defaults are only for `init()`.
+    public private(set) var format = PairingLedger.currentFormat
     /// Failures inside the current span, oldest first.
-    public private(set) var failures: [TimeInterval]
+    public private(set) var failures: [TimeInterval] = []
     /// End of the latest lockout. Kept after it passes, for escalation decay.
     public private(set) var lockedUntil: TimeInterval?
     /// Lockouts that count towards escalation.
-    public private(set) var lockoutCount: Int
+    public private(set) var lockoutCount = 0
     /// The latest time the ledger was given.
     public private(set) var lastSeen: TimeInterval?
 
     /// An empty ledger, for a device that has never paired.
-    public init() {
-        format = Self.currentFormat
-        failures = []
-        lockedUntil = nil
-        lockoutCount = 0
-        lastSeen = nil
-    }
+    public init() {}
 
     /// What a missing, unreadable or corrupt ledger becomes: pairing locked for
     /// `policy.failSafeLockout`, counted as one lockout for escalation.

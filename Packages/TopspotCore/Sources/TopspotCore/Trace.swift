@@ -303,15 +303,11 @@ public struct BLEFlowTraceGate: Equatable, Sendable {
 
     /// Forget the last recorded sample, for example when the BLE link closes.
     public mutating func reset() {
-        lastRecorded = nil
-        lastRecordedAt = nil
-        closed = false
+        (lastRecorded, lastRecordedAt, closed) = (nil, nil, false)
     }
 
     private mutating func mark(_ sample: BLEFlowSample, now: TimeInterval, closing: Bool) -> Bool {
-        lastRecorded = sample
-        lastRecordedAt = now
-        closed = closing
+        (lastRecorded, lastRecordedAt, closed) = (sample, now, closing)
         return true
     }
 }

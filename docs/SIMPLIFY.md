@@ -540,3 +540,98 @@ written once, so the total falls by only 10.
   this pass was written (send, flowMetrics, credit, cut/cancel/discard data, sendSealedControl,
   canQueueControl, markClientLossReported, BLEFlowTraceGate(interval:), RecoverySettings debug
   setting, SecureConnection send/close/acceptedPath).
+
+## P2.3 · Trace, report and pairing, second pass
+
+2026-12-19, worker AT. Scope: the trace, report, recovery, transport, status, resume, control
+message and pairing sources listed below, and `topspot-trace`. No test file was changed. The goal
+was fewer lines with byte-identical trace text, Markdown, CSV headers and rows, usage and error
+text, and wire or stored encodings. Nothing was compiled or run: the host has no Swift toolchain.
+
+### Line counts
+
+Counted with `wc -l` against the tree before this pass.
+
+| File | Before | After |
+|---|---|---|
+| TopspotCore/TraceReport.swift | 1232 | 1093 |
+| TopspotCore/TraceAnalysis.swift | 689 | 660 |
+| TopspotCore/Trace.swift | 317 | 313 |
+| TopspotCore/RecoveryExperiment.swift | 198 | 190 |
+| TopspotCore/RecoverySettings.swift | 250 | 248 |
+| TopspotCore/Transport.swift | 75 | 64 |
+| topspot-trace/main.swift | 39 | 32 |
+| TopspotSecurity/PairingLedger.swift | 155 | 150 |
+| TopspotSecurity/Pairing.swift | 169 | 169 |
+| 7 other in-scope sources (unchanged) | 825 | 825 |
+| **Sources in scope** | **3949** | **3744** (−205) |
+
+Unchanged: StatusPresentation, ResumeRecord, ControlMessage, PairingFlow, PairingMessage,
+DeviceStore and KeychainDeviceStore. Each is already one switch or one guard per rule, and
+KeychainDeviceStore has never been compiled on an Apple SDK.
+
+### What changed
+
+- **Report tables as data.** The 14 rows of the BLE flow table are one list of (label, value)
+  pairs mapped through one row format, instead of 14 `append` calls. `flowCSV` builds each `side`
+  and `run` row as one 22-field literal, and `csv` takes the four line counts from a new internal
+  `LineCounts.fields`. Run rates and `a / b` pairs share `rate` and `pair` between the Markdown
+  and the CSV, with `n/a` and the empty field still chosen at each call site.
+- **Markdown builders** (`markdown`, `flowMarkdown`, `summaryMarkdown`) gather consecutive lines
+  into single `out += [...]` lists. The Mac and iPhone refusal notes, the two pooled-row label
+  prefixes and the reliability sides are each built once from a small list.
+- **CSV reading.** `FieldReader` has one generic `parse(column, problem, reader)` and `label` (for
+  `unspecified`) in place of separate variant, lifecycle, offset-source and decimal readers, and
+  `lineCounts(_:)` reads both sets of four counts. `parseCSV` keeps the trial row as a
+  `TrialRecord` plus its stated counts, and one local `fail` names the line. Every check and its
+  order is unchanged, so each malformed file still fails at the same line with the same text.
+- **`csvFields`** walks characters once. A quote right after a closing quote reopens the quoted
+  section with a literal quote, which is exactly what the old lookahead for `""` did: the old
+  parser could never see a quote right after a closing one, because it had already taken it as
+  an escape. Broken quoting still returns nil in the same cases.
+- **`topspot-trace analyze` options.** Option scanning and value checks throw a fixed-text usage
+  problem that one `catch` turns into the same usage error. `--offset`, `--end`, `--variant`,
+  `--lifecycle` and `--format` go through one local `option` reader, in the same order as before,
+  and `--format` picks its writer from a table. Read errors, the data error and the two warnings
+  are unchanged text. `failure(_:_:)` builds every error result.
+- **`OffsetSource(token:)`** matches against the tokens of every source, so it accepts exactly what
+  `token` writes.
+- **`fixed`** scales by `Double(factor)`: the powers of ten up to 10^6 are exact, so the product is
+  the same as the old repeated multiplication. Zero padding is one `String(repeating:)`.
+- **Trace analysis.** The outage pass shares one `closeOutage` for recovered and stopped outages;
+  the earliest-failure scan, its layer verdict, first data after recovery and `isDataEvent` are
+  each one expression with the same results, including `unknown` with no indicator and
+  `ambiguous` for several layers at the earliest time.
+- **Recovery experiment.** `changedVariables` and `token` read one ordered list of (variable,
+  token part), so the five switches are listed once. `matrix` and `overnight` are single
+  `flatMap`s with the same trial order. `RecoverySettings` decodes the heartbeat through one
+  guard that still refuses any interval that is not a trial value.
+- **Smaller items.** `TransportResolver.choose` is four guards with the same check order.
+  `BLEFlowTraceGate` sets its three fields in one assignment. `PairingLedger` gives its fields
+  default values, so `init()` is empty; synthesized Codable still decodes every field, so a saved
+  ledger with a missing key is still corrupt and fails safe. The initiator and responder share
+  `PairingParsing.outcome`, which keeps the offer length check, the small-order checks on both
+  keys (gap 6) and the shared-secret check in one place. Simple enums list their cases on one
+  line in the same order, so `allCases` is unchanged. `topspot-trace/main.swift` writes its two
+  streams in one loop.
+
+### Unchanged on purpose
+
+- Every screening pattern, the safe-kind and safe-value checks, the CSV refusal of
+  sensitive-looking lines, the 1 % reliability rule, the D14 threshold and every Markdown, CSV and
+  usage string.
+- Pairing messages, the commitment order, the HMAC labels, the ledger's clock-rollback rule,
+  lockout escalation and fail-safe decoding.
+- Public initializers that tests or apps call.
+
+### Risks for the first build
+
+- Never compiled. Places most likely to need a small fix: the array of (label, closure) pairs in
+  `flowMarkdown`; generic `parse`/`label`/`option` taking failable initializers as functions
+  (`OffsetSource.init(token:)`, `Lifecycle.init(rawValue:)`); `try` at the start of ternaries
+  (`try cond ? nil : reader.lineCounts(14)`); tuple assignments such as
+  `(inQuotes, afterClosingQuote) = (false, true)`; the `[String: (Trial) -> String]` writer table
+  holding static methods; `TransportKind.allCases.map(OffsetSource.estimated)`.
+- The ledger relies on synthesized `Decodable` decoding `var` fields that have default values. It
+  does, but `PairingLedgerTests` should confirm that a ledger missing `failures` or `lockoutCount`
+  still fails safe.

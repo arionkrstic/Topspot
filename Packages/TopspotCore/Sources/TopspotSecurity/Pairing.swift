@@ -109,11 +109,9 @@ public struct PairingInitiator {
     /// Reads message 2 (the phone's offer) and returns message 3 (the reveal) plus the outcome.
     public mutating func reveal(after responderOffer: Data) throws -> (Data, PairingOutcome) {
         guard step == 1 else { throw PairingError.wrongState }
-        let (remoteEphemeral, remoteStatic) = try PairingParsing.parse(responderOffer)
-        guard let secret = X25519KeyCheck.sharedSecret(ephemeral, remoteEphemeral) else { throw PairingError.invalidMessage }
+        let outcome = try PairingParsing.outcome(ephemeral, remoteOffer: responderOffer,
+                                                 transcript: commitment + responderOffer + offer, role: .initiator)
         step = 2
-        let outcome = PairingOutcome(sharedSecret: secret, transcript: commitment + responderOffer + offer,
-                                     remoteStatic: remoteStatic, role: .initiator)
         return (offer, outcome)
     }
 }
@@ -145,25 +143,27 @@ public struct PairingResponder {
     public mutating func finish(reveal: Data) throws -> PairingOutcome {
         guard step == 1, let commitment else { throw PairingError.wrongState }
         guard TopspotPairing.commitment(reveal) == commitment else { throw PairingError.commitmentMismatch }
-        let (remoteEphemeral, remoteStatic) = try PairingParsing.parse(reveal)
-        guard let secret = X25519KeyCheck.sharedSecret(ephemeral, remoteEphemeral) else { throw PairingError.invalidMessage }
+        let outcome = try PairingParsing.outcome(ephemeral, remoteOffer: reveal,
+                                                 transcript: commitment + offer + reveal, role: .responder)
         step = 2
-        return PairingOutcome(sharedSecret: secret, transcript: commitment + offer + reveal,
-                              remoteStatic: remoteStatic, role: .responder)
+        return outcome
     }
 }
 
 enum PairingParsing {
-    /// Refuses small-order ephemeral and static keys (docs/SECURITY.md gap 6): a small-order
-    /// static key would otherwise be stored as a paired device.
-    static func parse(_ offer: Data) throws -> (Curve25519.KeyAgreement.PublicKey, Data) {
+    /// Parses the peer's offer, agrees on the ephemeral keys and derives the outcome. Refuses
+    /// small-order ephemeral and static keys (docs/SECURITY.md gap 6): a small-order static key
+    /// would otherwise be stored as a paired device.
+    static func outcome(_ ephemeral: Curve25519.KeyAgreement.PrivateKey, remoteOffer offer: Data, transcript: Data,
+                        role: NoiseKKHandshake.Role) throws -> PairingOutcome {
         guard offer.count == TopspotPairing.offerLength else { throw PairingError.invalidMessage }
         let bytes = [UInt8](offer)
         let k = TopspotPairing.keyLength
-        guard let ephemeral = X25519KeyCheck.publicKey(Data(bytes[0..<k])),
-              let staticKey = X25519KeyCheck.publicKey(Data(bytes[k..<(2 * k)])) else {
+        guard let remoteEphemeral = X25519KeyCheck.publicKey(Data(bytes[0..<k])),
+              let staticKey = X25519KeyCheck.publicKey(Data(bytes[k..<(2 * k)])),
+              let secret = X25519KeyCheck.sharedSecret(ephemeral, remoteEphemeral) else {
             throw PairingError.invalidMessage
         }
-        return (ephemeral, staticKey.rawRepresentation)
+        return PairingOutcome(sharedSecret: secret, transcript: transcript, remoteStatic: staticKey.rawRepresentation, role: role)
     }
 }

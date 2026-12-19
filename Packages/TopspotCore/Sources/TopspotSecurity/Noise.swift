@@ -102,9 +102,9 @@ struct CipherState {
         guard nonce < UInt64.max else { throw NoiseError.nonceExhausted }
         let box = try ChaChaPoly.seal(plaintext, using: key, nonce: try Self.nonce(nonce), authenticating: associated)
         nonce += 1
-        // Noise sends ciphertext then tag; both are views of the box, appended without a copy between.
-        output.append(box.ciphertext)
-        output.append(box.tag)
+        // `combined` is nonce, ciphertext, tag; Noise sends ciphertext then tag, which is its
+        // tail after the 12-byte nonce, appended in one copy.
+        output.append(box.combined.dropFirst(12))
     }
 
     /// On failure the nonce is not advanced, as the specification requires. `ciphertext` may
@@ -127,14 +127,11 @@ struct CipherState {
         }
     }
 
-    /// 32 bits of zeros followed by the little-endian 64-bit counter. Twelve bytes fit
-    /// `Data`'s inline storage, so building the nonce takes no heap allocation.
+    /// 32 bits of zeros followed by the little-endian 64-bit counter, built on the stack and
+    /// copied once into the nonce (no heap allocation, no per-byte writes).
     static func nonce(_ value: UInt64) throws -> ChaChaPoly.Nonce {
-        var bytes = Data(count: 12)
-        for index in 0..<8 {
-            bytes[4 + index] = UInt8(truncatingIfNeeded: value >> (8 * index))
-        }
-        return try ChaChaPoly.Nonce(data: bytes)
+        let words = (UInt32(0), UInt32(truncatingIfNeeded: value).littleEndian, UInt32(truncatingIfNeeded: value >> 32).littleEndian)
+        return try withUnsafeBytes(of: words) { try ChaChaPoly.Nonce(data: $0) }
     }
 }
 

@@ -23,9 +23,16 @@ import TopspotCore
 /// `ControlCentral`: `canQueueControl(byteCount:)`, `sendSealedControl(plaintextLength:seal:)`,
 /// `cutPendingData()`, `discardInboundData()` and `cancelPendingData()`.
 ///
+/// Radio use (P2.4, docs/RADIO.md): the service UUID alone is advertised, only while the app
+/// wants it (`startAdvertising()` until `stopAdvertising()` or `stop()`) and no client holds the
+/// link; advertising resumes when the client is dropped. State restoration restores the service
+/// but never re-arms advertising: a relaunched app is not serving until the user starts it.
+/// `prefersLowLatency` asks for fast or power-saving connection events for the client.
+///
 /// Status: written against the public CoreBluetooth API; not yet compiled on an Apple SDK.
-/// The `BLEFlowEndpoint` wiring, the sealed-credit plumbing and the B2.4 room check, data cut
-/// and quiet client loss are not yet compiled either.
+/// The `BLEFlowEndpoint` wiring, the sealed-credit plumbing, the B2.4 room check, data cut
+/// and quiet client loss and the P2.4 advertising and latency changes are not yet compiled
+/// either.
 /// Background advertising needs the `bluetooth-peripheral` background mode and is limited
 /// by iOS (service UUIDs move to an overflow area); measure before relying on it.
 public final class ControlPeripheral: NSObject {
@@ -54,7 +61,16 @@ public final class ControlPeripheral: NSObject {
     var flow = BLEFlowEndpoint(maximumWriteLength: BLEFragmenter.minimumWriteLength,
                                creditMode: .awaitingAuthentication)
     let clock: () -> TimeInterval
+    /// The app wants the gateway discoverable; advertising runs only while no client holds the link.
     private var wantsAdvertising = false
+
+    /// Connection events the current and later clients should get (P2.4): true asks for
+    /// `.low` latency (fast, for link setup and BLE data), false for `.high` (power-saving, for
+    /// control alone). Nil, the default, leaves the latency the Mac chose. Applied when a
+    /// client has subscribed to both characteristics and whenever it changes.
+    public var prefersLowLatency: Bool? {
+        didSet { if prefersLowLatency != oldValue { requestLatency() } }
+    }
 
     public init(queue: DispatchQueue, restoreIdentifier: String? = nil,
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -72,7 +88,7 @@ public final class ControlPeripheral: NSObject {
 
     public func stopAdvertising() {
         wantsAdvertising = false
-        manager.stopAdvertising()
+        publishIfReady()
     }
 
     /// Ends the gateway: stops advertising and forgets the client. Callers send a
@@ -156,15 +172,18 @@ public final class ControlPeripheral: NSObject {
     /// flow and is reported through `onProtocolError`.
     public func receiveSealedCredit(_ plaintext: Data) { linkReceiveSealedCredit(plaintext) }
 
+    /// Publishes the service and advertises while wanted and no client holds the link, and
+    /// stops advertising otherwise. One client at a time (X1 adds more), so an advertisement
+    /// during a session would only draw connections that are refused.
     private func publishIfReady() {
-        guard manager.state == .poweredOn, wantsAdvertising else { return }
+        guard manager.state == .poweredOn else { return }
+        guard wantsAdvertising, !isLinkOpen else { return manager.stopAdvertising() }
         if characteristics.isEmpty {
-            let control = CBMutableCharacteristic(type: TopspotGATT.control,
-                                                  properties: [.writeWithoutResponse, .notify],
-                                                  value: nil, permissions: [.writeable])
-            let data = CBMutableCharacteristic(type: TopspotGATT.data,
-                                               properties: [.writeWithoutResponse, .notify],
-                                               value: nil, permissions: [.writeable])
+            // Writes without response and notifications on both (GATT.swift says why).
+            let make = { (uuid: CBUUID) in
+                CBMutableCharacteristic(type: uuid, properties: [.writeWithoutResponse, .notify], value: nil, permissions: [.writeable])
+            }
+            let control = make(TopspotGATT.control), data = make(TopspotGATT.data)
             let service = CBMutableService(type: TopspotGATT.service, primary: true)
             service.characteristics = [control, data]
             characteristics = [.control: control, .data: data]
@@ -190,6 +209,13 @@ public final class ControlPeripheral: NSObject {
         subscribed = []
         clientLossReported = false
         resetFlow()
+        // Discoverable again, so the Mac can reconnect (P2.4).
+        publishIfReady()
+    }
+
+    private func requestLatency() {
+        guard let prefersLowLatency, let client, isLinkOpen else { return }
+        manager.setDesiredConnectionLatency(prefersLowLatency ? .low : .high, for: client)
     }
 }
 
@@ -223,7 +249,8 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
                 if let channel = TopspotGATT.channel(for: characteristic.uuid) { characteristics[channel] = characteristic }
             }
         }
-        wantsAdvertising = dict[CBPeripheralManagerRestoredStateAdvertisementDataKey] != nil
+        // A relaunched app is not serving, so a restored advertisement stops once Bluetooth is
+        // on (`publishIfReady`); the app advertises again when the user starts or pairs (P2.4).
     }
 
     public func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
@@ -244,6 +271,8 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
         subscribed.insert(channel)
         flow.updateMaximumWriteLength(central.maximumUpdateValueLength)
         if subscribed.count == BLEChannel.allCases.count {
+            publishIfReady()  // stops advertising while this client holds the link
+            requestLatency()
             onClientSubscribed?(central.identifier)
             pump()
         }
