@@ -40,15 +40,10 @@ public final class GatewayDriver {
     private let scheduler: WakeScheduler
     private let clock: () -> TimeInterval
     private var lastStatus: GatewaySessionStatus
+    /// One event, as it was posted.
+    private typealias Work = (event: GatewayEvent, traces: [TraceEvent], then: (() -> Void)?)
     /// R7: work posted while `isHandling`, handled in order once the current pass completes.
     private var queued: [Work] = []
-
-    /// One event, as it was posted.
-    private struct Work {
-        let event: GatewayEvent
-        let traces: [TraceEvent]
-        let then: (() -> Void)?
-    }
 
     /// - Parameters:
     ///   - scheduler: delivers the machine's wake; a later request should supersede an earlier
@@ -68,7 +63,7 @@ public final class GatewayDriver {
     /// reported, and `then` runs, seeing the state this event left. While the driver is busy the
     /// whole of that is queued and runs after the current work, in order (R7).
     public func post(_ event: GatewayEvent, tracing traces: [TraceEvent] = [], then: (() -> Void)? = nil) {
-        queued.append(Work(event: event, traces: traces, then: then))
+        queued.append((event, traces, then))
         guard !isHandling else { return }
         isHandling = true
         // Nothing here throws, so `isHandling` is always cleared.
@@ -88,8 +83,7 @@ public final class GatewayDriver {
     public func sampleDemand(bytesFromInternet: Int64,
                              bluetoothQueue: () -> (bytes: Int, oldestAge: TimeInterval)) -> Bool {
         guard machine.running, machine.client != nil else { return false }
-        var queue: (bytes: Int, oldestAge: TimeInterval) = (bytes: 0, oldestAge: 0)
-        if machine.active == .bluetooth { queue = bluetoothQueue() }
+        let queue = machine.active == .bluetooth ? bluetoothQueue() : (bytes: 0, oldestAge: 0)
         let reading = GatewayDemandReading(time: clock(), bytesFromInternet: UInt64(max(0, bytesFromInternet)),
                                            queuedBytes: queue.bytes, oldestQueuedAge: queue.oldestAge)
         post(.demandSampled(reading))
@@ -126,35 +120,22 @@ public final class GatewayDriver {
     /// status and its `then`, with nothing else in between.
     private func handle(_ work: Work) {
         for trace in work.traces { onTrace?(trace) }
-        let missed = machine.dataSetupTimeouts
-        let unauthenticated = machine.authenticationTimeouts
-        let now = clock()
-        var effects = machine.handle(work.event, now: now)
-        // Traced before the effects run, as the app's tick did.
-        if machine.dataSetupTimeouts != missed, let kind = machine.lastDataSetupTimeout {
-            onTrace?(.dataLinkFailed(kind))  // D1.5: armed but never bound
+        let before = (setup: machine.dataSetupTimeouts, authentication: machine.authenticationTimeouts)
+        var effects = machine.handle(work.event, now: clock())
+        // Traced before the effects run, as the app's tick did. D1.5: armed but never bound.
+        if machine.dataSetupTimeouts != before.setup, let kind = machine.lastDataSetupTimeout {
+            onTrace?(.dataLinkFailed(kind))
         }
-        if machine.authenticationTimeouts != unauthenticated {
-            onTrace?(.controlTimeout(.authentication))  // D1.6: connected, never authenticated
-        }
+        // D1.6: connected, never authenticated.
+        if machine.authenticationTimeouts != before.authentication { onTrace?(.controlTimeout(.authentication)) }
         var wake: TimeInterval?
-        effects.removeAll { effect in
-            guard case .wake(let time) = effect else { return false }
-            wake = time
-            return true
-        }
+        effects.removeAll { if case .wake(let time) = $0 { wake = time; return true }; return false }
         onEffects?(effects)
         // After this pass's effects and before anything they posted: the last wake requested is
         // the machine's latest (P2.2).
         if let wake { scheduler.schedule(at: wake) { [weak self] in self?.post(.tick) } }
-        publishStatus()
+        let status = machine.status
+        if status != lastStatus { lastStatus = status; onStatus?(status) }
         work.then?()
-    }
-
-    private func publishStatus() {
-        let current = machine.status
-        guard current != lastStatus else { return }
-        lastStatus = current
-        onStatus?(current)
     }
 }

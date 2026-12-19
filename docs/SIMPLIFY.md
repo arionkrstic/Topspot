@@ -36,10 +36,15 @@ not add up across rows.
 | 12 | P2 network and BLE adapters, two app fixes | BC | `PeerWiFiLink.swift`, `TopspotBluetooth/` (+3 app files) | adapters 1629 → 1553 (−76; BLE −101, PeerWiFiLink +25 with N1 and N2) | 242ac15 (notes in 8208278) |
 | 13 | P2 trace, report and driver, third pass | BE | `Trace`, `TraceReport`, `SessionDriver`, `topspot-trace` | 1657 → 1635 (−22) | 76e3056 |
 | 14 | P2 tests, round 3 | BX | Security test target (shared reference reader); core target checked | security tests 5280 → 5005 (−275), core tests 12,146 unchanged; 179 + 446 `func test` before and after | this round |
+| 15 | P2 drivers and gateway machine | CF | `GatewayDriver`, `SessionDriver`, `TransportCoordinator`, `GatewayMachine`, `CounterIncrease` | 1130 → 1071 (−59) | this round |
 
 Pass 14 notes: the three identical reference readers of `StreamReceivePathTests`, `SmallReadTests` and `OneReadPathTests` are one `ReferenceReader` with one per-read check, run and stream type in the security `Support.swift`; their read splitters, delivery forms and plaintext patterns stay per file (different on purpose), with every seed and draw order unchanged.
 Hex, SHA-256, fixed-key and fixed KK transport helpers of `DataPathAllocationTests`, `SealPathTests`, `NoiseTests` and `OneReadPathTests`, and the SplitMix64 copies (`AdversarialTests` keeps its fuzz extras as an extension), moved to Support.
 The core target's new fakes (`ReentrantApp`, `GatewayDriverApp`, `IdleWorld`'s one-timer-per-end clock) record or fire wakes differently from `FakeScheduler` and `TimerQueue`, so they stay apart. Not compiled here.
+
+Pass 15 notes: no shared run queue for the two drivers: the common part is a busy flag and a five-line drain loop, and a helper would have to be a class (a re-entrant post into a driver's stored struct is an exclusivity fault) whose lines exceed what it removes; their status latches also differ (the Mac's reports its first status, the gateway's does not).
+`GatewayMachine.loseControl` now ends a pairing hold itself, so `controlLost` and the D31 reconnect path share one call (the authentication expiry already required no pairing), and `expireArm` ends in `disarm()`; `nextDeadline` reads `armedDeadline` directly, which `armed`'s `didSet` keeps nil when nothing is armed.
+The `usbAttachment` and `localTransportsChanged` closes stay as they were: unlike `disarm()` they close an arm even when it is the active transport. Not compiled here.
 
 ## Defects and follow-ups found by the passes
 

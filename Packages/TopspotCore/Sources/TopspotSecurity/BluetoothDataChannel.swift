@@ -104,7 +104,9 @@ public final class BluetoothDataChannel {
     /// records. `now` enforces the session's `readyDeadline` (the gateway's arm); leave it
     /// `nil` where none is set. Throws `Failure` once on the first failure, and returns no
     /// records then (a backlog overflow drops the read's records with the path). Returns
-    /// nothing once failed or closed, including when writing the output closed it.
+    /// nothing once failed or closed, including when writing the output closed it. A `receive`
+    /// from inside `write` returns its records before this one returns its own, so an adapter
+    /// whose write can deliver a read synchronously must queue that read instead.
     public func receive(_ bytes: Data, now: TimeInterval? = nil) throws -> Inbound {
         guard isOpen else { return Inbound() }
         let wasEstablished = session.isEstablished
@@ -114,9 +116,12 @@ public final class BluetoothDataChannel {
         } catch {
             throw fail(.session)
         }
+        // Decided before the output is written: a `receive` from inside `write` may make the
+        // session ready, and reports that itself, so this read must not report it again.
+        let becameEstablished = !wasEstablished && session.isEstablished
         try queue(session.takeOutput())
         guard isOpen else { return Inbound() }  // the write closed it; the close was reported there
-        return Inbound(records: records, becameEstablished: !wasEstablished && session.isEstablished)
+        return Inbound(records: records, becameEstablished: becameEstablished)
     }
 
     /// Offers waiting chunks to `write`, oldest first, until it refuses one. Call it when the

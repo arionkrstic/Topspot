@@ -110,10 +110,7 @@ public final class SessionDriver<Random: RandomSource> {
     /// queued like an event (R7) and this returns nil.
     @discardableResult
     public func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandMeasurement? {
-        guard !busy else {
-            queued.append(.reading(reading, bluetoothDataHealthy: bluetoothDataHealthy))
-            return nil
-        }
+        guard !busy else { queued.append(.reading(reading, bluetoothDataHealthy: bluetoothDataHealthy)); return nil }
         return runToCompletion { recordNow(reading, bluetoothDataHealthy: bluetoothDataHealthy) }
     }
 
@@ -182,12 +179,11 @@ public final class SessionDriver<Random: RandomSource> {
     }
 
     private func handleControlBytes(_ bytes: Data) {
-        do {
-            handle(.received(try ControlCodec.decode(bytes)))
-        } catch {
+        guard let message = try? ControlCodec.decode(bytes) else {
             control.disconnectControl()
-            handle(.controlLost)
+            return handle(.controlLost)
         }
+        handle(.received(message))
     }
 
     private func recordNow(_ reading: DemandReading, bluetoothDataHealthy: Bool) -> DemandMeasurement? {
@@ -212,42 +208,31 @@ public final class SessionDriver<Random: RandomSource> {
     private func perform(_ effects: [SessionEffect]) {
         for (index, effect) in effects.enumerated() {
             switch effect {
-            case .connectControl(let peer):
-                control.connectControl(to: peer)
-            case .authenticate(let peer):
-                control.authenticate(peer)
+            case .connectControl(let peer): control.connectControl(to: peer)
+            case .authenticate(let peer): control.authenticate(peer)
             case .send(let message):
                 guard let bytes = try? ControlCodec.encode(message), control.sendControl(bytes) else {
-                    // A control message that cannot be sent leaves the peer out of step: treat as loss.
-                    // The wake this event requested is still scheduled: the machine counts on it (P2.2).
-                    // The driver's own loss is handled here, ahead of anything queued (R7): the rest
-                    // of this pass is dropped, so no effect computed before the loss runs after it,
-                    // except its closes. The machine has already forgotten those paths, and the loss
-                    // below cannot close them again: skipped, a path stayed open in the app with no
-                    // owner (Disconnect whose goodbye was refused; a path a mode change retired,
-                    // which then kept carrying data after re-authentication). Closing is always safe.
+                    // A control message that cannot be sent leaves the peer out of step: control loss,
+                    // the driver's own, handled here ahead of anything queued (R7). The rest of this
+                    // pass is dropped, so nothing computed before the loss runs after it, except its
+                    // wake (the machine counts on it, P2.2) and its closes: the machine has already
+                    // forgotten those paths and the loss below cannot close them again, so skipped, a
+                    // path stayed open in the app with no owner (Disconnect whose goodbye was refused;
+                    // a path a mode change retired, which then kept carrying data after
+                    // re-authentication). Closing is always safe.
                     for later in effects[(index + 1)...] {
-                        switch later {
-                        case .wake(let time): schedule(time)
-                        case .closeData(let kind): data.closeData(kind)
-                        default: break
-                        }
+                        if case .wake(let time) = later { schedule(time) }
+                        if case .closeData(let kind) = later { data.closeData(kind) }
                     }
                     control.disconnectControl()
                     perform(coordinator.handle(.controlLost, now: clock()))
                     return
                 }
-                if case .proposeMode(let proposal) = message {
-                    onTrace?(.proposal(proposal.mode, proposal.transport))
-                }
-            case .openData(let kind):
-                data.openData(kind)
-            case .closeData(let kind):
-                data.closeData(kind)
-            case .disconnectControl:
-                control.disconnectControl()
-            case .wake(let time):
-                schedule(time)
+                if case .proposeMode(let proposal) = message { onTrace?(.proposal(proposal.mode, proposal.transport)) }
+            case .openData(let kind): data.openData(kind)
+            case .closeData(let kind): data.closeData(kind)
+            case .disconnectControl: control.disconnectControl()
+            case .wake(let time): schedule(time)
             }
         }
     }
@@ -264,29 +249,20 @@ public final class SessionDriver<Random: RandomSource> {
             if machine.pairedPeers.contains(peer), machine.target != peer {
                 onTrace(.recovery(machine.configuration.recovery))
             }
-        case .bluetoothChanged(let availability):
-            onTrace(.bluetooth(availability))
+        case .bluetoothChanged(let availability): onTrace(.bluetooth(availability))
         case .received(.modeDecision(let decision)):
             // Only an answer to the proposal in flight is a decision; stale ones are ignored.
-            if machine.pendingProposal?.id == decision.proposalID {
-                onTrace(.decision(accepted: decision.accepted))
-            }
-        case .received(.gatewayStatus(let gateway)):
-            onTrace(.cellular(gateway.cellularAvailable))
-        case .dataReady(let kind):
-            onTrace(.dataLinkReady(kind))
-        case .dataFailed(let kind):
-            onTrace(.dataLinkFailed(kind))
-        default:
-            break
+            if machine.pendingProposal?.id == decision.proposalID { onTrace(.decision(accepted: decision.accepted)) }
+        case .received(.gatewayStatus(let gateway)): onTrace(.cellular(gateway.cellularAvailable))
+        case .dataReady(let kind): onTrace(.dataLinkReady(kind))
+        case .dataFailed(let kind): onTrace(.dataLinkFailed(kind))
+        default: break
         }
     }
 
     private func publishStatus() {
         let current = machine.status
-        guard current != lastStatus else { return }
-        lastStatus = current
-        onStatus?(current)
+        if current != lastStatus { lastStatus = current; onStatus?(current) }
     }
 }
 

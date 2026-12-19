@@ -144,11 +144,10 @@ public struct GatewayMachine: Sendable {
     /// setup deadline, the authentication deadline unless a pairing exchange holds the link, and
     /// the end of the control-loss grace window.
     public var nextDeadline: TimeInterval? {
-        let setup: TimeInterval? = armed == nil ? nil : armedDeadline
         let waiting = running && controlUp && !authenticated && !pairingInProgress
-        let authentication: TimeInterval? = waiting ? authenticationDeadline : nil
-        let graceEnd: TimeInterval? = controlLostAt.map { $0 + controlLossGrace }
-        return Deadline.earliest(setup, authentication, graceEnd)
+        // `armedDeadline` is nil whenever nothing is armed (`armed`'s `didSet`).
+        return Deadline.earliest(armedDeadline, waiting ? authenticationDeadline : nil,
+                                 controlLostAt.map { $0 + controlLossGrace })
     }
 
     /// The wake last requested for `nextDeadline`; nil when nothing is pending.
@@ -176,28 +175,22 @@ public struct GatewayMachine: Sendable {
             return [.startAdvertising]
         case .userStop:
             guard running else { return [] }
+            defer { running = false }
             let goodbye: [GatewayEffect] = controlUp && client != nil ? [.send(.goodbye)] : []
-            let effects = goodbye + dropClient() + [.stopAdvertising]
-            running = false
-            return effects
+            return goodbye + dropClient() + [.stopAdvertising]
         case .controlConnected:
             guard running else { return [.disconnectControl] }
-            // A new link while one is up means the old one is gone, even if its loss has not
+            // D31: a new link while one is up means the old one is gone, even if its loss has not
             // been reported yet (iOS may deliver a new subscription first). Handle it as that
             // loss, exactly like `controlLost`: an arm closes, a pairing hold ends, and live data
             // keeps only the grace window from the first loss (D19). Otherwise the old client's
             // data kept flowing unauthenticated for the authentication deadline plus the grace.
-            var effects: [GatewayEffect] = []
-            if controlUp {
-                pairingInProgress = false
-                effects = loseControl(now: now)
-            }
+            let effects = controlUp ? loseControl(now: now) : []
             controlUp = true
             // D1.6: the client authenticates within its deadline or the link is disconnected.
             authenticationDeadline = now + controlDeadlines.authenticationSeconds
             return effects
         case .controlLost:
-            pairingInProgress = false
             return loseControl(now: now)
         case .clientAuthenticated(let peer):
             guard running, controlUp, pairedClients.contains(peer) else { return [] }
@@ -211,8 +204,7 @@ public struct GatewayMachine: Sendable {
                     .send(.gatewayStatus(GatewayStatus(cellularAvailable: cellularAvailable)))]
         case .clientRevoked(let peer):
             pairedClients.remove(peer)
-            guard peer == client else { return [] }
-            return dropClient()
+            return peer == client ? dropClient() : []
         case .clientPaired(let peer):
             pairedClients.insert(peer)
             return []
@@ -309,10 +301,9 @@ public struct GatewayMachine: Sendable {
     /// (a client that proposed the active transport again), which keeps carrying data.
     private mutating func expireArm(now: TimeInterval) -> [GatewayEffect] {
         guard let kind = armed, let deadline = armedDeadline, now >= deadline else { return [] }
-        armed = nil
         dataSetupTimeouts += 1
         lastDataSetupTimeout = kind
-        return kind == active ? [] : [.closeData(kind)]
+        return disarm()
     }
 
     /// Drops the arm. Its dialer or listener closes, unless the armed transport is the active
@@ -326,9 +317,10 @@ public struct GatewayMachine: Sendable {
         return kind == active ? [] : [.closeData(kind)]
     }
 
-    /// The control link is gone, or given up on: an armed path closes, and live data keeps the
-    /// bounded grace window, which runs from the first loss.
+    /// The control link is gone, or given up on: a pairing hold ends, an armed path closes, and
+    /// live data keeps the bounded grace window, which runs from the first loss.
     private mutating func loseControl(now: TimeInterval) -> [GatewayEffect] {
+        pairingInProgress = false
         controlUp = false
         let effects = disarm()
         if active != nil {

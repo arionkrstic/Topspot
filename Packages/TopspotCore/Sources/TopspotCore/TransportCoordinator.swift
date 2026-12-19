@@ -100,10 +100,7 @@ public struct TransportCoordinator<Random: RandomSource> {
             }
         }
         let effects = apply(event, now: now)
-        if !machine.peerMessagesAccepted {
-            meter.forgetGatewayReports()
-            probe.reset()
-        }
+        if !machine.peerMessagesAccepted { meter.forgetGatewayReports(); probe.reset() }
         return effects
     }
 
@@ -122,9 +119,7 @@ public struct TransportCoordinator<Random: RandomSource> {
     }
 
     /// Forgets the meter's baseline and any gateway report, for example when sampling stops.
-    public mutating func resetDemand() {
-        meter.reset()
-    }
+    public mutating func resetDemand() { meter.reset() }
 
     /// How long the adapter may wait before its next `record(_:)` (P2.2), asked right after a
     /// reading at `now`.
@@ -143,8 +138,7 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// comes at most `idleInterval - interval` later than with 1 s readings (docs/POWER.md).
     public func recommendedSampleInterval(now: TimeInterval) -> TimeInterval {
         if isWaitingForUser { return DemandMeterConfiguration.unattendedInterval }
-        let base = meter.configuration.interval
-        let idle = meter.recommendedInterval
+        let (base, idle) = (meter.configuration.interval, meter.recommendedInterval)
         guard idle > base, !probe.awaitingAnswer, machine.pendingProposal == nil, machine.candidate == nil else {
             return base
         }
@@ -161,12 +155,10 @@ public struct TransportCoordinator<Random: RandomSource> {
     ///   also treated as unhealthy when either end does not offer BLE data.
     public mutating func observe(_ sample: DemandSample, bluetoothDataHealthy: Bool = true) -> [SessionEffect] {
         noteActivation(now: sample.time)
-        let local = machine.localTransports
-        let peer = machine.peerTransports ?? []
-        let peerWiFiAvailable = local.contains(.peerWiFi) && peer.contains(.peerWiFi)
-        let bluetoothUsable = bluetoothDataHealthy && local.contains(.bluetooth) && peer.contains(.bluetooth)
-        let recommendation = policy.observe(sample, peerWiFiAvailable: peerWiFiAvailable,
-                                            bluetoothDataHealthy: bluetoothUsable)
+        let (local, peer) = (machine.localTransports, machine.peerTransports ?? [])
+        let recommendation = policy.observe(
+            sample, peerWiFiAvailable: local.contains(.peerWiFi) && peer.contains(.peerWiFi),
+            bluetoothDataHealthy: bluetoothDataHealthy && local.contains(.bluetooth) && peer.contains(.bluetooth))
         lastRecommendation = recommendation
         guard mayRecommend, let current = machine.active,
               machine.pendingProposal == nil, machine.candidate == nil else { return [] }

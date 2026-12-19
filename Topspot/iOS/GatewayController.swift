@@ -33,9 +33,10 @@ import TopspotSecurity
 /// Failure handling. A Bluetooth flow violation, an unexpected control message or a
 /// failed decryption ends the client's whole session at once: every data link closes,
 /// the mux ends and the Bluetooth service is reset so the Mac must reconnect and
-/// authenticate again. A radio loss (unsubscribe) keeps the machine's bounded
-/// control-loss grace instead. A data link that fails is closed and reported, and the
-/// mux waits for a resume on the next agreed link (D11).
+/// authenticate again. A radio loss (an unsubscribe, or the held Mac subscribing again
+/// before its unsubscribe is reported) closes BLE data and keeps the machine's bounded
+/// control-loss grace for peer Wi-Fi or USB instead. A data link that fails is closed
+/// and reported, and the mux waits for a resume on the next agreed link (D11).
 ///
 /// Diagnostics (T1). A `TraceRecorder` keeps typed, redacted gateway events in memory;
 /// it is exported only when the user shares it.
@@ -299,27 +300,22 @@ final class GatewayController: ObservableObject {
         }
         peripheral.onClientSubscribed = { [weak self] central in
             guard let self else { return }
+            // SECURITY.md gap 12 (app side, D31): `ControlPeripheral` holds one central and
+            // ignores another's subscription, so a subscription while one is held is that same
+            // central subscribing again before, or without, its unsubscribe being reported. Its
+            // old link is gone: clean up exactly as `onClientGone` would and report the loss
+            // before the new link's `controlConnected`, so the machine sees the same events as an
+            // unsubscribe then a subscribe (its D31 handling stays as the backstop). The
+            // peripheral still holds this client, so it reports no loss for the old link and one
+            // for the new link; `markClientLossReported()` must not be called here, or the new
+            // link's writes would be ignored.
+            if self.bluetoothCentral != nil { self.controlLinkGone() }
             self.bluetoothCentral = central
             self.quarantined = false
             // While stopped, a subscriber may only pair (and only inside an open window).
             if self.running { self.beginControlSession() }
         }
-        peripheral.onClientGone = { [weak self] _ in
-            guard let self else { return }
-            self.bluetoothCentral = nil
-            self.quarantined = false
-            self.secure = nil
-            self.controlProven = false
-            if self.pairing != nil { self.endPairing("The Mac disconnected.", failed: true) }
-            // BLE data rides this same connection, so it ended with it. Close it and tell
-            // the machine before the control loss, in the same order as endClientSession:
-            // the grace then covers only a data link that is really still up (peer Wi-Fi
-            // or USB), and BLE's stream, backlog and arm do not linger through it. With
-            // BLE active and nothing else, the machine ends the session at once.
-            if self.hasPath(.bluetooth) { self.closeAndReport(.bluetooth) }
-            // A radio loss keeps the machine's bounded grace for live data.
-            self.driver.post(.controlLost)
-        }
+        peripheral.onClientGone = { [weak self] _ in self?.controlLinkGone() }
         peripheral.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
         peripheral.onDataSpace = { [weak self] in self?.bleData?.drain() }
         peripheral.onProtocolError = { [weak self] _ in
@@ -345,6 +341,27 @@ final class GatewayController: ObservableObject {
             let peer = DeviceIdentity.peerID(for: $0)
             return peer != removed && gateway.pairedClients.contains(peer)
         }
+    }
+
+    /// The BLE control link ended by radio: the client unsubscribed or Bluetooth changed state
+    /// (`onClientGone`), or the held central subscribed again before its loss was reported
+    /// (`onClientSubscribed`, gap 12). Not a protocol failure, so the link is not reset and
+    /// peer Wi-Fi, USB and the mux are kept: the machine's bounded grace covers them and the
+    /// same Mac may authenticate again.
+    private func controlLinkGone() {
+        bluetoothCentral = nil
+        quarantined = false
+        secure = nil
+        controlProven = false
+        if pairing != nil { endPairing("The Mac disconnected.", failed: true) }
+        // BLE data rides this same connection, so it ended with it. Close it and tell
+        // the machine before the control loss, in the same order as endClientSession:
+        // the grace then covers only a data link that is really still up (peer Wi-Fi
+        // or USB), and BLE's stream, backlog and arm do not linger through it. With
+        // BLE active and nothing else, the machine ends the session at once.
+        if hasPath(.bluetooth) { closeAndReport(.bluetooth) }
+        // A radio loss keeps the machine's bounded grace for live data.
+        driver.post(.controlLost)
     }
 
     private func beginControlSession() {

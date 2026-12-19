@@ -9,6 +9,6 @@ import Foundation
 /// increase. A counter that wrapped past `UInt64.max` reads the same way. With no previous
 /// reading (`previous` nil) the counter counts from zero and is not a restart.
 func counterIncrease(from previous: UInt64?, to current: UInt64) -> (increase: UInt64, restarted: Bool) {
-    guard let previous = previous else { return (current, false) }
+    guard let previous else { return (current, false) }
     return current >= previous ? (current - previous, false) : (current, true)
 }
