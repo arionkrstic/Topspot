@@ -51,7 +51,7 @@ With the current apps, which schedule one `asyncAfter` per wake and never cancel
 
 `Packages/TopspotCore/Tests/TopspotCoreTests/PowerTests.swift`: wake counts and on-time deadlines under a one-timer scheduler for both machines, `scheduledWake == nextDeadline` after every event, at most one wake per event, idempotent ticks, no wake for a deadline a tick cannot act on, the meter's and the gateway's idle rules and bounds, a burst, a backlog and a demotion after idle, no idle interval while a path is negotiated, and one ping serving the heartbeat and the probe. `SoakTests` now checks after every step, on both ends, that the one requested wake equals the earliest deadline and that a tick is scheduled at or before it; its existing checks still bound every wait from above. Tests whose exact effect lists changed say why next to the assertion.
 
-## 4 · App edits for the integrator (not applied)
+## 4 · App edits for the integrator (applied in source 2026-12-19, not yet compiled)
 
 **Mac, `Topspot/macOS/ClientController.swift`.** Keep one wake timer, so a later request replaces the earlier one. Add a 1 ms margin so the tick never runs before the deadline on the driver's clock:
 

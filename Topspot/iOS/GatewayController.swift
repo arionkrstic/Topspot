@@ -91,6 +91,10 @@ final class GatewayController: ObservableObject {
     private let activity = GatewayActivity()
     private var meter = TrafficMeter(windowSize: 2)
     private var sampler: Timer?
+    /// T1.4: BLE flow counters are traced at most this often while they change
+    /// (evidence/B2.2-ble-procedure.md recommends 2 s).
+    private static let bleFlowTraceInterval: TimeInterval = 2
+    private var bleFlowGate = BLEFlowTraceGate(interval: GatewayController.bleFlowTraceInterval)
     private var pairing: (responder: PairingResponder, confirmation: PairingConfirmation?)?
     /// Counts pairing exchanges, so a timeout scheduled for one never ends a later one.
     private var pairingAttempt = 0
@@ -113,6 +117,9 @@ final class GatewayController: ObservableObject {
     private var lifecycle: LifecycleTracer?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    /// The single pending machine wake (P2.2) and the current sampler period.
+    private var pendingWake: DispatchWorkItem?
+    private var samplerInterval: TimeInterval = 1
     /// Wall-clock seconds for the pairing window and its persisted ledger (gap 4): uptime
     /// restarts at boot, so a lockout measured in uptime would end early after a restart.
     private var wallClock: TimeInterval { Date().timeIntervalSince1970 }
@@ -233,6 +240,7 @@ final class GatewayController: ObservableObject {
 
     /// Removes a Mac: its stored key, any live or held session, its data links and its mux.
     func revoke(_ client: PeerID) {
+        record(.lifecycle("pairingRevoked"))  // T1.4: live access ends even if the Keychain refuses
         let keyRemoved = (try? store.revoke(client)) != nil
         // Live access ends even if the Keychain refused, and the machine no longer
         // accepts this Mac for the rest of this run.
@@ -370,8 +378,15 @@ final class GatewayController: ObservableObject {
                 let message = try ControlCodec.decode(plaintext)
                 if case .capabilities(let advert) = message {
                     peripheral.negotiateCredit(sealed: advert.features.contains(.sealedCredit))
+                    record(.creditMode(peripheral.creditMode))
                 }
-                if case .proposeMode(let proposal) = message { record(.proposal(proposal.mode, proposal.transport)) }
+                if case .proposeMode(let proposal) = message {
+                    record(.proposal(proposal.mode, proposal.transport))
+                    // B2.4: a BLE proposal marks the Mac's data boundary (it cut its unsent BLE data
+                    // before queuing it), so a partly received or unread message of the abandoned
+                    // session is dropped before any later data fragment is read.
+                    if proposal.transport == .bluetooth { peripheral.discardInboundData() }
+                }
                 apply(gateway.handle(.received(message), now: now))
             }
         } catch {
@@ -397,6 +412,9 @@ final class GatewayController: ObservableObject {
         }
         apply(gateway.handle(.controlLost, now: now))
         endMux()
+        // B2.4: the loss is reported above, so the peripheral must not report it again.
+        peripheral.markClientLossReported()
+        bluetoothCentral = nil
         resetBluetoothLink()
     }
 
@@ -406,10 +424,21 @@ final class GatewayController: ObservableObject {
     }
 
     /// The machine asked for the control link to end (goodbye, Stop, a revoked or
-    /// replaced client): no more control from this central, and the link is reset.
+    /// replaced client, a missed authentication deadline): no more control from this central,
+    /// and the link is reset. The machine already knows control is gone, so the peripheral is
+    /// told not to report this client (B2.4), and the cleanup `onClientGone` did for it is done
+    /// here: a pairing on this link ends, and BLE data, which rides the same connection, closes.
     private func dropControl() {
         secure = nil
+        controlProven = false
+        if pairing != nil { endPairing("The Mac disconnected.", failed: true) }
+        if hasPath(.bluetooth) {
+            close(.bluetooth)
+            apply(gateway.handle(.dataLinkClosed(.bluetooth), now: now))
+        }
         bleData = nil
+        peripheral.markClientLossReported()
+        bluetoothCentral = nil
         resetBluetoothLink()
     }
 
@@ -438,11 +467,13 @@ final class GatewayController: ObservableObject {
     }
 
     private func apply(_ effects: [GatewayEffect]) {
-        // Set when a sealed control message could not be queued. Sealing spent a Noise
-        // nonce, so the Mac could open no later message on this session (sealed credit
-        // grants and pongs included): nothing more is sealed or armed, and the session
-        // ends once the other effects have run. `ControlPeripheral` offers no room check
-        // for control, so failing closed is the only safe answer.
+        // Set when a control message could not be queued. Room is checked before sealing
+        // (B2.4), so a full control queue spends no Noise nonce; but a queue that full means
+        // the Mac is not reading, so the session still fails closed, as before. A throw from
+        // `sendSealedControl` means a sealed message was not queued: a nonce was spent, so the
+        // Mac could open no later message on this session (sealed credit grants and pongs
+        // included). Either way nothing more is sealed or armed, and the session ends once
+        // the other effects have run.
         var controlBroken = false
         for effect in effects {
             switch effect {
@@ -454,13 +485,27 @@ final class GatewayController: ObservableObject {
                 peripheral.stopAdvertising()
                 resetBluetoothLink()
             case .send(let message):
-                guard !controlBroken, var link = secure, let bytes = try? ControlCodec.encode(message),
-                      let sealed = try? link.seal(bytes) else { continue }
-                secure = link
-                guard queueControl(sealed) else {
+                guard !controlBroken, secure?.isEstablished == true,
+                      let bytes = try? ControlCodec.encode(message) else { continue }
+                guard peripheral.canQueueControl(byteCount: BLESealedControl.sealedLength(plaintextLength: bytes.count)) else {
                     controlBroken = true
                     continue
                 }
+                let queued: Bool
+                do {
+                    queued = try peripheral.sendSealedControl(plaintextLength: bytes.count) {
+                        // A seal that fails spends no nonce here: nothing is stored, nothing sent.
+                        guard var link = self.secure, let sealed = try? link.seal(bytes) else { return nil }
+                        // Stored before returning: after queuing, the peripheral's pump may seal a
+                        // credit grant on this session, and it must see the nonce this message used.
+                        self.secure = link
+                        return sealed
+                    }
+                } catch {
+                    controlBroken = true
+                    continue
+                }
+                guard queued else { continue }
                 if case .modeDecision(let decision) = message { record(.decision(accepted: decision.accepted)) }
             case .armData(let kind):
                 // endClientSession below closes the arm the machine already recorded.
@@ -471,15 +516,24 @@ final class GatewayController: ObservableObject {
             case .disconnectControl:
                 dropControl()
             case .wake(let time):
-                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, time - now)) { [weak self] in
+                // P2.2: the gateway's latest request is always its earliest deadline, so a new
+                // wake replaces the pending one.
+                pendingWake?.cancel()
+                let item = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     let missed = self.gateway.dataSetupTimeouts
+                    let unauthenticated = self.gateway.authenticationTimeouts
                     let effects = self.gateway.handle(.tick, now: self.now)
                     if self.gateway.dataSetupTimeouts != missed, let kind = self.gateway.lastDataSetupTimeout {
                         self.record(.dataLinkFailed(kind))  // D1.5: armed but never bound
                     }
+                    if self.gateway.authenticationTimeouts != unauthenticated {
+                        self.record(.controlTimeout(.authentication))  // D1.6: connected, never authenticated
+                    }
                     self.apply(effects)
                 }
+                pendingWake = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, time - now) + 0.001, execute: item)
             }
         }
         // A mux carries one client's streams; any change of client, or the end of the
@@ -517,11 +571,13 @@ final class GatewayController: ObservableObject {
     /// only fires while the process runs; it never keeps the app awake.
     private func startSampling() {
         stopSampling()
+        bleFlowGate.reset()
         meter.record(socks.counter.snapshot())
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.sample() }
         timer.tolerance = 0.25
         RunLoop.main.add(timer, forMode: .common)
         sampler = timer
+        samplerInterval = 1
     }
 
     private func stopSampling() {
@@ -536,6 +592,20 @@ final class GatewayController: ObservableObject {
                                  downloaded: snapshot.rx, uploaded: snapshot.tx, openConnections: snapshot.active)
         activity.update(summary())
         sampleGatewayDemand(internetBytes: snapshot.rx)
+        // T1.4: cumulative BLE flow counters, only when they changed (BLEFlowTraceGate).
+        let flowSample = BLEFlowSample(peripheral.flowMetrics)
+        if bleFlowGate.shouldRecord(flowSample, now: now) { record(.bleFlow(flowSample)) }
+        // P2.2: read every 4 s while the gateway is idle or no report can go out. Tolerance stays
+        // at or below 0.5 s so an idle reading stays inside the gateway's 5 s gap rule.
+        let next = gateway.recommendedSampleInterval
+        if next != samplerInterval, sampler != nil {
+            sampler?.invalidate()
+            let timer = Timer(timeInterval: next, repeats: true) { [weak self] _ in self?.sample() }
+            timer.tolerance = next > 1 ? 0.5 : 0.25
+            RunLoop.main.add(timer, forMode: .common)
+            sampler = timer
+            samplerInterval = next
+        }
     }
 
     /// Reports what only the gateway sees (D18): cumulative bytes from the Internet and the
@@ -609,6 +679,10 @@ final class GatewayController: ObservableObject {
             // and its sealed backlog never follows the new handshake. The machine still holds
             // BLE as active; the deadline below reports it closed if the new one never binds.
             if bleData != nil || streams[.bluetooth] != nil { close(.bluetooth) }
+            // B2.4: this arm's decision marks the gateway's data boundary. Every unsent BLE data
+            // byte is cut just before the decision is queued (the machine queues it after the
+            // arm), and the Mac discards its inbound BLE data when it reads the acceptance.
+            peripheral.cutPendingData()
             guard var session = try? SecureStreamSession(responder: identity, clientKey: clientKey,
                                                          sessionHash: sessionHash, armed: .bluetooth) else {
                 record(.dataLinkFailed(.bluetooth))
@@ -653,6 +727,7 @@ final class GatewayController: ObservableObject {
     private func adopt(_ link: SecureConnection, kind: TransportKind) {
         guard dataLinks[kind] == nil else { return link.cancel() }
         wire(link, kind: kind)
+        if let path = link.acceptedPath { record(.pathAccepted(path, for: kind)) }  // T1.4
         record(.dataLinkReady(kind))
         apply(gateway.handle(.dataLinkBound(kind), now: now))
         if gateway.active == kind { startMux(on: kind) }
@@ -669,6 +744,7 @@ final class GatewayController: ObservableObject {
             switch event {
             case .ready:
                 guard let link, self.dataLinks[kind] === link else { return }
+                if let path = link.acceptedPath { self.record(.pathAccepted(path, for: kind)) }  // T1.4
                 self.record(.dataLinkReady(kind))
                 self.apply(self.gateway.handle(.dataLinkBound(kind), now: self.now))
                 if self.gateway.active == kind { self.startMux(on: kind) }
@@ -778,6 +854,9 @@ final class GatewayController: ObservableObject {
         case .bluetooth:
             bleData = nil
             bluetoothBacklog.removeAll()
+            // B2.4: no boundary is agreed here, so only data not yet released to the radio is
+            // dropped; a message already being sent finishes, and the Mac drops it.
+            peripheral.cancelPendingData()
         }
         dataLinks.removeValue(forKey: kind)?.close()
     }
@@ -885,6 +964,9 @@ final class GatewayController: ObservableObject {
             var responder = PairingResponder(localStatic: identity.privateKey)
             guard let offer = try? responder.respond(toCommitment: commitment) else { return endPairing("Pairing failed.", failed: true) }
             pairing = (responder, nil)
+            // D1.6: the exchange holds this link, so its authentication deadline is suspended
+            // until the pairing ends; without this the gateway drops the link after 10 s.
+            apply(gateway.handle(.pairingInProgress(true), now: now))
             pairingAttempt &+= 1
             schedulePairingTimeout()
             _ = try? peripheral.send(PairingMessage.offer(offer).encoded(), on: .control)
@@ -964,6 +1046,8 @@ final class GatewayController: ObservableObject {
             saveLedger()
         }
         pairing = nil
+        // D1.6: a link still up and unauthenticated gets a full authentication deadline again.
+        apply(gateway.handle(.pairingInProgress(false), now: now))
         pairingCode = nil
         pairingMessage = message
         refreshPairingLock()

@@ -145,6 +145,11 @@ public final class SecureConnection {
     /// Ready for records, as reported by `.ready`.
     public var isReady: Bool { session.isEstablished }
 
+    /// T1.4: the path class the path check accepted, nil before `.ready` (and always nil for
+    /// `adoptOpenConnection()`, which has no path to classify). A class only, never an
+    /// interface name or address, so it may go to the trace as `pathAccepted`.
+    public private(set) var acceptedPath: ObservedPath?
+
     public func start() {
         armDeadline()
         connection.stateUpdateHandler = { [weak self] state in self?.stateChanged(state) }
@@ -229,6 +234,7 @@ public final class SecureConnection {
                 close()
                 return
             }
+            acceptedPath = observed
             flush()
             receive()
         case .failed(let error):

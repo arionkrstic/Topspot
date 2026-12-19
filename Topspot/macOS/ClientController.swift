@@ -94,6 +94,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var sessionBaseline = LocalProxy.Counters()
     private var onlineSince: TimeInterval?
     private var lastQueueTraceAt: TimeInterval?
+    /// T1.4: BLE flow counters are traced at most this often while they change
+    /// (evidence/B2.2-ble-procedure.md recommends 2 s).
+    private static let bleFlowTraceInterval: TimeInterval = 2
+    private var bleFlowGate = BLEFlowTraceGate(interval: ClientController.bleFlowTraceInterval)
 
     init(store: DeviceStore = KeychainDeviceStore(service: (Bundle.main.bundleIdentifier ?? "topspot") + ".keys")) {
         self.store = store
@@ -133,7 +137,15 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                                    clock: { ProcessInfo.processInfo.systemUptime })
         driver.onStatus = { [weak self] in self?.statusChanged($0) }
         driver.onTrace = { [weak self] event in
-            self?.trace.record(event, now: ProcessInfo.processInfo.systemUptime)
+            guard let self else { return }
+            self.trace.record(event, now: ProcessInfo.processInfo.systemUptime)
+            // D1.6: a peripheral that connected but did not authenticate in time is skipped on
+            // rediscovery, like one that failed the handshake. Traced before the machine's
+            // effects run, so `gatewayDevice` is still the link it gave up on; `deny` never
+            // denies the peripheral that last authenticated as this iPhone.
+            if event == .controlTimeout(.authentication), !self.pairingMode, let device = self.gatewayDevice {
+                self.deny(device)
+            }
         }
         return driver
     }
@@ -178,9 +190,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private func startSampling() {
         stopSampling()
         sessionBaseline = proxy.counters
+        bleFlowGate.reset()
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + Self.sampleInterval, repeating: Self.sampleInterval,
-                       leeway: .milliseconds(50))
+        // One-shot: each reading schedules the next at the driver's recommended interval (P2.2).
+        timer.schedule(deadline: .now() + Self.sampleInterval, leeway: .milliseconds(50))
         timer.setEventHandler { [weak self] in self?.sampleDemand() }
         sampler = timer
         timer.resume()
@@ -199,13 +212,25 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// One reading every interval. Offered bytes come from the proxy; the queue is what BLE
     /// has not yet sent (flow controller plus sealed backlog). Peer Wi-Fi's socket buffers are
     /// not visible here, so its queue reads as empty.
+    /// P2.2: the next reading comes when the driver says it may (1 s, or 4 s while idle). Leeway
+    /// stays at or below 250 ms so a 4 s reading stays inside the meter's 5 s gap rule.
+    private func scheduleNextSample() {
+        guard let sampler else { return }
+        let interval = driver.recommendedSampleInterval
+        sampler.schedule(deadline: .now() + interval, leeway: .milliseconds(interval > Self.sampleInterval ? 250 : 50))
+    }
+
     private func sampleDemand() {
         guard sampler != nil else { return }
         guard driver.machine.isStarted else {
             stopSampling()
             return
         }
+        defer { scheduleNextSample() }
         let now = ProcessInfo.processInfo.systemUptime
+        // T1.4: cumulative BLE flow counters, only when they changed (BLEFlowTraceGate).
+        let flowSample = BLEFlowSample(central.flowMetrics)
+        if bleFlowGate.shouldRecord(flowSample, now: now) { trace.record(.bleFlow(flowSample), now: now) }
         let counters = proxy.counters
         var queued = 0
         var oldest: TimeInterval = 0
@@ -289,6 +314,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             pairingMessage = "Topspot couldn't remove that iPhone. Try again."
             return
         }
+        trace.record(.lifecycle("pairingRevoked"), now: ProcessInfo.processInfo.systemUptime)
         lastAuthenticated[phone] = nil
         // N1.5: a session with the removed iPhone ends as Disconnect ends one, so its data
         // links, mux, proxy, sampling and keep-awake stop too, not only BLE control (gap 7).
@@ -382,8 +408,21 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 // gateway's advert decides whether grants travel sealed or, for an older
                 // gateway, in plaintext.
                 if BLECreditGrant.isGrant(plaintext) { return central.receiveSealedCredit(plaintext) }
-                if case .capabilities(let advert)? = try? ControlCodec.decode(plaintext) {
+                switch try? ControlCodec.decode(plaintext) {
+                case .capabilities(let advert)?:
                     central.negotiateCredit(sealed: advert.features.contains(.sealedCredit))
+                    trace.record(.creditMode(central.creditMode), now: ProcessInfo.processInfo.systemUptime)
+                case .modeDecision(let decision)?:
+                    // B2.4: the gateway's acceptance of a BLE proposal marks its data boundary
+                    // (it cut its unsent BLE data before queuing it), so any partly received or
+                    // unread BLE data of the abandoned session is dropped before a later
+                    // fragment is read.
+                    if decision.accepted, let pending = driver.machine.pendingProposal,
+                       pending.id == decision.proposalID, pending.transport == .bluetooth {
+                        central.discardInboundData()
+                    }
+                default:
+                    break
                 }
                 driver.receiveControl(plaintext)
             }
@@ -398,7 +437,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 driver.post(.controlLost)
                 return
             }
-            driver.post(wasEstablished ? .controlLost : .peerAuthenticationFailed(phone))
+            // `central.disconnect()` is quiet (B2.4), so an established session's failure is
+            // reported here, with its BLE data, as any other control protocol failure.
+            if wasEstablished { return controlProtocolFailed() }
+            driver.post(.peerAuthenticationFailed(phone))
             central.disconnect()
         }
     }
@@ -407,13 +449,17 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// queued after it spent a control-session nonce (D21). Either way the two ends are out of
     /// step, so control is lost now (N1.5): no further message is sealed on this session, and
     /// the machine hears of the loss without waiting for CoreBluetooth's disconnect callback.
+    ///
+    /// `central.disconnect()` is quiet (B2.4): the link it ends never reports `onLinkLost`, so
+    /// every path here posts `.controlLost` itself, exactly once: in pairing after ending the
+    /// pairing, otherwise after `disconnectControl()` (with or without a session yet).
     private func controlProtocolFailed() {
-        guard !pairingMode, secure != nil else {
-            central.disconnect()  // pairing, or no session yet: as before
-            return
-        }
         let hadBluetoothData = bleData != nil
-        disconnectControl()
+        if pairingMode {
+            endPairing("Pairing failed.")
+        } else {
+            disconnectControl()
+        }
         driver.post(.controlLost)
         if hadBluetoothData {
             closeData(.bluetooth)
@@ -523,22 +569,37 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         if Self.recovery.recreateListenerOnConfirmedFailure { stopListener() }
     }
 
-    /// Seals and queues one control message. ControlCentral offers no way to check control
-    /// queue room before sealing (its flow is private), so a sealed message that cannot be
-    /// queued is control loss at once (N1.5): it already spent a Noise nonce, so the next sealed
-    /// message would not open on the iPhone. The session is dropped here, before returning, so
-    /// nothing else (a credit grant included) is sealed on it; the driver then disconnects and
-    /// posts the loss, as it does for any refused send.
+    /// Seals and queues one control message through `ControlCentral.sendSealedControl` (B2.4),
+    /// which checks control queue room before sealing, so a full queue spends no Noise nonce:
+    /// it returns false, and the driver treats the refused send as control loss as before. A
+    /// thrown error means the message could never fit or was sealed and then not queued: a nonce
+    /// may be spent, so the next sealed message would not open on the iPhone. The session is
+    /// dropped here, before returning, so nothing else (a credit grant included) is sealed on it;
+    /// the driver then disconnects and posts the loss.
+    ///
+    /// A BLE proposal marks the data boundary: BLE data still open is closed and this end's
+    /// unsent BLE data is cut just before the proposal is queued, so the gateway, which discards
+    /// its inbound BLE data when it reads the proposal, never sees a later fragment of the
+    /// abandoned session (B2.4).
     func sendControl(_ bytes: Data) -> Bool {
-        guard var link = secure, let sealed = try? link.seal(bytes) else { return false }
-        // Stored before sending: the central's pump may seal a credit grant on this session
-        // from inside `send`, and it must see the nonce this message used.
-        secure = link
-        guard (try? central.send(sealed, on: .control)) == true else {
+        guard secure != nil else { return false }
+        if case .proposeMode(let proposal)? = try? ControlCodec.decode(bytes), proposal.transport == .bluetooth {
+            if bleData != nil || streams[.bluetooth] != nil { closeData(.bluetooth) }
+            central.cutPendingData()
+        }
+        do {
+            return try central.sendSealedControl(plaintextLength: bytes.count) {
+                guard var link = self.secure else { return nil }
+                let sealed = try link.seal(bytes)
+                // Stored before returning: after queuing, the central's pump may seal a credit
+                // grant on this session, and it must see the nonce this message used.
+                self.secure = link
+                return sealed
+            }
+        } catch {
             secure = nil
             return false
         }
-        return true
     }
 
     // MARK: DataPathAdapter
@@ -560,6 +621,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                       !Self.recovery.recreateListenerOnConfirmedFailure || self.driver.machine.candidate == .peerWiFi
                 else { return link.cancel() }
                 self.dataLinks[.peerWiFi] = link
+                // T1.4: the path class the link was accepted on, before it is reported ready.
+                if let path = link.acceptedPath {
+                    self.trace.record(.pathAccepted(path, for: .peerWiFi), now: ProcessInfo.processInfo.systemUptime)
+                }
                 self.streams[.peerWiFi] = RecordByteStream(sendRecord: { [weak link] bytes in
                     DispatchQueue.main.async { link?.send(bytes) }
                     return link != nil
@@ -593,6 +658,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 }
             }
         case .bluetooth:
+            // B2.4: an earlier session's sealed bytes never follow the new handshake.
+            bluetoothBacklog.removeAll()
             guard var session = try? SecureStreamSession(initiator: identity, gatewayKey: key,
                                                          sessionHash: sessionHash, transport: .bluetooth) else {
                 driver.post(.dataFailed(.bluetooth))
@@ -600,10 +667,24 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             }
             queueBluetooth(session.takeOutput())
             bleData = session
-            streams[.bluetooth] = RecordByteStream(sendRecord: { [weak self] bytes in
-                DispatchQueue.main.async { self?.sendBluetoothData(bytes) }
+            // Only the stream made here may use or close the BLE path, as on the iPhone: a mux
+            // still holding an older, detached stream must not write into, or close, a newer
+            // BLE session.
+            weak var made: RecordByteStream? = nil
+            let stream = RecordByteStream(sendRecord: { [weak self] bytes in
+                DispatchQueue.main.async {
+                    guard let self, let made, self.streams[.bluetooth] === made else { return }
+                    self.sendBluetoothData(bytes)
+                }
                 return true
-            }, closeLink: { [weak self] in DispatchQueue.main.async { self?.closeData(.bluetooth) } })
+            }, closeLink: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, let made, self.streams[.bluetooth] === made else { return }
+                    self.closeData(.bluetooth)
+                }
+            })
+            made = stream
+            streams[.bluetooth] = stream
         case .usb:
             usb.open(sessionHash: sessionHash, identity: identity, gatewayKey: key,
                      onEvent: { [weak self] event in self?.dataEvent(event, kind: .usb) }) { [weak self] result in
@@ -633,6 +714,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         case .bluetooth:
             bleData = nil
             bluetoothBacklog.removeAll()
+            // B2.4: no boundary is agreed here, so only data not yet released to the radio is
+            // dropped; a message already being written finishes, and the gateway drops it.
+            central.cancelPendingData()
         case .usb:
             // Removing the link first means its `.closed` event does not report a failure.
             dataLinks.removeValue(forKey: .usb)?.close()
@@ -784,9 +868,17 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     // MARK: WakeScheduler
 
+    /// The machine's latest wake request is always its earliest deadline (P2.2, D26), so one
+    /// timer replaces the previous one. The 1 ms margin keeps the tick from running before the
+    /// deadline on the driver's clock.
+    private var pendingWake: DispatchWorkItem?
+
     func schedule(at time: TimeInterval, _ fire: @escaping () -> Void) {
-        let delay = max(0, time - ProcessInfo.processInfo.systemUptime)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fire)
+        pendingWake?.cancel()
+        let item = DispatchWorkItem(block: fire)
+        pendingWake = item
+        let delay = max(0, time - ProcessInfo.processInfo.systemUptime) + 0.001
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     // MARK: Pairing
