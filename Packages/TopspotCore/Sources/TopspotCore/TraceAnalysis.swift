@@ -38,9 +38,7 @@ public enum TraceAnalysis {
         public let outOfOrderLines: Int
 
         public init(entries: [TraceEntry], malformedLines: Int = 0, outOfOrderLines: Int = 0) {
-            self.entries = entries
-            self.malformedLines = malformedLines
-            self.outOfOrderLines = outOfOrderLines
+            (self.entries, self.malformedLines, self.outOfOrderLines) = (entries, malformedLines, outOfOrderLines)
         }
     }
 
@@ -80,8 +78,7 @@ public enum TraceAnalysis {
     }
 
     public struct Outage: Equatable, Sendable {
-        public let start: Double
-        public let end: Double
+        public let start, end: Double
         public let endReason: OutageEnd
         public let firstFailure: FailureLayer
         /// The earliest failure indicator, if any.
@@ -100,8 +97,7 @@ public enum TraceAnalysis {
         public let median: Double?
         /// Nearest-rank p95; nil when `count` is below the threshold used.
         public let p95: Double?
-        public let minimum: Double?
-        public let maximum: Double?
+        public let minimum, maximum: Double?
 
         public static let methodDescription =
             "median: middle value (mean of the two middle values for even n); p95: nearest rank ceil(0.95 n) on the sorted sample, reported only at or above the sample threshold; otherwise minimum and maximum"
@@ -125,10 +121,7 @@ public enum TraceAnalysis {
     }
 
     public struct Report: Equatable, Sendable {
-        public let clientMalformedLines: Int
-        public let gatewayMalformedLines: Int
-        public let clientOutOfOrderLines: Int
-        public let gatewayOutOfOrderLines: Int
+        public let clientMalformedLines, gatewayMalformedLines, clientOutOfOrderLines, gatewayOutOfOrderLines: Int
         public let outages: [Outage]
         /// Over recovered outages only.
         public let reconnect: DurationSummary
@@ -149,9 +142,7 @@ public enum TraceAnalysis {
     public static func parse(jsonLines: String) -> ParsedTrace {
         let decoder = JSONDecoder()
         var parsed: [(index: Int, entry: TraceEntry)] = []
-        var malformed = 0
-        var outOfOrder = 0
-        var latest = -Double.infinity
+        var malformed = 0, outOfOrder = 0, latest = -Double.infinity
         for line in jsonLines.split(separator: "\n", omittingEmptySubsequences: false) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
@@ -271,9 +262,7 @@ public enum TraceAnalysis {
         let end = max(start, options.observationEnd ?? last.t)
 
         // Pass 1: online time and raw outage intervals from client status.
-        var online = 0.0
-        var onlineSince: Double?
-        var outageStart: Double?
+        var online = 0.0, onlineSince: Double?, outageStart: Double?
         var raw: [(start: Double, end: Double, reason: OutageEnd)] = []
         func closeOutage(at t: Double, _ reason: OutageEnd) {
             if let s = outageStart { raw.append((start: s, end: t, reason: reason)) }
@@ -303,8 +292,7 @@ public enum TraceAnalysis {
             var windowStart = o.start - options.failureLookback
             if i > 0 { windowStart = max(windowStart, raw[i - 1].end) }
             // Every layer seen failing at the earliest indicator's time.
-            var earliest: AlignedEntry?
-            var layers: Set<FailureLayer> = []
+            var earliest: AlignedEntry?, layers: Set<FailureLayer> = []
             for item in timeline where item.time >= windowStart && item.time <= o.end {
                 guard let layer = failureLayer(of: item.entry) else { continue }
                 if let e = earliest, item.time > e.time { break }
@@ -353,57 +341,38 @@ public enum TraceAnalysis {
 extension TraceAnalysis {
     /// Figures of one `bleFlow` entry.
     public struct BLEFlowFigures: Equatable, Sendable {
-        public let sent: UInt64
-        public let received: UInt64
-        public let queued: UInt64
+        public let sent, received, queued: UInt64
         public let oldestQueuedAge: Double
         public let stalls: UInt64
         public let stalled: Bool
 
         public init(sent: UInt64, received: UInt64, queued: UInt64, oldestQueuedAge: Double, stalls: UInt64, stalled: Bool) {
-            self.sent = sent
-            self.received = received
-            self.queued = queued
-            self.oldestQueuedAge = oldestQueuedAge
-            self.stalls = stalls
-            self.stalled = stalled
+            (self.sent, self.received, self.queued) = (sent, received, queued)
+            (self.oldestQueuedAge, self.stalls, self.stalled) = (oldestQueuedAge, stalls, stalled)
         }
     }
 
     /// Figures of one `bleGrants` entry.
     public struct BLEGrantFigures: Equatable, Sendable {
-        public let grantsSent: UInt64
-        public let grantsReceived: UInt64
-        public let controlBytesSent: UInt64
-        public let controlBytesReceived: UInt64
+        public let grantsSent, grantsReceived, controlBytesSent, controlBytesReceived: UInt64
 
         public init(grantsSent: UInt64, grantsReceived: UInt64, controlBytesSent: UInt64, controlBytesReceived: UInt64) {
-            self.grantsSent = grantsSent
-            self.grantsReceived = grantsReceived
-            self.controlBytesSent = controlBytesSent
-            self.controlBytesReceived = controlBytesReceived
+            (self.grantsSent, self.grantsReceived) = (grantsSent, grantsReceived)
+            (self.controlBytesSent, self.controlBytesReceived) = (controlBytesSent, controlBytesReceived)
         }
     }
 
     /// One stretch of moving data on one side.
     public struct BLEFlowRun: Equatable, Sendable {
-        public let start: Double
-        public let end: Double
-        public let bytesSent: UInt64
-        public let bytesReceived: UInt64
+        public let start, end: Double
+        public let bytesSent, bytesReceived: UInt64
         /// Intervals of the run, and interior intervals with a positive duration.
-        public let intervals: Int
-        public let interiorIntervals: Int
+        public let intervals, interiorIntervals: Int
         /// Payload bytes per second over the interior intervals; nil with none.
-        public let sustainedSendRate: Double?
-        public let sustainedReceiveRate: Double?
+        public let sustainedSendRate, sustainedReceiveRate: Double?
         /// Nil unless every sample of the run had its `bleGrants` entry.
-        public let grantsSent: UInt64?
-        public let grantsReceived: UInt64?
-        public let controlBytesSent: UInt64?
-        public let controlBytesReceived: UInt64?
-        public let creditStalls: UInt64
-        public let peakQueuedBytes: UInt64
+        public let grantsSent, grantsReceived, controlBytesSent, controlBytesReceived: UInt64?
+        public let creditStalls, peakQueuedBytes: UInt64
         public let peakOldestQueuedAge: Double
 
         public var duration: Double { end - start }
@@ -420,14 +389,8 @@ extension TraceAnalysis {
         public let counterResets: Int
         /// `creditMode` values in time order, repeats in a row collapsed.
         public let creditModes: [String]
-        public let bytesSent: UInt64
-        public let bytesReceived: UInt64
-        public let grantsSent: UInt64
-        public let grantsReceived: UInt64
-        public let controlBytesSent: UInt64
-        public let controlBytesReceived: UInt64
-        public let creditStalls: UInt64
-        public let peakQueuedBytes: UInt64
+        public let bytesSent, bytesReceived, grantsSent, grantsReceived: UInt64
+        public let controlBytesSent, controlBytesReceived, creditStalls, peakQueuedBytes: UInt64
         public let peakOldestQueuedAge: Double
         public let runs: [BLEFlowRun]
         /// `pathAccepted` and `path` (refused) entries, in time order.
@@ -502,70 +465,73 @@ extension TraceAnalysis {
         return overflow ? UInt64.max : sum
     }
 
-    private struct FlowPoint {
-        let time: Double
-        let rawTime: Double
+    /// `op` applied to each figure of `a` (nil: no earlier `bleGrants` sample) and `b`.
+    static func combine(_ a: BLEGrantFigures?, _ b: BLEGrantFigures, _ op: (UInt64?, UInt64) -> UInt64) -> BLEGrantFigures {
+        BLEGrantFigures(grantsSent: op(a?.grantsSent, b.grantsSent), grantsReceived: op(a?.grantsReceived, b.grantsReceived),
+                        controlBytesSent: op(a?.controlBytesSent, b.controlBytesSent),
+                        controlBytesReceived: op(a?.controlBytesReceived, b.controlBytesReceived))
+    }
+
+    fileprivate struct FlowPoint {
+        let time, rawTime: Double
         let flow: BLEFlowFigures
         var grants: BLEGrantFigures?
     }
 
     /// Increases from the previous sample; `grants` is nil when this sample had no grants.
-    private struct FlowDelta {
-        let sent: UInt64
-        let received: UInt64
-        let stalls: UInt64
+    fileprivate struct FlowDelta {
+        let sent, received, stalls: UInt64
         let grants: BLEGrantFigures?
 
         var moved: Bool { sent > 0 || received > 0 }
+    }
+
+    /// Saturating totals of some deltas, in order, and the peaks of the samples they span.
+    fileprivate struct FlowTotals {
+        var sent: UInt64 = 0, received: UInt64 = 0, stalls: UInt64 = 0, peakQueued: UInt64 = 0, peakAge = 0.0
+        var grants = BLEGrantFigures(grantsSent: 0, grantsReceived: 0, controlBytesSent: 0, controlBytesReceived: 0)
+
+        init(_ deltas: ArraySlice<FlowDelta>, _ points: ArraySlice<FlowPoint>) {
+            for d in deltas {
+                sent = TraceAnalysis.saturatingAdd(sent, d.sent)
+                received = TraceAnalysis.saturatingAdd(received, d.received)
+                stalls = TraceAnalysis.saturatingAdd(stalls, d.stalls)
+                if let g = d.grants { grants = TraceAnalysis.combine(grants, g) { TraceAnalysis.saturatingAdd($0 ?? 0, $1) } }
+            }
+            peakQueued = points.lazy.map { $0.flow.queued }.max() ?? 0
+            peakAge = points.lazy.map { $0.flow.oldestQueuedAge }.max() ?? 0
+        }
     }
 
     /// Summarizes one side's flow and path entries. `offset` is added to every time (the
     /// gateway offset for an aligned iPhone trace, otherwise 0); entries whose shifted time is
     /// after `end`, when given, are left out.
     public static func bleFlow(of trace: ParsedTrace, side: Side, offset: Double = 0, end: Double? = nil) -> BLEFlowSide {
-        var points: [FlowPoint] = []
-        var unusable = 0
-        var modes: [String] = []
-        var paths: [AlignedEntry] = []
+        var points: [FlowPoint] = [], unusable = 0, modes: [String] = [], paths: [AlignedEntry] = []
         for entry in trace.entries {
             let time = entry.t + offset
             if let end = end, time > end { continue }
             switch entry.kind {
             case "bleFlow":
-                if let flow = parseBLEFlow(entry.value) {
-                    points.append(FlowPoint(time: time, rawTime: entry.t, flow: flow, grants: nil))
-                } else {
-                    unusable += 1
-                }
+                if let flow = parseBLEFlow(entry.value) { points.append(FlowPoint(time: time, rawTime: entry.t, flow: flow)) } else { unusable += 1 }
             case "bleGrants":
-                if let grants = parseBLEGrants(entry.value), let last = points.last,
-                   last.rawTime == entry.t, last.grants == nil {
+                if let grants = parseBLEGrants(entry.value), let last = points.last, last.rawTime == entry.t, last.grants == nil {
                     points[points.count - 1].grants = grants
                 } else {
                     unusable += 1
                 }
             case "creditMode":
-                if creditModeNames.contains(entry.value) {
-                    if modes.last != entry.value { modes.append(entry.value) }
-                } else {
-                    unusable += 1
-                }
+                if !creditModeNames.contains(entry.value) { unusable += 1 } else if modes.last != entry.value { modes.append(entry.value) }
             case "pathAccepted", "path":
-                if isPathValue(entry.value) {
-                    paths.append(AlignedEntry(time: time, side: side, entry: entry))
-                } else if entry.kind == "pathAccepted" {
-                    unusable += 1
-                }
+                if isPathValue(entry.value) { paths.append(AlignedEntry(time: time, side: side, entry: entry)) } else if entry.kind == "pathAccepted" { unusable += 1 }
             default:
                 break
             }
         }
 
         // Per-sample increases. Grant increases are from the last sample that had grants.
-        var deltas: [FlowDelta] = []
-        var resets = 0
-        var previous: BLEFlowFigures?
-        var previousGrants: BLEGrantFigures?
+        var deltas: [FlowDelta] = [], resets = 0
+        var previous: BLEFlowFigures?, previousGrants: BLEGrantFigures?
         for point in points {
             let f = point.flow
             let sent = counterIncrease(from: previous?.sent, to: f.sent)
@@ -573,19 +539,13 @@ extension TraceAnalysis {
             if sent.restarted || received.restarted { resets += 1 }
             var grants: BLEGrantFigures?
             if let g = point.grants {
-                let p = previousGrants
-                grants = BLEGrantFigures(
-                    grantsSent: counterIncrease(from: p?.grantsSent, to: g.grantsSent).increase,
-                    grantsReceived: counterIncrease(from: p?.grantsReceived, to: g.grantsReceived).increase,
-                    controlBytesSent: counterIncrease(from: p?.controlBytesSent, to: g.controlBytesSent).increase,
-                    controlBytesReceived: counterIncrease(from: p?.controlBytesReceived, to: g.controlBytesReceived).increase)
+                grants = combine(previousGrants, g) { counterIncrease(from: $0, to: $1).increase }
                 previousGrants = g
             }
             deltas.append(FlowDelta(sent: sent.increase, received: received.increase,
                                     stalls: counterIncrease(from: previous?.stalls, to: f.stalls).increase, grants: grants))
             previous = f
         }
-        let all = deltas[...]
 
         // Runs: maximal stretches of intervals (i-1, i), i >= 1, in which data moved.
         var runs: [BLEFlowRun] = []
@@ -598,30 +558,18 @@ extension TraceAnalysis {
             i += 1
         }
 
+        let t = FlowTotals(deltas[...], points[...]), g = t.grants
         return BLEFlowSide(side: side, samples: points.count, unusableEntries: unusable, counterResets: resets,
-                           creditModes: modes, bytesSent: sum(all) { $0.sent }, bytesReceived: sum(all) { $0.received },
-                           grantsSent: sum(all) { $0.grants?.grantsSent ?? 0 },
-                           grantsReceived: sum(all) { $0.grants?.grantsReceived ?? 0 },
-                           controlBytesSent: sum(all) { $0.grants?.controlBytesSent ?? 0 },
-                           controlBytesReceived: sum(all) { $0.grants?.controlBytesReceived ?? 0 },
-                           creditStalls: sum(all) { $0.stalls },
-                           peakQueuedBytes: points.lazy.map { $0.flow.queued }.max() ?? 0,
-                           peakOldestQueuedAge: points.lazy.map { $0.flow.oldestQueuedAge }.max() ?? 0,
+                           creditModes: modes, bytesSent: t.sent, bytesReceived: t.received,
+                           grantsSent: g.grantsSent, grantsReceived: g.grantsReceived,
+                           controlBytesSent: g.controlBytesSent, controlBytesReceived: g.controlBytesReceived,
+                           creditStalls: t.stalls, peakQueuedBytes: t.peakQueued, peakOldestQueuedAge: t.peakAge,
                            runs: runs, paths: paths)
     }
 
-    /// A saturating total of one figure over some deltas.
-    private static func sum(_ deltas: ArraySlice<FlowDelta>, _ figure: (FlowDelta) -> UInt64) -> UInt64 {
-        deltas.reduce(UInt64(0)) { saturatingAdd($0, figure($1)) }
-    }
-
     private static func makeRun(points: [FlowPoint], deltas: [FlowDelta], first: Int, last: Int) -> BLEFlowRun {
-        let run = deltas[first...last]
         // Interior intervals: all but the run's first and last, with a positive duration.
-        var interiorSent = 0.0
-        var interiorReceived = 0.0
-        var interiorTime = 0.0
-        var interior = 0
+        var interiorSent = 0.0, interiorReceived = 0.0, interiorTime = 0.0, interior = 0
         if last - first >= 2 {
             for k in (first + 1)...(last - 1) {
                 let duration = points[k].time - points[k - 1].time
@@ -634,21 +582,15 @@ extension TraceAnalysis {
         }
         let haveTime = interior > 0 && interiorTime > 0
         let window = points[(first - 1)...last]
+        let t = FlowTotals(deltas[first...last], window)
         // Grant figures only when the sample opening the run and every sample in it had grants.
-        let complete = window.allSatisfy { $0.grants != nil }
-        func grants(_ figure: @escaping (BLEGrantFigures) -> UInt64) -> UInt64? {
-            complete ? sum(run) { $0.grants.map(figure) ?? 0 } : nil
-        }
-        return BLEFlowRun(start: points[first - 1].time, end: points[last].time,
-                          bytesSent: sum(run) { $0.sent }, bytesReceived: sum(run) { $0.received },
+        let g = window.allSatisfy { $0.grants != nil } ? t.grants : nil
+        return BLEFlowRun(start: points[first - 1].time, end: points[last].time, bytesSent: t.sent, bytesReceived: t.received,
                           intervals: last - first + 1, interiorIntervals: interior,
                           sustainedSendRate: haveTime ? interiorSent / interiorTime : nil,
                           sustainedReceiveRate: haveTime ? interiorReceived / interiorTime : nil,
-                          grantsSent: grants { $0.grantsSent }, grantsReceived: grants { $0.grantsReceived },
-                          controlBytesSent: grants { $0.controlBytesSent },
-                          controlBytesReceived: grants { $0.controlBytesReceived },
-                          creditStalls: sum(run) { $0.stalls },
-                          peakQueuedBytes: window.lazy.map { $0.flow.queued }.max() ?? 0,
-                          peakOldestQueuedAge: window.lazy.map { $0.flow.oldestQueuedAge }.max() ?? 0)
+                          grantsSent: g?.grantsSent, grantsReceived: g?.grantsReceived,
+                          controlBytesSent: g?.controlBytesSent, controlBytesReceived: g?.controlBytesReceived,
+                          creditStalls: t.stalls, peakQueuedBytes: t.peakQueued, peakOldestQueuedAge: t.peakAge)
     }
 }

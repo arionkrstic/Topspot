@@ -10,13 +10,9 @@ import TopspotCore
 func readInput(_ path: String) throws -> String {
     let maximumBytes = 64 * 1024 * 1024
     var isDirectory: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else {
-        throw TraceReport.InputError("no such file")
-    }
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { throw TraceReport.InputError("no such file") }
     guard !isDirectory.boolValue else { throw TraceReport.InputError("is a directory") }
-    guard let handle = FileHandle(forReadingAtPath: path) else {
-        throw TraceReport.InputError("cannot be opened")
-    }
+    guard let handle = FileHandle(forReadingAtPath: path) else { throw TraceReport.InputError("cannot be opened") }
     defer { try? handle.close() }
     let data: Data
     do { data = try handle.read(upToCount: maximumBytes + 1) ?? Data() } catch { throw TraceReport.InputError("read failed") }

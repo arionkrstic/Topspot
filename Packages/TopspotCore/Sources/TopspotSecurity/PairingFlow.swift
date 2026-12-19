@@ -36,8 +36,12 @@ public struct PairingWindow: Equatable, Sendable {
     /// The user asked to pair a new device. Returns false while locked.
     public mutating func open(now: TimeInterval) -> Bool {
         observe(now)
-        guard !isLocked(now: now) else { return false }
-        openUntil = now + windowLength
+        // A window that never ends must not open: before this check `open(now: .infinity)` (or an
+        // infinite `windowLength`) left pairing open for every later time until the user or a
+        // success closed it. Fails closed (PairingFlowCoverageTests.testANonFiniteClockOpensNoWindow).
+        let until = now + windowLength
+        guard until.isFinite, !isLocked(now: now) else { return false }
+        openUntil = until
         attemptsInWindow = 0
         return true
     }
@@ -112,13 +116,17 @@ public struct PairingConfirmation {
 
     public init(outcome: PairingOutcome, now: TimeInterval, timeout: TimeInterval = 120) {
         self.outcome = outcome
-        deadline = now + timeout
+        // A deadline that is not finite (a NaN or infinite `now` or `timeout`) never came due, so
+        // the confirmation could wait forever. It counts as already passed instead: the first
+        // event aborts (PairingFlowCoverageTests.testANonFiniteClockOrTimeoutFailsClosed).
+        let end = now + timeout
+        deadline = end.isFinite ? end : -.infinity
         state = .awaitingUser(code: outcome.code)
     }
 
     public mutating func userAnswered(codesMatch: Bool, now: TimeInterval) -> [Action] {
         guard case .awaitingUser = state else { return [] }
-        if now >= deadline { return fail(.timedOut) }
+        if isPastDeadline(now) { return fail(.timedOut) }
         guard codesMatch else { return fail(.codeMismatch) }
         state = .awaitingPeer
         var actions: [Action] = [.sendConfirmation(outcome.confirmation())]
@@ -130,7 +138,7 @@ public struct PairingConfirmation {
     }
 
     public mutating func receivedPeerConfirmation(_ tag: Data, now: TimeInterval) -> [Action] {
-        if now >= deadline, !isFinished { return fail(.timedOut) }
+        if isPastDeadline(now), !isFinished { return fail(.timedOut) }
         switch state {
         case .awaitingUser:
             guard heldPeerTag == nil else { return fail(.badPeerConfirmation) }
@@ -144,11 +152,15 @@ public struct PairingConfirmation {
     }
 
     public mutating func tick(now: TimeInterval) -> [Action] {
-        guard !isFinished, now >= deadline else { return [] }
+        guard !isFinished, isPastDeadline(now) else { return [] }
         return fail(.timedOut)
     }
 
     public var isFinished: Bool { switch state { case .paired, .failed: return true; default: return false } }
+
+    /// `now >= deadline`, except that a NaN `now` also counts as past it: `nan >= deadline` is
+    /// false, so a NaN reading never timed out and let a late answer through. Fails closed.
+    private func isPastDeadline(_ now: TimeInterval) -> Bool { !(now < deadline) }
 
     private mutating func verify(_ tag: Data) -> [Action] {
         do {

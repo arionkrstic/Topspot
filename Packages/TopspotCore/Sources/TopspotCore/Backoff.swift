@@ -33,7 +33,11 @@ public struct RetryBackoff: Equatable, Sendable {
         guard !isExhausted else { return nil }
         let exponent = Double(min(attempts, 30))
         let ceiling = min(maximum, minimum * pow(2, exponent))
-        let unit = min(max(random.nextUnit(), 0), 1)
+        // A NaN draw passed through `min`/`max` unchanged and made the delay NaN, a wake that never
+        // comes due, so recovery stalled. It counts as 0, the shortest delay in range
+        // (CoverageGapTests.testBackoffClampsEveryDrawIntoItsRange).
+        let drawn = random.nextUnit()
+        let unit = drawn.isNaN ? 0 : min(max(drawn, 0), 1)
         let jittered = ceiling / 2 + unit * (ceiling / 2)
         attempts += 1
         return min(max(jittered, minimum), maximum)

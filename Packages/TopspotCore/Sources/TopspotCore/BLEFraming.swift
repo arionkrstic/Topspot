@@ -163,23 +163,23 @@ public struct BLEReassembler: Sendable {
         var buffer: Data
         var startedAt: TimeInterval
 
-        /// Copies the fragment's payload (its bytes after `header`) to the next free bytes of the
-        /// buffer. The caller has checked that it fits.
-        mutating func copyPayload(of fragment: Data, after header: Int) {
-            let count = fragment.count - header
-            guard count > 0 else { return }
+        /// Copies `payload` to the next free bytes of the buffer. The caller has checked that it
+        /// fits, and that the buffer has one owner (a copy left in the slot during the write once
+        /// duplicated the message per fragment), so it is written in place.
+        mutating func copy(_ payload: UnsafeRawBufferPointer) {
             let at = received
-            fragment.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
-                buffer.withUnsafeMutableBytes { (target: UnsafeMutableRawBufferPointer) in
-                    UnsafeMutableRawBufferPointer(rebasing: target[at..<(at + count)])
-                        .copyMemory(from: UnsafeRawBufferPointer(rebasing: source[header...]))
-                }
+            guard !payload.isEmpty else { return }
+            buffer.withUnsafeMutableBytes { (target: UnsafeMutableRawBufferPointer) in
+                UnsafeMutableRawBufferPointer(rebasing: target[at..<(at + payload.count)]).copyMemory(from: payload)
             }
-            received = at + count
+            received = at + payload.count
         }
     }
-    /// One slot per channel, indexed by raw value.
-    private var partials = [Partial?](repeating: nil, count: BLEChannel.slotCount)
+    /// One slot per channel, stored inline rather than in an array (`BLEChannel` has two cases),
+    /// so a partial is read and written in place: no array bounds or uniqueness check, and no
+    /// copy out of a slot and back per fragment.
+    private var controlPartial: Partial?
+    private var dataPartial: Partial?
 
     public init(maximumMessageLength: Int = 64 * 1024, maximumAge: TimeInterval = 10) {
         self.maximumMessageLength = min(maximumMessageLength, BLEFragmenter.maximumMessageLength)
@@ -187,80 +187,117 @@ public struct BLEReassembler: Sendable {
     }
 
     /// Bytes currently held for incomplete messages.
-    public var bufferedBytes: Int { partials.reduce(0) { $0 + ($1?.received ?? 0) } }
+    public var bufferedBytes: Int { (controlPartial?.received ?? 0) + (dataPartial?.received ?? 0) }
 
     /// Returns a complete message, or nil while more fragments are needed. The fragment is
     /// read in place (it may be a slice); only its payload is copied, once, into the message.
     public mutating func accept(_ fragment: Data, now: TimeInterval) throws -> (BLEChannel, Data)? {
-        expire(now: now)
+        _ = dropExpired(now: now)
         return try acceptExpired(fragment, now: now)
     }
 
-    /// `accept` for a caller that has just run `expire(now:)` with the same `now`, which makes a
-    /// second expiry pass a no-op (`BLEFlowEndpoint.receive`).
+    /// `accept` for a caller that has just run `expire(now:)` or `dropExpired(now:)` with the
+    /// same `now`, which makes a second expiry pass a no-op.
     mutating func acceptExpired(_ fragment: Data, now: TimeInterval) throws -> (BLEChannel, Data)? {
-        guard fragment.count >= BLEFragmenter.continuationHeaderLength else { throw BLEFramingError.emptyFragment }
-        let start = fragment.startIndex
-        let flags = fragment[start]
+        try fragment.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in try accept(bytes: bytes, now: now) }
+    }
+
+    /// `acceptExpired` on the fragment's bytes (`BLEFlowEndpoint.receive` reads them once for
+    /// routing and reassembly). Header, checks and payload come from one buffer pointer: no
+    /// `Data` subscript or second `withUnsafeBytes` per fragment.
+    mutating func accept(bytes: UnsafeRawBufferPointer, now: TimeInterval) throws -> (BLEChannel, Data)? {
+        guard bytes.count >= BLEFragmenter.continuationHeaderLength else { throw BLEFramingError.emptyFragment }
+        let flags = bytes[0]
         guard let channel = BLEChannel(rawValue: flags & 0x3F) else { throw BLEFramingError.unknownChannel(flags & 0x3F) }
-        let slot = Int(channel.rawValue)
+        let limit = maximumMessageLength
+        let message: Data?
+        switch channel {
+        case .control: message = try Self.fill(bytes, channel: channel, slot: &controlPartial, limit: limit, now: now)
+        case .data: message = try Self.fill(bytes, channel: channel, slot: &dataPartial, limit: limit, now: now)
+        }
+        guard let message else { return nil }
+        return (channel, message)
+    }
+
+    /// One fragment of `channel` against its slot. Checks run in the documented order with the
+    /// documented errors; every error after the slot was found drops it.
+    private static func fill(_ bytes: UnsafeRawBufferPointer, channel: BLEChannel, slot: inout Partial?,
+                             limit: Int, now: TimeInterval) throws -> Data? {
+        let flags = bytes[0]
         let isLast = flags & 0x40 != 0
-        let messageID = fragment[start + 1]
+        let messageID = bytes[1]
 
         if flags & 0x80 != 0 {
-            guard fragment.count >= BLEFragmenter.firstHeaderLength else { partials[slot] = nil; throw BLEFramingError.emptyFragment }
-            if partials[slot] != nil { partials[slot] = nil; throw BLEFramingError.interleavedMessage(channel) }
-            let expected = Int(fragment[start + 2]) << 8 | Int(fragment[start + 3])
-            guard expected <= maximumMessageLength else { throw BLEFramingError.messageTooLarge(expected) }
-            let count = fragment.count - BLEFragmenter.firstHeaderLength
-            guard count <= expected else { throw BLEFramingError.lengthMismatch(channel) }
+            guard bytes.count >= BLEFragmenter.firstHeaderLength else { slot = nil; throw BLEFramingError.emptyFragment }
+            if slot != nil { slot = nil; throw BLEFramingError.interleavedMessage(channel) }
+            let expected = Int(bytes[2]) << 8 | Int(bytes[3])
+            guard expected <= limit else { throw BLEFramingError.messageTooLarge(expected) }
+            let payload = UnsafeRawBufferPointer(rebasing: bytes[BLEFragmenter.firstHeaderLength...])
+            guard payload.count <= expected else { throw BLEFramingError.lengthMismatch(channel) }
             if isLast {
-                guard count == expected else { throw BLEFramingError.lengthMismatch(channel) }
-                return (channel, count == 0 ? Data() : fragment.withUnsafeBytes {
-                    Data(bytes: $0.baseAddress! + BLEFragmenter.firstHeaderLength, count: count)
-                })
+                guard payload.count == expected else { throw BLEFramingError.lengthMismatch(channel) }
+                return payload.isEmpty ? Data() : Data(bytes: payload.baseAddress!, count: payload.count)
             }
             // The declared length (bounded above) allocated once, exactly; continuations are
             // copied into place, with no reallocation and no `Data` call per fragment but one.
             var partial = Partial(messageID: messageID, expected: expected, received: 0,
                                   buffer: BLEFragmenter.exactBuffer(expected), startedAt: now)
-            partial.copyPayload(of: fragment, after: BLEFragmenter.firstHeaderLength)
-            partials[slot] = partial
+            partial.copy(payload)
+            slot = partial
             return nil
         }
 
-        guard var partial = partials[slot] else { throw BLEFramingError.continuationWithoutStart(channel) }
-        // Taken out of its slot before the write, so the buffer has one owner and is written in
-        // place. Writing while the slot still held a copy duplicated the whole partial message
-        // on every fragment: O(n²) per message. Every path below either puts it back or drops it.
-        partials[slot] = nil
-        guard partial.messageID == messageID else { throw BLEFramingError.interleavedMessage(channel) }
-        let count = fragment.count - BLEFragmenter.continuationHeaderLength
-        guard partial.received + count <= partial.expected else { throw BLEFramingError.lengthMismatch(channel) }
-        partial.copyPayload(of: fragment, after: BLEFragmenter.continuationHeaderLength)
-        if isLast {
-            guard partial.received == partial.expected else { throw BLEFramingError.lengthMismatch(channel) }
-            return (channel, partial.buffer)
+        guard let partialID = slot?.messageID else { throw BLEFramingError.continuationWithoutStart(channel) }
+        guard partialID == messageID else { slot = nil; throw BLEFramingError.interleavedMessage(channel) }
+        let payload = UnsafeRawBufferPointer(rebasing: bytes[BLEFragmenter.continuationHeaderLength...])
+        let filled = slot!.received + payload.count
+        // Past the declared length, or a last fragment short of it: the same error either way,
+        // and the partial is dropped, so the copy the checks once followed is skipped.
+        guard filled <= slot!.expected, !isLast || filled == slot!.expected else {
+            slot = nil
+            throw BLEFramingError.lengthMismatch(channel)
         }
-        partials[slot] = partial
-        return nil
+        guard isLast else {
+            slot!.copy(payload)  // in place
+            return nil
+        }
+        // Taken out of the slot before the last write, so the message's buffer has one owner.
+        var partial = slot!
+        slot = nil
+        partial.copy(payload)
+        return partial.buffer
+    }
+
+    /// Drops `slot`'s partial if older than `maximumAge`; whether it did.
+    private static func dropIfOld(_ slot: inout Partial?, now: TimeInterval, maximumAge: TimeInterval) -> Bool {
+        guard let startedAt = slot?.startedAt, now - startedAt > maximumAge else { return false }
+        slot = nil
+        return true
+    }
+
+    /// `expire(now:)` without building its array: drops the same partials and returns whether
+    /// the data channel's was one (`expire(now:).contains(.data)`).
+    @discardableResult
+    mutating func dropExpired(now: TimeInterval) -> Bool {
+        let age = maximumAge
+        _ = Self.dropIfOld(&controlPartial, now: now, maximumAge: age)
+        return Self.dropIfOld(&dataPartial, now: now, maximumAge: age)
     }
 
     /// Drops partial messages older than `maximumAge`. Returns the channels dropped, in raw
     /// value order.
     @discardableResult
     public mutating func expire(now: TimeInterval) -> [BLEChannel] {
+        let age = maximumAge
         var dropped: [BLEChannel] = []
-        for slot in partials.indices {
-            guard let startedAt = partials[slot]?.startedAt, now - startedAt > maximumAge else { continue }
-            partials[slot] = nil
-            if let channel = BLEChannel(rawValue: UInt8(slot)) { dropped.append(channel) }
-        }
+        if Self.dropIfOld(&controlPartial, now: now, maximumAge: age) { dropped.append(.control) }
+        if Self.dropIfOld(&dataPartial, now: now, maximumAge: age) { dropped.append(.data) }
         return dropped
     }
 
     public mutating func reset() {
-        for slot in partials.indices { partials[slot] = nil }
+        controlPartial = nil
+        dataPartial = nil
     }
 }
 

@@ -623,15 +623,20 @@ public struct BLEFlowEndpoint: Sendable {
     public mutating func receive(_ fragment: Data, now: TimeInterval) throws -> BLEFlowInbound? {
         if let failure { throw failure }
         do {
-            controlReassembler.expire(now: now)
-            if dataReassembler.expire(now: now).contains(.data) { throw BLEFlowError.partialDataExpired }
-            let channelBits = fragment.first.map { $0 & 0x3F }
-            if channelBits == BLEChannel.control.rawValue { controlBytesReceived += UInt64(fragment.count) }
-            // Data fragments go to the data reassembler; everything else, including empty
-            // fragments and unknown channels, to the control one, which rejects them as before.
-            // Both were just expired at `now`, so `accept`'s own expiry pass is skipped.
-            let accepted = try channelBits == BLEChannel.data.rawValue
-                ? dataReassembler.acceptExpired(fragment, now: now) : controlReassembler.acceptExpired(fragment, now: now)
+            // `expire(now:)` on both without building its arrays: `dropExpired` drops the same
+            // partials and answers `expire(now:).contains(.data)`.
+            controlReassembler.dropExpired(now: now)
+            if dataReassembler.dropExpired(now: now) { throw BLEFlowError.partialDataExpired }
+            // The fragment's bytes are read once, for routing and reassembly. Data fragments go to
+            // the data reassembler; everything else, including empty fragments and unknown
+            // channels, to the control one, which rejects them as before. Both were just expired
+            // at `now`, so `accept`'s own expiry pass is skipped.
+            let accepted = try fragment.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> (BLEChannel, Data)? in
+                let channelBits = bytes.first.map { $0 & 0x3F }
+                if channelBits == BLEChannel.control.rawValue { controlBytesReceived += UInt64(bytes.count) }
+                return try channelBits == BLEChannel.data.rawValue
+                    ? dataReassembler.accept(bytes: bytes, now: now) : controlReassembler.accept(bytes: bytes, now: now)
+            }
             guard case let (channel, message)? = accepted else { return nil }
             switch channel {
             case .control: return try acceptControl(message)

@@ -42,18 +42,12 @@ public enum TraceReport {
     /// a valid entry are passed on, so `TraceAnalysis.parse` counts them as malformed.
     public static func screen(jsonLines: String) -> Screened {
         let screener = Screener()
-        var accepted: [String] = []
-        var count = 0
-        var rejections: [RejectionReason: Int] = [:]
+        var accepted: [String] = [], count = 0, rejections: [RejectionReason: Int] = [:]
         for line in jsonLines.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             count += 1
-            if let reason = screener.reason(forJSONLine: trimmed) {
-                rejections[reason, default: 0] += 1
-            } else {
-                accepted.append(trimmed)
-            }
+            if let reason = screener.reason(forJSONLine: trimmed) { rejections[reason, default: 0] += 1 } else { accepted.append(trimmed) }
         }
         return Screened(acceptedJSONLines: accepted.joined(separator: "\n"), lineCount: count, rejections: rejections)
     }
@@ -84,10 +78,7 @@ public enum TraceReport {
 
         func reason(forText text: String) -> RejectionReason? {
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            for (reason, regex) in patterns where regex.firstMatch(in: text, options: [], range: range) != nil {
-                return reason
-            }
-            return nil
+            return patterns.first { $0.1.firstMatch(in: text, options: [], range: range) != nil }?.0
         }
 
         func reason(forJSONLine line: String) -> RejectionReason? {
@@ -144,15 +135,10 @@ public enum TraceReport {
     public struct LineCounts: Equatable, Sendable {
         /// Non-empty lines in the file.
         public let lines: Int
-        public let rejected: Int
-        public let malformed: Int
-        public let outOfOrder: Int
+        public let rejected, malformed, outOfOrder: Int
 
         public init(lines: Int, rejected: Int, malformed: Int, outOfOrder: Int) {
-            self.lines = lines
-            self.rejected = rejected
-            self.malformed = malformed
-            self.outOfOrder = outOfOrder
+            (self.lines, self.rejected, self.malformed, self.outOfOrder) = (lines, rejected, malformed, outOfOrder)
         }
 
         init(_ screened: Screened, _ parsed: TraceAnalysis.ParsedTrace) {
@@ -233,15 +219,12 @@ public enum TraceReport {
         let gatewayScreen = gatewayJSONLines.map { screen(jsonLines: $0) }
         let gateway = gatewayScreen.map { TraceAnalysis.parse(jsonLines: $0.acceptedJSONLines) }
 
-        var source = OffsetSource.noGateway
-        var used: Double?
+        var (source, used): (OffsetSource, Double?) = (.noGateway, nil)
         if let gateway = gateway {
             if let offset = offset, offset.isFinite {
-                source = .supplied
-                used = offset
+                (source, used) = (.supplied, offset)
             } else if offset == nil, let estimate = estimateOffset(client: client, gateway: gateway) {
-                source = .estimated(estimate.kind)
-                used = estimate.offset
+                (source, used) = (.estimated(estimate.kind), estimate.offset)
             } else {
                 source = .unaligned
             }
@@ -314,6 +297,11 @@ public enum TraceReport {
 
     static func sideName(_ side: TraceAnalysis.Side) -> String { side == .client ? "Mac" : "iPhone" }
 
+    /// A Markdown table's header row and separator row.
+    static func tableHead(_ columns: [String]) -> [String] {
+        ["| " + columns.joined(separator: " | ") + " |", "|" + String(repeating: "---|", count: columns.count)]
+    }
+
     /// Trace-derived text that passed screening, shown as code so Markdown cannot reinterpret it.
     static func code(_ text: String) -> String {
         isSafeValue(text) && !text.isEmpty ? "`\(text)`" : "(withheld)"
@@ -350,8 +338,7 @@ public enum TraceReport {
         if a.outages.isEmpty {
             out.append("None in the observed time.")
         } else {
-            out += ["| # | Start (s) | End (s) | Duration (s) | End | First failing layer | First failure event | Phone lifecycle at start | First data after (s) |",
-                    "|---|---|---|---|---|---|---|---|---|"]
+            out += tableHead(["#", "Start (s)", "End (s)", "Duration (s)", "End", "First failing layer", "First failure event", "Phone lifecycle at start", "First data after (s)"])
             for (index, outage) in a.outages.enumerated() {
                 let event = outage.firstFailureEvent.map {
                     "\(sideName($0.side)) \(code($0.entry.kind)) \(code($0.entry.value)) at \(seconds($0.time)) s"
@@ -403,8 +390,7 @@ public enum TraceReport {
         if sides.allSatisfy({ $0.isEmpty }) {
             return out + ["No `bleFlow`, `bleGrants`, `creditMode`, `pathAccepted` or `path` entries in \(trial.gatewayFlow == nil ? "the Mac trace" : "either trace").", ""]
         }
-        let gatewayAligned = trial.offset != nil
-        out.append("Counters are cumulative per BLE link and counted from zero again after a reset. Bytes are BLE flow payload (sealed data-link records), not application bytes. Sustained rates use each run's interior intervals only. \(trial.gatewayFlow == nil ? "" : (gatewayAligned ? "iPhone times are on the Mac timeline." : "iPhone times are on the iPhone's own clock (no offset)."))".trimmingCharacters(in: .whitespaces))
+        out.append("Counters are cumulative per BLE link and counted from zero again after a reset. Bytes are BLE flow payload (sealed data-link records), not application bytes. Sustained rates use each run's interior intervals only. \(trial.gatewayFlow == nil ? "" : (trial.offset != nil ? "iPhone times are on the Mac timeline." : "iPhone times are on the iPhone's own clock (no offset)."))".trimmingCharacters(in: .whitespaces))
         let items: [(String, (TraceAnalysis.BLEFlowSide) -> String)] = [
             ("Credit mode", flowModes), ("Flow samples", { "\($0.samples)" }),
             ("Data sent (B)", { "\($0.bytesSent)" }), ("Data received (B)", { "\($0.bytesReceived)" }),
@@ -419,37 +405,32 @@ public enum TraceReport {
         ]
         out += ["", "| Item | Mac | iPhone |", "|---|---|---|"]
         out += items.map { "| \($0.0) | \($0.1(trial.clientFlow)) | \(trial.gatewayFlow.map($0.1) ?? "not supplied") |" }
-        out += ["", "### Runs", ""]
-        if sides.allSatisfy({ $0.runs.isEmpty }) {
-            out.append("No run: no data moved between two flow samples.")
-        } else {
-            out += ["| Side | # | Start (s) | End (s) | Sent (B) | Received (B) | Sustained send (B/s) | Sustained receive (B/s) | Interior intervals | Grants sent / received | Control bytes sent / received | Stalls | Peak queue age (s) |",
-                    "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
-            for side in sides {
-                let name = sideName(side.side)
-                for (index, run) in side.runs.prefix(flowRowLimit).enumerated() {
-                    out.append("| \(name) | \(index + 1) | \(seconds(run.start)) | \(seconds(run.end)) | \(run.bytesSent) | \(run.bytesReceived) | \(rate(run.sustainedSendRate) ?? "n/a") | \(rate(run.sustainedReceiveRate) ?? "n/a") | \(run.interiorIntervals) | \(pair(run.grantsSent, run.grantsReceived) ?? "n/a") | \(pair(run.controlBytesSent, run.controlBytesReceived) ?? "n/a") | \(run.creditStalls) | \(seconds(run.peakOldestQueuedAge)) |")
-                }
-                if side.runs.count > flowRowLimit {
-                    out.append("| \(name) | \(side.runs.count - flowRowLimit) more runs not shown; see `--format flowcsv` | | | | | | | | | | | |")
-                }
-            }
+        out += sideTable("Runs", sides, { $0.runs }, empty: "No run: no data moved between two flow samples.",
+                         columns: ["Side", "#", "Start (s)", "End (s)", "Sent (B)", "Received (B)", "Sustained send (B/s)", "Sustained receive (B/s)", "Interior intervals", "Grants sent / received", "Control bytes sent / received", "Stalls", "Peak queue age (s)"],
+                         more: "more runs not shown; see `--format flowcsv`") { (name: String, number: Int, run: TraceAnalysis.BLEFlowRun) in
+            "| \(name) | \(number) | \(seconds(run.start)) | \(seconds(run.end)) | \(run.bytesSent) | \(run.bytesReceived) | \(rate(run.sustainedSendRate) ?? "n/a") | \(rate(run.sustainedReceiveRate) ?? "n/a") | \(run.interiorIntervals) | \(pair(run.grantsSent, run.grantsReceived) ?? "n/a") | \(pair(run.controlBytesSent, run.controlBytesReceived) ?? "n/a") | \(run.creditStalls) | \(seconds(run.peakOldestQueuedAge)) |"
         }
-        out += ["", "### Data-link paths", ""]
-        if sides.allSatisfy({ $0.paths.isEmpty }) {
-            out.append("No `pathAccepted` or `path` entries.")
-        } else {
-            out += ["| Side | Time (s) | Check | Path for transport |", "|---|---|---|---|"]
-            for side in sides {
-                for item in side.paths.prefix(flowRowLimit) {
-                    out.append("| \(sideName(side.side)) | \(seconds(item.time)) | \(item.entry.kind == "pathAccepted" ? "accepted" : "refused") | \(code(item.entry.value)) |")
-                }
-                if side.paths.count > flowRowLimit {
-                    out.append("| \(sideName(side.side)) | \(side.paths.count - flowRowLimit) more not shown | | |")
-                }
-            }
+        out += sideTable("Data-link paths", sides, { $0.paths }, empty: "No `pathAccepted` or `path` entries.",
+                         columns: ["Side", "Time (s)", "Check", "Path for transport"], more: "more not shown") { (name: String, _: Int, item: TraceAnalysis.AlignedEntry) in
+            "| \(name) | \(seconds(item.time)) | \(item.entry.kind == "pathAccepted" ? "accepted" : "refused") | \(code(item.entry.value)) |"
         }
         return out + [""]
+    }
+
+    /// A `### title` table of `row`s per side, at most `flowRowLimit` each with the rest counted
+    /// as `more`, or `empty` when no side has any.
+    static func sideTable<T>(_ title: String, _ sides: [TraceAnalysis.BLEFlowSide], _ items: (TraceAnalysis.BLEFlowSide) -> [T],
+                             empty: String, columns: [String], more: String, row: (String, Int, T) -> String) -> [String] {
+        guard sides.contains(where: { !items($0).isEmpty }) else { return ["", "### \(title)", "", empty] }
+        var out = ["", "### \(title)", ""] + tableHead(columns)
+        for side in sides {
+            let name = sideName(side.side), list = items(side)
+            out += list.prefix(flowRowLimit).enumerated().map { row(name, $0.offset + 1, $0.element) }
+            if list.count > flowRowLimit {
+                out.append("| \(name) | \(list.count - flowRowLimit) \(more) |" + String(repeating: " |", count: columns.count - 2))
+            }
+        }
+        return out
     }
 
     /// T1.4: one `side` row per trace and one `run` row per run, for spreadsheets. Not read
@@ -506,10 +487,8 @@ public enum TraceReport {
     }
 
     static func rejectionText(_ rejections: [RejectionReason: Int]) -> String {
-        RejectionReason.allCases.compactMap { reason -> String? in
-            guard let n = rejections[reason], n > 0 else { return nil }
-            return "\(reason.rawValue) \(n)"
-        }.joined(separator: ", ")
+        RejectionReason.allCases.compactMap { reason in rejections[reason].flatMap { $0 > 0 ? "\(reason.rawValue) \($0)" : nil } }
+            .joined(separator: ", ")
     }
 
     // MARK: - CSV for one trial
@@ -597,10 +576,7 @@ public enum TraceReport {
 
         public init(duration: Double, endReason: TraceAnalysis.OutageEnd,
                     firstFailure: TraceAnalysis.FailureLayer, timeToFirstData: Double?) {
-            self.duration = duration
-            self.endReason = endReason
-            self.firstFailure = firstFailure
-            self.timeToFirstData = timeToFirstData
+            (self.duration, self.endReason, self.firstFailure, self.timeToFirstData) = (duration, endReason, firstFailure, timeToFirstData)
         }
     }
 
@@ -609,8 +585,7 @@ public enum TraceReport {
         public let variant: RecoveryExperiment.Strategy?
         public let lifecycle: RecoveryExperiment.Lifecycle?
         public let offsetSource: OffsetSource
-        public let observed: Double
-        public let online: Double
+        public let observed, online: Double
         public let client: LineCounts
         public let gateway: LineCounts?
         public let outages: [OutageRecord]
@@ -618,14 +593,8 @@ public enum TraceReport {
         public init(variant: RecoveryExperiment.Strategy?, lifecycle: RecoveryExperiment.Lifecycle?,
                     offsetSource: OffsetSource, observed: Double, online: Double,
                     client: LineCounts, gateway: LineCounts?, outages: [OutageRecord]) {
-            self.variant = variant
-            self.lifecycle = lifecycle
-            self.offsetSource = offsetSource
-            self.observed = observed
-            self.online = online
-            self.client = client
-            self.gateway = gateway
-            self.outages = outages
+            (self.variant, self.lifecycle, self.offsetSource, self.observed) = (variant, lifecycle, offsetSource, observed)
+            (self.online, self.client, self.gateway, self.outages) = (online, client, gateway, outages)
         }
 
         public var isUnreliable: Bool { client.isUnreliable || (gateway?.isUnreliable ?? false) }
@@ -649,10 +618,7 @@ public enum TraceReport {
         public let line: Int
         public let problem: String
 
-        public init(line: Int, problem: String) {
-            self.line = line
-            self.problem = problem
-        }
+        public init(line: Int, problem: String) { (self.line, self.problem) = (line, problem) }
     }
 
     /// Reads a CSV written by `csv(_:)`. Strict: any unexpected header, field, count or
@@ -662,8 +628,7 @@ public enum TraceReport {
         var header = false
         // The trial row, its outages left empty, and the outage counts it states.
         var head: (record: TrialRecord, outages: Int, recovered: Int, censored: Int)?
-        var outages: [OutageRecord] = []
-        var lineNumber = 0
+        var outages: [OutageRecord] = [], lineNumber = 0
         func fail(_ problem: String) -> CSVError { CSVError(line: lineNumber, problem: problem) }
         for raw in text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }) {
             lineNumber += 1
@@ -694,9 +659,7 @@ public enum TraceReport {
                 guard !noGatewayCounts || source == .noGateway else { throw fail("gateway counts missing") }
                 let gateway = try noGatewayCounts ? nil : reader.lineCounts(14)
                 let observed = try reader.decimal(5), online = try reader.decimal(6)
-                guard observed >= 0, online >= 0, online <= observed + 0.0015 else {
-                    throw fail("online or observed time out of range")
-                }
+                guard observed >= 0, online >= 0, online <= observed + 0.0015 else { throw fail("online or observed time out of range") }
                 let outageCount = try reader.count(7), recoveredCount = try reader.count(8), censoredCount = try reader.count(9)
                 head = (record: TrialRecord(variant: variant, lifecycle: lifecycle, offsetSource: source, observed: observed,
                                             online: online, client: client, gateway: gateway, outages: []),
@@ -707,9 +670,7 @@ public enum TraceReport {
                 try reader.requireEmpty(3..<trialColumns)
                 guard try reader.count(18) == outages.count + 1 else { throw fail("outage index out of sequence") }
                 let start = try reader.decimal(19), end = try reader.decimal(20), duration = try reader.decimal(21)
-                guard duration >= 0, abs(end - start - duration) <= 0.0015 else {
-                    throw fail("duration does not match start and end")
-                }
+                guard duration >= 0, abs(end - start - duration) <= 0.0015 else { throw fail("duration does not match start and end") }
                 let endReason = try reader.parse(22, "unknown end reason", TraceAnalysis.OutageEnd.init(rawValue:))
                 let layer = try reader.parse(23, "unknown failure layer", TraceAnalysis.FailureLayer.init(rawValue:))
                 let hasEvent = !fields[24].isEmpty
@@ -722,9 +683,7 @@ public enum TraceReport {
                 }
                 _ = try reader.optionalDecimal(27)
                 let firstData = try reader.optionalDecimal(29)
-                guard firstData == nil || endReason == .recovered else {
-                    throw fail("first data on an outage that did not recover")
-                }
+                guard firstData == nil || endReason == .recovered else { throw fail("first data on an outage that did not recover") }
                 outages.append(OutageRecord(duration: duration, endReason: endReason, firstFailure: layer,
                                             timeToFirstData: firstData))
             default:
@@ -739,8 +698,7 @@ public enum TraceReport {
         }
         let t = h.record
         return TrialRecord(variant: t.variant, lifecycle: t.lifecycle, offsetSource: t.offsetSource,
-                           observed: t.observed, online: t.online, client: t.client, gateway: t.gateway,
-                           outages: outages)
+                           observed: t.observed, online: t.online, client: t.client, gateway: t.gateway, outages: outages)
     }
 
     struct FieldReader {
@@ -802,19 +760,12 @@ public enum TraceReport {
     public struct PooledSummary: Equatable, Sendable {
         public let variant: RecoveryExperiment.Strategy?
         public let lifecycle: RecoveryExperiment.Lifecycle?
-        public let trials: Int
-        public let unalignedTrials: Int
-        public let unreliableTrials: Int
-        public let observed: Double
-        public let online: Double
-        public let outages: Int
-        public let recovered: Int
-        public let censored: Int
-        public let reconnect: TraceAnalysis.DurationSummary
-        public let firstData: TraceAnalysis.DurationSummary
+        public let trials, unalignedTrials, unreliableTrials: Int
+        public let observed, online: Double
+        public let outages, recovered, censored: Int
+        public let reconnect, firstData: TraceAnalysis.DurationSummary
         public let failureLayers: [TraceAnalysis.FailureLayer: Int]
-        public let refusedLines: Int
-        public let malformedLines: Int
+        public let refusedLines, malformedLines: Int
     }
 
     static let layerOrder: [TraceAnalysis.FailureLayer] = [.control, .dataLink, .cellular, .ambiguous, .unknown]
@@ -827,10 +778,7 @@ public enum TraceReport {
     /// Pools trials by lifecycle and variant. Groups come in `Lifecycle.allCases` order,
     /// then `knownVariants` order, with unspecified labels last.
     public static func pool(_ trials: [TrialRecord], minimumSamplesForP95: Int = 20) -> [PooledSummary] {
-        var groups: [GroupKey: [TrialRecord]] = [:]
-        for trial in trials {
-            groups[GroupKey(variant: trial.variant, lifecycle: trial.lifecycle), default: []].append(trial)
-        }
+        let groups = Dictionary(grouping: trials) { GroupKey(variant: $0.variant, lifecycle: $0.lifecycle) }
         func lifecycleRank(_ l: RecoveryExperiment.Lifecycle?) -> Int {
             l.flatMap { RecoveryExperiment.Lifecycle.allCases.firstIndex(of: $0) } ?? RecoveryExperiment.Lifecycle.allCases.count
         }
@@ -880,13 +828,11 @@ public enum TraceReport {
         func labels(_ p: PooledSummary) -> String { "| `\(lifecycleLabel(p.lifecycle))` | `\(variantLabel(p.variant))` | " }
         var out = ["# Trace summary · \(plural(trials, "trial", "trials"))", "",
                    "Pooled by `topspot-trace summarize` from CSV files written by `topspot-trace analyze --format csv`, one file per trial. It holds only times, counts and fixed names.",
-                   "", "| Lifecycle | Variant | Trials | Observed (s) | Online | Outages | Recovered | Censored | Reconnect (s) | First data (s) |",
-                   "|---|---|---|---|---|---|---|---|---|---|"]
+                   ""] + tableHead(["Lifecycle", "Variant", "Trials", "Observed (s)", "Online", "Outages", "Recovered", "Censored", "Reconnect (s)", "First data (s)"])
         out += pooled.map { p in
             labels(p) + "\(p.trials) | \(seconds(p.observed)) | \(percent(p.online, of: p.observed)) | \(p.outages) | \(p.recovered) | \(p.censored) | n = \(p.reconnect.count); \(statistic(p.reconnect, threshold: threshold)) | n = \(p.firstData.count); \(statistic(p.firstData, threshold: threshold)) |"
         }
-        out += ["", "## First failing layer", "", "| Lifecycle | Variant | " + layerOrder.map { $0.rawValue }.joined(separator: " | ") + " |",
-                "|---|---|" + layerOrder.map { _ in "---|" }.joined()]
+        out += ["", "## First failing layer", ""] + tableHead(["Lifecycle", "Variant"] + layerOrder.map { $0.rawValue })
         out += pooled.map { p in labels(p) + layerOrder.map { String(p.failureLayers[$0] ?? 0) }.joined(separator: " | ") + " |" }
         out += ["", "## Notes", "",
                 "- Statistics: \(TraceAnalysis.DurationSummary.methodDescription). D14: percentiles only at \(threshold) or more samples; below that, ranges."]
@@ -916,9 +862,7 @@ public enum TraceReport {
         public let standardError: String
 
         public init(exitCode: Int32, standardOutput: String, standardError: String) {
-            self.exitCode = exitCode
-            self.standardOutput = standardOutput
-            self.standardError = standardError
+            (self.exitCode, self.standardOutput, self.standardError) = (exitCode, standardOutput, standardError)
         }
     }
 
@@ -935,9 +879,7 @@ public enum TraceReport {
     public struct InputError: Error, Equatable, Sendable {
         public let message: String
 
-        public init(_ message: String) {
-            self.message = message
-        }
+        public init(_ message: String) { self.message = message }
     }
 
     public static let usage = """

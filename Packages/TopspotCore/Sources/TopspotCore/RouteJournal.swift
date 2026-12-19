@@ -48,9 +48,7 @@ public struct JournalRoute: Codable, Hashable, Sendable {
     public var reject: Bool
 
     public init(gateway: String? = nil, interface: String? = nil, reject: Bool = false) {
-        self.gateway = gateway
-        self.interface = interface
-        self.reject = reject
+        (self.gateway, self.interface, self.reject) = (gateway, interface, reject)
     }
 }
 
@@ -60,11 +58,7 @@ public struct JournalProxy: Codable, Hashable, Sendable {
     public var host: String
     public var port: Int
 
-    public init(enabled: Bool, host: String, port: Int) {
-        self.enabled = enabled
-        self.host = host
-        self.port = port
-    }
+    public init(enabled: Bool, host: String, port: Int) { (self.enabled, self.host, self.port) = (enabled, host, port) }
 }
 
 /// The value of a `JournalTarget`. Its case must match the target's.
@@ -79,8 +73,7 @@ public enum JournalValue: Codable, Hashable, Sendable {
 public struct JournalEntry: Codable, Equatable, Sendable {
     public var sequence: UInt64
     public var target: JournalTarget
-    public var prior: JournalValue?
-    public var applied: JournalValue?
+    public var prior, applied: JournalValue?
 }
 
 /// What happens to owned state when the data path ends without an intentional
@@ -111,8 +104,7 @@ public struct ObservedNetworkState: Equatable, Sendable {
     public var unreadable: Set<JournalTarget>
 
     public init(values: [JournalTarget: JournalValue] = [:], unreadable: Set<JournalTarget> = []) {
-        self.values = values
-        self.unreadable = unreadable
+        (self.values, self.unreadable) = (values, unreadable)
     }
 }
 
@@ -125,22 +117,17 @@ public struct RestoreStep: Equatable, Sendable {
     public var restoreTo: JournalValue?
 
     public init(target: JournalTarget, expectedCurrent: JournalValue?, restoreTo: JournalValue?) {
-        self.target = target
-        self.expectedCurrent = expectedCurrent
-        self.restoreTo = restoreTo
+        (self.target, self.expectedCurrent, self.restoreTo) = (target, expectedCurrent, restoreTo)
     }
 }
 
 /// A target someone else changed after Topspot did: left exactly as it is.
 public struct PreservedChange: Equatable, Sendable {
     public var target: JournalTarget
-    public var topspotSet: JournalValue?
-    public var observed: JournalValue?
+    public var topspotSet, observed: JournalValue?
 
     public init(target: JournalTarget, topspotSet: JournalValue?, observed: JournalValue?) {
-        self.target = target
-        self.topspotSet = topspotSet
-        self.observed = observed
+        (self.target, self.topspotSet, self.observed) = (target, topspotSet, observed)
     }
 }
 
@@ -220,14 +207,10 @@ public struct RouteJournal: Equatable, Sendable {
 
     // MARK: Persistence
 
-    private struct Header: Decodable {
-        var format: String
-        var version: Int
-    }
+    private struct Header: Decodable { var format: String, version: Int }
 
     private struct Wire: Codable {
-        var format: String
-        var version: Int
+        var format: String, version: Int
         var policy: FailurePolicy
         var entries: [JournalEntry]
     }
@@ -263,8 +246,7 @@ public struct RouteJournal: Equatable, Sendable {
     private struct Ownership {
         var target: JournalTarget
         var firstSequence: UInt64
-        var restoreTo: JournalValue?
-        var applied: JournalValue?
+        var restoreTo, applied: JournalValue?
     }
 
     /// Changes to one target are chained while each one's `prior` is what the one

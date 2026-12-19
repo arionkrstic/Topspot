@@ -320,6 +320,25 @@ func flowCase(writeLength: Int, peekCommit: Bool = false) throws {
     row(peekCommit ? "ble flow peek+commit" : "ble flow send+receive", "w=\(writeLength)", result)
 }
 
+/// `BLEFlowEndpoint.receive` alone, the path both devices run for every fragment they receive:
+/// one 4 KiB data message's fragments, made once before the rounds, through one receiver
+/// (plaintext credit, default bounds), read at once, the grant that earns staged and dropped.
+func flowReceiveCase(writeLength: Int) throws {
+    var receiver = BLEFlowEndpoint(maximumWriteLength: writeLength, creditMode: .plaintext)
+    let message = pattern(receiver.configuration.maximumDataMessageLength, seed: 4)
+    let prepared = try BLEFragmenter.fragments(of: message, channel: .data, messageID: 3, maximumWriteLength: writeLength)
+    guard receiver.nextFragment() != nil else { throw BenchFailure("flow receive: no initial grant") }
+    let result = try run {
+        for fragment in prepared { _ = try receiver.receive(fragment, now: 0) }
+        var delivered = 0
+        while let data = receiver.readData() { delivered += data.count }
+        while receiver.nextFragment() != nil {}
+        guard delivered == message.count else { throw BenchFailure("flow receive lost bytes") }
+        return (delivered, prepared.count)
+    }
+    row("ble flow receive", "w=\(writeLength)", result)
+}
+
 /// One `Data` append form on its own (EFFICIENCY.md, Data copy forms): each round appends the `size`
 /// bytes after a 12-byte header of a `12 + size`-byte source (the shape of `SealedBox.combined`
 /// after its nonce) to a new `Data` reserved for them, then checks the count and the last byte.
@@ -423,6 +442,7 @@ do {
         try framingHalfCase(reassembling: true, writeLength: length)
     }
     try flowCase(writeLength: 185, peekCommit: true)
+    for length in [20, 185, 512] { try flowReceiveCase(writeLength: length) }
     for size in [64, SealedRecordCodec.maximumPlaintext] {
         for form in ["slice", "rawseq", "ptr", "array", "lazy", "byte", "copy"] { try appendCase(form: form, size: size) }
     }
