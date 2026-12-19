@@ -163,3 +163,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: ResumeRecordTests (3) added; Linux CI result in the next record. App wiring uncompiled. No byte-exact continuity test has run on a device.
 - Blockers: Apple toolchain and devices for the M1.2 transfer tests.
 - Next: Confirm CI. Then T1 instrumentation hooks (redacted, monotonic) in TopspotCore.
+
+## 2026-12-19 · T1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added TraceRecorder to TopspotCore: a bounded timeline of typed events (lifecycle names from a fixed list, Bluetooth state, session status, proposals, decisions, data link ready or failed, observed path, resume stream count, queue depth and oldest age, cellular, heartbeat interval) with times relative to a monotonic origin, control-recovery durations derived from status changes, and JSON Lines export for a user-chosen share. Free text is impossible by construction: unknown lifecycle names record as "other" and the gateway's rejection reason is dropped. Not yet hooked into the apps.
+- Evidence: CI run 50435481490 on 4642c14 passed (ResumeRecordTests included). TraceTests (3) added; result in the next record.
+- Blockers: Device lifecycle events for W2 need the apps running on hardware.
+- Next: Confirm CI; hook the recorder into SessionDriver status and both apps; then the W2 lock trial procedure.

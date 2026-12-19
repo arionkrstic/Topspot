@@ -18,7 +18,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | A1 | Active | Baseline and licensing | Reproducible comparison or explicit build blockers, approved target graph. |
 | L1 | Active | Supported iOS runtime | Choose a legitimate execution host before investing in lock recovery. |
 | N1 | Active | Topspot-only build | No Personal Hotspot dependency with default or stale preferences. |
-| T1 | Queued | Measurement harness | Redacted timeline distinguishes path, process and data stalls. |
+| T1 | Active | Measurement harness | Redacted timeline distinguishes path, process and data stalls. |
 | S1 | Active | Trust boundary | Unpaired or revoked devices cannot use or resume the relay. |
 | W1 | Active | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
 | W2 | Queued | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
@@ -132,6 +132,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · T1 — Added a bounded, typed, redacted event timeline with monotonic times and recovery durations, exportable only by the user. Logic tested on Linux; not yet hooked into the apps.
 
 - 2026-12-19 · M1 — Open streams now resume across a change of link in source: the inherited mux is kept, and both sides exchange stream positions on the new authenticated link. Position records tested on Linux; app wiring not yet compiled.
 
