@@ -169,3 +169,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: CI run 50435481490 on 4642c14 passed (ResumeRecordTests included). TraceTests (3) added; result in the next record.
 - Blockers: Device lifecycle events for W2 need the apps running on hardware.
 - Next: Confirm CI; hook the recorder into SessionDriver status and both apps; then the W2 lock trial procedure.
+
+## 2026-12-19 · R1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added KeepAwakePolicy to TopspotCore (separate opt-in, off by default, held only while the session reports Internet, released on serious heat or below 20% on battery) and a Mac KeepAwake adapter holding only a no-idle-sleep IOPM assertion, released on disconnect and quit. Closed-lid operation is deliberately not offered: the inherited path needs the privileged root helper, which needs separate authorization. The Mac menu gained the opt-in toggle with the closed-bag warning, and a user-initiated "Copy diagnostics" that exports the T1 trace; ClientController now records every status change in the trace. Inherited macOS/App/Power/KeepAwake.swift is untouched.
+- Evidence: CI run on 83f0bdb result pending at commit time; KeepAwakePolicyTests (2) added. IOKit adapter and app changes uncompiled.
+- Blockers: Closed-lid support needs a decision on the privileged helper; battery and thermal behavior needs a Mac.
+- Next: Confirm CI; then the iPhone Live Activity (I1.2) or the W2 lock trial procedure.

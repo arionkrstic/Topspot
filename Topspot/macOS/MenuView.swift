@@ -50,8 +50,22 @@ struct MenuView: View {
                 }
             }
 
+            Toggle("Keep Mac awake while connected", isOn: $client.keepAwakeEnabled)
+            if let note = client.keepAwakeNote {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+            }
+            Text("Doesn't keep the Mac running with the lid closed. Never run a Mac in a closed bag.")
+                .font(.caption).foregroundStyle(.secondary)
+
             Divider()
-            Button("Quit Topspot") { NSApplication.shared.terminate(nil) }
+            Button("Copy diagnostics") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(client.exportTrace(), forType: .string)
+            }
+            Button("Quit Topspot") {
+                client.disconnect()
+                NSApplication.shared.terminate(nil)
+            }
         }
         .padding(14)
         .frame(width: 300)

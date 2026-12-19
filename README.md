@@ -28,7 +28,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | M1 | Active | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
 | D1 | Active | Adaptive selection | Auto follows demand without flapping or silently using hotspot. |
 | U1 | Queued | Cable migration | Use USB by choice; test detach and explicit return to Auto. |
-| R1 | Queued | System routing and safety | Connect and disconnect leave no unintended network or power state. |
+| R1 | Active | System routing and safety | Connect and disconnect leave no unintended network or power state. |
 | I1 | Active | Native status surfaces | Every displayed state matches the data plane. |
 | Q1 | Queued | Release validation | Reproducible results for each advertised device, mode and lifecycle. |
 | X1 | Deferred | iPad and multiple peers | Independent feasibility first, then isolated concurrent traffic. |
@@ -132,6 +132,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · R1 — Added opt-in Mac keep-awake that only prevents idle sleep while traffic flows and releases on low battery or heat; closed-lid support left for a separate decision. Diagnostics export wired to the trace. Policy tested on Linux; Mac code not yet compiled.
 
 - 2026-12-19 · T1 — Added a bounded, typed, redacted event timeline with monotonic times and recovery durations, exportable only by the user. Logic tested on Linux; not yet hooked into the apps.
 

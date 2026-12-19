@@ -25,6 +25,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     @Published var selectedPhone: PeerID?
     @Published private(set) var pairingCode: String?
     @Published private(set) var pairingMessage: String?
+    @Published private(set) var keepAwakeNote: String?
+    @Published var keepAwakeEnabled = false { didSet { applyKeepAwake() } }
+    private(set) var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
+    private let keepAwake = KeepAwake()
 
     private let store: DeviceStore
     private let identity: DeviceIdentity
@@ -53,7 +57,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         let machine = SessionMachine(pairedPeers: peers, localTransports: [.bluetooth, .peerWiFi, .usb])
         driver = SessionDriver(machine: machine, control: self, data: self, scheduler: self,
                                clock: { ProcessInfo.processInfo.systemUptime })
-        driver.onStatus = { [weak self] in self?.status = $0 }
+        driver.onStatus = { [weak self] in self?.statusChanged($0) }
         wireCentral()
     }
 
@@ -68,6 +72,23 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         driver.post(.userDisconnect)
         retireMux()
         proxy.stop()
+        keepAwake.release()
+    }
+
+    /// Text for a diagnostics export the user chooses to share. Contains no destinations,
+    /// addresses or device identifiers.
+    func exportTrace() -> String { trace.exportJSONLines() }
+
+    private func statusChanged(_ newStatus: SessionStatus) {
+        status = newStatus
+        trace.record(status: newStatus, now: ProcessInfo.processInfo.systemUptime)
+        applyKeepAwake()
+    }
+
+    private func applyKeepAwake() {
+        keepAwake.policy.optedIn = keepAwakeEnabled
+        keepAwake.update(status: status)
+        if case .blocked(let reason) = keepAwake.decision { keepAwakeNote = reason } else { keepAwakeNote = nil }
     }
 
     func select(_ newMode: DataMode) {
@@ -397,7 +418,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                                                                localTransports: [.bluetooth, .peerWiFi, .usb]),
                                        control: self, data: self, scheduler: self,
                                        clock: { ProcessInfo.processInfo.systemUptime })
-                driver.onStatus = { [weak self] in self?.status = $0 }
+                driver.onStatus = { [weak self] in self?.statusChanged($0) }
                 endPairing("Paired.")
             case .abort:
                 _ = try? central.send(PairingMessage.abort.encoded(), on: .control)
