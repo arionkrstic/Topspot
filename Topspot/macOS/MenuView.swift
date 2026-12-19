@@ -3,7 +3,8 @@ import SwiftUI
 import TopspotCore
 
 /// The menu bar panel. Status comes only from the session state; traffic figures come from
-/// the controller's one-second demand samples.
+/// the controller's demand samples (1 s, 4 s while idle). Only `TrafficView` observes them
+/// (P2.5), so a sample never re-renders the rest of the menu or the menu bar label.
 /// Status: not yet compiled on an Apple SDK.
 struct MenuView: View {
     @ObservedObject var client: ClientController
@@ -119,13 +120,13 @@ struct MenuView: View {
 /// Upload and download rates (bytes applications offered per second), bytes this session and
 /// how long it has had Internet. Status: not yet compiled on an Apple SDK.
 struct TrafficView: View {
-    let traffic: TrafficSummary
+    @ObservedObject var traffic: LiveValue<TrafficSummary>
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 12) {
-                Label(Self.rate(traffic.uplinkBytesPerSecond), systemImage: "arrow.up")
-                Label(Self.rate(traffic.downlinkBytesPerSecond), systemImage: "arrow.down")
+                Label(Self.rate(traffic.value.uplinkBytesPerSecond), systemImage: "arrow.up")
+                Label(Self.rate(traffic.value.downlinkBytesPerSecond), systemImage: "arrow.down")
             }
             .font(.system(.callout, design: .monospaced))
             Text(sessionLine).font(.caption).foregroundStyle(.secondary)
@@ -134,9 +135,9 @@ struct TrafficView: View {
     }
 
     private var sessionLine: String {
-        var parts = ["This session: " + Self.bytes(traffic.sessionBytesUp) + " up, "
-                     + Self.bytes(traffic.sessionBytesDown) + " down"]
-        if let duration = traffic.connectedFor { parts.append("connected " + Self.duration(duration)) }
+        var parts = ["This session: " + Self.bytes(traffic.value.sessionBytesUp) + " up, "
+                     + Self.bytes(traffic.value.sessionBytesDown) + " down"]
+        if let duration = traffic.value.connectedFor { parts.append("connected " + Self.duration(duration)) }
         return parts.joined(separator: " · ")
     }
 

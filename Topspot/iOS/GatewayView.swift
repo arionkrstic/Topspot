@@ -9,6 +9,7 @@ import TopspotCore
 struct GatewayView: View {
     @ObservedObject var gateway: GatewayController
     @StateObject private var conditions = DeviceConditions()
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("topspot.introSeen") private var introSeen = false
     @State private var showIntro = false
     @State private var showPocketWarning = false
@@ -51,6 +52,10 @@ struct GatewayView: View {
             conditions.start()
             if !introSeen { showIntro = true }
         }
+        // P2.5: battery and heat readings only redraw this screen while it can be seen.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { conditions.start() } else if phase == .background { conditions.stop() }
+        }
     }
 
     // MARK: Sections
@@ -92,12 +97,7 @@ struct GatewayView: View {
     }
 
     private var trafficSection: some View {
-        Section("Traffic") {
-            LabeledContent("Download", value: Self.rate(gateway.traffic.downloadRate))
-            LabeledContent("Upload", value: Self.rate(gateway.traffic.uploadRate))
-            LabeledContent("This session", value: "↓ " + Self.bytes(gateway.traffic.downloaded)
-                           + "  ↑ " + Self.bytes(gateway.traffic.uploaded))
-        }
+        Section("Traffic") { TrafficRows(traffic: gateway.traffic) }
     }
 
     private var pairingSection: some View {
@@ -107,8 +107,9 @@ struct GatewayView: View {
                 Button("Codes match") { gateway.answerPairingCode(matches: true) }
                 Button("Don't match", role: .destructive) { gateway.answerPairingCode(matches: false) }
             } else if gateway.pairingLocked {
-                // Counts down in wall-clock time, as the lockout itself is measured.
-                TimelineView(.periodic(from: .now, by: 1)) { context in
+                // Counts down in wall-clock time, as the lockout itself is measured. P2.5: the
+                // text shows whole minutes, so it redraws only when that changes, not every second.
+                TimelineView(.explicit(Self.lockoutRedraws(remaining: gateway.pairingLockoutRemaining()))) { context in
                     let remaining = gateway.pairingLockoutRemaining(at: context.date)
                     if remaining > 0 {
                         Text("Too many failed attempts. You can pair again in \(Self.waitText(remaining)).")
@@ -198,12 +199,33 @@ struct GatewayView: View {
         return minutes % 60 == 0 ? hours : hours + " " + count(minutes % 60, "minute")
     }
 
+    /// When the lockout text changes: now, half a second after each whole minute left is
+    /// reached, and just after the end, when the button returns. At most 1,442 dates (24 h).
+    static func lockoutRedraws(remaining: TimeInterval, now: Date = Date()) -> [Date] {
+        let end = now.addingTimeInterval(max(0, remaining))
+        let minutes = Int((max(0, remaining) / 60).rounded(.up))
+        return [now] + (0...minutes).reversed().map { end.addingTimeInterval(0.5 - Double($0) * 60) }.filter { $0 > now }
+    }
+
     static func rate(_ bytesPerSecond: Double) -> String {
         bytes(Int64(max(0, bytesPerSecond))) + "/s"
     }
 
     static func bytes(_ count: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+    }
+}
+
+/// The traffic rows (P2.5): the only view that observes the per-sample figures, so a sample
+/// redraws these three rows and nothing else.
+struct TrafficRows: View {
+    @ObservedObject var traffic: LiveValue<GatewayTraffic>
+
+    var body: some View {
+        LabeledContent("Download", value: GatewayView.rate(traffic.value.downloadRate))
+        LabeledContent("Upload", value: GatewayView.rate(traffic.value.uploadRate))
+        LabeledContent("This session", value: "↓ " + GatewayView.bytes(traffic.value.downloaded)
+                       + "  ↑ " + GatewayView.bytes(traffic.value.uploaded))
     }
 }
 

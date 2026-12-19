@@ -29,7 +29,7 @@ Removing a Mac in the iPhone app deletes its key from the iPhone. Whether Keycha
 
 Topspot's links are encrypted and only paired devices can use them, but some radio activity is visible to anyone nearby:
 
-- **Bluetooth.** While sharing is started, or while a pairing window is open, the iPhone advertises Topspot's Bluetooth service. The advertisement carries Topspot's fixed service number and no name or key of Topspot's, so a nearby scanner can tell that a Topspot iPhone is near. Whether iOS lets a device that connects read the iPhone's own Bluetooth name has not yet been checked [to be confirmed on devices]. The Mac only scans; it does not advertise.
+- **Bluetooth.** While sharing is started, or while a pairing window is open, and no Mac is connected, the iPhone advertises Topspot's Bluetooth service. The advertisement carries Topspot's fixed service number and no name or key of Topspot's, so a nearby scanner can tell that a Topspot iPhone is near. Whether iOS lets a device that connects read the iPhone's own Bluetooth name has not yet been checked [to be confirmed on devices]. The Mac only scans; it does not advertise.
 - **Peer-to-peer Wi-Fi.** When a peer Wi-Fi link starts, the Mac publishes a local network service (`_topspot._tcp`) with a random name and a short tag that changes with every session and cannot be used to link sessions. Topspot is designed to publish it only on Apple's peer-to-peer Wi-Fi interface; until that is confirmed on devices, assume that other devices on the same Wi-Fi network may see that a Topspot Mac is accepting a connection.
 - **Traffic patterns.** Anyone who can receive the radio signals can see how much is sent and when, but not what.
 

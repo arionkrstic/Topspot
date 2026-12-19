@@ -50,7 +50,9 @@ final class GatewayController: ObservableObject {
     @Published private(set) var controlConnected = false
     @Published private(set) var activeClient: PeerID?
     @Published private(set) var activeTransport: TransportKind?
-    @Published private(set) var traffic = GatewayTraffic()
+    /// P2.5: observed only by the screen's traffic rows, so a sample never re-renders the rest
+    /// of the screen, and published only when a figure changed.
+    let traffic = LiveValue(GatewayTraffic())
     @Published private(set) var pairedClients: [PeerID] = []
     @Published private(set) var pairingCode: String?
     @Published private(set) var pairingMessage: String?
@@ -148,7 +150,10 @@ final class GatewayController: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 let available = path.status == .satisfied
-                if available != self.cellularAvailable { self.record(.cellular(available)) }
+                // P2.5: a path update that leaves cellular as it was changes nothing (the machine
+                // ignores it too), so it neither re-renders the screen nor runs the effects pass.
+                guard available != self.cellularAvailable else { return }
+                self.record(.cellular(available))
                 self.cellularAvailable = available
                 self.apply(self.gateway.handle(.cellularChanged(available), now: self.now))
             }
@@ -165,7 +170,7 @@ final class GatewayController: ObservableObject {
         apply(gateway.handle(.usbAttachment(true), now: now))
         socks.counter.reset()
         meter.reset()
-        traffic = GatewayTraffic()
+        traffic.set(GatewayTraffic())
         try? socks.start()
         running = true
         record(.recovery(Self.recovery))
@@ -277,7 +282,7 @@ final class GatewayController: ObservableObject {
         peripheral.onAvailability = { [weak self] availability in
             guard let self else { return }
             if availability != self.bluetooth { self.record(.bluetooth(availability)) }
-            self.bluetooth = availability
+            self.assignIfChanged(\.bluetooth, availability)
         }
         peripheral.onClientSubscribed = { [weak self] central in
             guard let self else { return }
@@ -518,16 +523,22 @@ final class GatewayController: ObservableObject {
         // session, ends it so no later peer can resume them.
         if muxOwner != nil, gateway.client != muxOwner { endMux() }
         refreshPublished()
+        followClient()
         recordStatusIfChanged()
         activity.update(summary())
         if controlBroken { endClientSession() }
     }
 
+    /// P2.5: runs after every effects pass (each control message and demand reading), so each
+    /// value is assigned only when it changed; an unchanged pass re-renders nothing.
     private func refreshPublished() {
-        status = gateway.status
-        activeClient = gateway.client
-        activeTransport = gateway.active
-        controlConnected = gateway.controlUp && gateway.client != nil && secure?.isEstablished == true
+        assignIfChanged(\.status, gateway.status)
+        assignIfChanged(\.activeClient, gateway.client)
+        assignIfChanged(\.activeTransport, gateway.active)
+        assignIfChanged(\.controlConnected, gateway.controlUp && gateway.client != nil && secure?.isEstablished == true)
+        // P2.4 (docs/RADIO.md): low connection latency while the link is being set up or BLE
+        // carries data, power-saving latency when BLE only carries control.
+        peripheral.prefersLowLatency = !controlProven || gateway.armed == .bluetooth || gateway.active == .bluetooth
     }
 
     private func summary() -> GatewaySummary {
@@ -539,27 +550,34 @@ final class GatewayController: ObservableObject {
         default: health = .waiting
         }
         return GatewaySummary(clients: gateway.client == nil ? 0 : 1, transport: gateway.active, health: health,
-                              bytesPerSecond: traffic.downloadRate + traffic.uploadRate,
-                              sessionBytes: traffic.downloaded + traffic.uploaded)
+                              bytesPerSecond: traffic.value.downloadRate + traffic.value.uploadRate,
+                              sessionBytes: traffic.value.downloaded + traffic.value.uploaded)
     }
 
     // MARK: Traffic
 
-    /// Samples the SOCKS server's byte counter once a second while running. A timer
-    /// only fires while the process runs; it never keeps the app awake.
+    /// P2.5: with no authenticated client no byte can move (the mux ends with its client) and
+    /// no report can go out, so a reading is needed only to keep the Live Activity from
+    /// reading stale (`GatewayActivity` refreshes it at most once a minute, stale after 2).
+    private static let unattendedSampleInterval: TimeInterval = 30
+
+    /// Samples the SOCKS server's byte counter while running: at the gateway's interval while
+    /// a client is there, every `unattendedSampleInterval` otherwise. A timer only fires
+    /// while the process runs; it never keeps the app awake.
     private func startSampling() {
         stopSampling()
         bleFlowGate.reset()
         meter.record(socks.counter.snapshot())
-        startSampler(every: 1)
+        startSampler(every: gateway.client == nil ? Self.unattendedSampleInterval : 1)
     }
 
     /// P2.2: a repeating sampler at `interval`, replacing any earlier one. Tolerance stays at or
-    /// below 0.5 s so an idle reading stays inside the gateway's 5 s gap rule.
+    /// below 0.5 s so an idle reading stays inside the gateway's 5 s gap rule; an unattended
+    /// reading reports nothing, so it takes 10 %.
     private func startSampler(every interval: TimeInterval) {
         sampler?.invalidate()
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.sample() }
-        timer.tolerance = interval > 1 ? 0.5 : 0.25
+        timer.tolerance = interval == Self.unattendedSampleInterval ? 3 : (interval > 1 ? 0.5 : 0.25)
         RunLoop.main.add(timer, forMode: .common)
         sampler = timer
         samplerInterval = interval
@@ -573,23 +591,44 @@ final class GatewayController: ObservableObject {
     private func sample() {
         let snapshot = socks.counter.snapshot()
         meter.record(snapshot)
-        traffic = GatewayTraffic(downloadRate: meter.downRate, uploadRate: meter.upRate,
-                                 downloaded: snapshot.rx, uploaded: snapshot.tx, openConnections: snapshot.active)
-        activity.update(summary())
-        sampleGatewayDemand(internetBytes: snapshot.rx)
+        let attended = gateway.client != nil
+        traffic.set(GatewayTraffic(downloadRate: attended ? meter.downRate : 0, uploadRate: attended ? meter.upRate : 0,
+                                   downloaded: snapshot.rx, uploaded: snapshot.tx, openConnections: snapshot.active))
+        // A demand reading runs the effects pass, which updates the Live Activity (P2.5: once).
+        if !sampleGatewayDemand(internetBytes: snapshot.rx) { activity.update(summary()) }
         // T1.4: cumulative BLE flow counters, only when they changed (BLEFlowTraceGate).
         let flowSample = BLEFlowSample(peripheral.flowMetrics)
         if bleFlowGate.shouldRecord(flowSample, now: now) { record(.bleFlow(flowSample)) }
-        // P2.2: read every 4 s while the gateway is idle or no report can go out.
-        let next = gateway.recommendedSampleInterval
+        // P2.2: read every 4 s while the gateway is idle or sends no reports; P2.5: every 30 s
+        // with no client.
+        let next = gateway.client == nil ? Self.unattendedSampleInterval : gateway.recommendedSampleInterval
         if next != samplerInterval, sampler != nil { startSampler(every: next) }
+    }
+
+    /// P2.5: moves the sampler between the gateway's interval and the unattended one as soon as
+    /// a client authenticates or goes, not at the next reading. A new client gets a fresh meter
+    /// baseline, so its first rates do not span the unattended gap; without one, the rates
+    /// read 0 at once.
+    private func followClient() {
+        guard sampler != nil, (gateway.client == nil) != (samplerInterval == Self.unattendedSampleInterval) else { return }
+        if gateway.client == nil {
+            var shown = traffic.value
+            shown.downloadRate = 0
+            shown.uploadRate = 0
+            traffic.set(shown)
+            startSampler(every: Self.unattendedSampleInterval)
+        } else {
+            meter.record(socks.counter.snapshot())
+            startSampler(every: gateway.recommendedSampleInterval)
+        }
     }
 
     /// Reports what only the gateway sees (D18): cumulative bytes from the Internet and the
     /// queue toward the Mac on the active link. The machine sends a report only to the
-    /// authenticated client that advertised the feature, at most once a second.
-    private func sampleGatewayDemand(internetBytes: Int64) {
-        guard running, gateway.client != nil else { return }
+    /// authenticated client that advertised the feature, at most once a second. False when
+    /// there is no client, so nothing was reported or applied.
+    private func sampleGatewayDemand(internetBytes: Int64) -> Bool {
+        guard running, gateway.client != nil else { return false }
         var queued = 0
         var oldest: TimeInterval = 0
         if gateway.active == .bluetooth {
@@ -601,6 +640,7 @@ final class GatewayController: ObservableObject {
         let reading = GatewayDemandReading(time: now, bytesFromInternet: UInt64(max(0, internetBytes)),
                                            queuedBytes: queued, oldestQueuedAge: oldest)
         apply(gateway.handle(.demandSampled(reading), now: now))
+        return true
     }
 
     // MARK: Data links

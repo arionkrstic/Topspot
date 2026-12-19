@@ -25,7 +25,11 @@ final class GatewayActivity {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, activity == nil else { return }
         throttle = ActivityThrottle()
         lastPushAt = ProcessInfo.processInfo.systemUptime
-        let state = Self.content(GatewaySummary(clients: 0, transport: nil, health: .waiting, bytesPerSecond: 0, sessionBytes: 0))
+        let initial = GatewaySummary(clients: 0, transport: nil, health: .waiting, bytesPerSecond: 0, sessionBytes: 0)
+        // P2.5: the throttle counts the requested content as pushed, so the first update with
+        // the same state (the effects pass right after Start) is not sent to ActivityKit again.
+        _ = throttle.shouldPush(initial, now: lastPushAt)
+        let state = Self.content(initial)
         activity = try? Activity.request(attributes: GatewayActivityAttributes(startedAt: Date()),
                                          content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(throttle.staleAfter)))
     }

@@ -17,8 +17,8 @@ import TopspotSecurity
 /// stream positions as the first record of the new link, the Mac resumes with them and
 /// answers with its own, and open streams continue (M1, D09).
 ///
-/// Demand (D03, D13): while a session runs, a one-second main-queue timer reads the proxy's
-/// cumulative byte counters and, while BLE data is open, the BLE flow controller's queue and
+/// Demand (D03, D13): while a session runs, a main-queue timer (1 s, 4 s while idle) reads the
+/// proxy's cumulative byte counters and, while BLE data is open, the BLE flow controller's queue and
 /// the sealed-byte backlog. `DemandMeter` turns them into samples for the driver's
 /// `TransportCoordinator`, which may propose BLE ↔ peer Wi-Fi over BLE control in Auto.
 /// Status, proposals, decisions and queue episodes go to the trace.
@@ -36,7 +36,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     @Published private(set) var pairingMessage: String?
     @Published private(set) var keepAwakeNote: String?
     @Published var keepAwakeEnabled = false { didSet { applyKeepAwake() } }
-    @Published private(set) var traffic = TrafficSummary()
+    /// P2.5: observed only by the menu's traffic rows, so a sample never re-renders the menu
+    /// bar label or the rest of the menu, and is published only when a figure changed.
+    let traffic = LiveValue(TrafficSummary())
     private(set) var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
     private let keepAwake = KeepAwake()
 
@@ -109,9 +111,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         selectedPhone = pairedPhones.first
         driver = makeDriver(pairedPeers: peers)
         wireCentral()
+        keepAwake.onConditionsChanged = { [weak self] in self?.applyKeepAwake() }
         usb.onAttachmentChanged = { [weak self] attachment in
             guard let self else { return }
-            self.usbNote = attachment.note
+            self.assignIfChanged(\.usbNote, attachment.note)
             self.driver.post(.usbAttachment(attachment.isAttached))
         }
         usb.start()
@@ -180,7 +183,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         trace.record(status: newStatus, now: now)
         if newStatus.hasInternet, sampler != nil, onlineSince == nil {
             onlineSince = now
-            traffic.connectedFor = 0
+            var shown = traffic.value
+            shown.connectedFor = 0
+            traffic.set(shown)
         }
         applyKeepAwake()
     }
@@ -193,7 +198,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         bleFlowGate.reset()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         // One-shot: each reading schedules the next at the driver's recommended interval (P2.2).
-        timer.schedule(deadline: .now() + Self.sampleInterval, leeway: .milliseconds(50))
+        timer.schedule(deadline: .now() + Self.sampleInterval, leeway: .milliseconds(100))
         timer.setEventHandler { [weak self] in self?.sampleDemand() }
         sampler = timer
         timer.resume()
@@ -206,18 +211,19 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         driver.resetDemand()
         onlineSince = nil
         lastQueueTraceAt = nil
-        traffic = TrafficSummary()
+        traffic.set(TrafficSummary())
     }
 
     /// One reading every interval. Offered bytes come from the proxy; the queue is what BLE
     /// has not yet sent (flow controller plus sealed backlog). Peer Wi-Fi's socket buffers are
     /// not visible here, so its queue reads as empty.
     /// P2.2: the next reading comes when the driver says it may (1 s, or 4 s while idle). Leeway
-    /// stays at or below 250 ms so a 4 s reading stays inside the meter's 5 s gap rule.
+    /// stays at or below 250 ms so a 4 s reading stays inside the meter's 5 s gap rule; P2.5
+    /// gives 1 s readings 100 ms (10 %), the least the system needs to coalesce the wakeup.
     private func scheduleNextSample() {
         guard let sampler else { return }
         let interval = driver.recommendedSampleInterval
-        sampler.schedule(deadline: .now() + interval, leeway: .milliseconds(interval > Self.sampleInterval ? 250 : 50))
+        sampler.schedule(deadline: .now() + interval, leeway: .milliseconds(interval > Self.sampleInterval ? 250 : 100))
     }
 
     private func sampleDemand() {
@@ -245,20 +251,24 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         if counters.bytesUp < sessionBaseline.bytesUp || counters.bytesDown < sessionBaseline.bytesDown {
             sessionBaseline = LocalProxy.Counters()  // the proxy's counters restarted
         }
-        traffic.sessionBytesUp = counters.bytesUp - sessionBaseline.bytesUp
-        traffic.sessionBytesDown = counters.bytesDown - sessionBaseline.bytesDown
-        traffic.openConnections = counters.openConnections
-        traffic.connectedFor = onlineSince.map { now - $0 }
-        traffic.activeTransport = driver.machine.active
-
         let reading = DemandReading(time: now, bytesFromApps: counters.bytesUp, bytesForApps: counters.bytesDown,
                                     queuedBytes: queued, oldestQueuedAge: oldest)
         // The coordinator's meter merges fresh gateway reports (D18) and may send a BLE control
         // ping; the reading's time must use the driver's clock, since round trips span both.
-        guard let measurement = driver.record(reading, bluetoothDataHealthy: bluetoothHealthy) else { return }
-        traffic.uplinkBytesPerSecond = measurement.uplinkBytesPerSecond
-        traffic.downlinkBytesPerSecond = measurement.downlinkBytesPerSecond
-        traceQueue(measurement, now: now)
+        let measurement = driver.record(reading, bluetoothDataHealthy: bluetoothHealthy)
+        // P2.5: the menu's figures are built in a copy and published once, if any changed.
+        var shown = traffic.value
+        shown.sessionBytesUp = counters.bytesUp - sessionBaseline.bytesUp
+        shown.sessionBytesDown = counters.bytesDown - sessionBaseline.bytesDown
+        shown.openConnections = counters.openConnections
+        shown.connectedFor = onlineSince.map { now - $0 }
+        shown.activeTransport = driver.machine.active
+        if let measurement {
+            shown.uplinkBytesPerSecond = measurement.uplinkBytesPerSecond
+            shown.downlinkBytesPerSecond = measurement.downlinkBytesPerSecond
+            traceQueue(measurement, now: now)
+        }
+        traffic.set(shown)
     }
 
     /// Queue episodes, not every sample: when data starts waiting, every
@@ -278,7 +288,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private func applyKeepAwake() {
         keepAwake.policy.optedIn = keepAwakeEnabled
         keepAwake.update(status: status)
-        if case .blocked(let reason) = keepAwake.decision { keepAwakeNote = reason } else { keepAwakeNote = nil }
+        var note: String?
+        if case .blocked(let reason) = keepAwake.decision { note = reason }
+        assignIfChanged(\.keepAwakeNote, note)
     }
 
     func select(_ newMode: DataMode) {
@@ -659,7 +671,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 guard let self else { return }
                 switch result {
                 case .failure(let error):
-                    self.usbNote = error.localizedDescription
+                    self.assignIfChanged(\.usbNote, error.localizedDescription)
                     self.driver.post(.dataFailed(.usb))
                 case .success(let link):
                     self.dataLinks[.usb] = link

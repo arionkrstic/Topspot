@@ -5,7 +5,9 @@ import UIKit
 /// `ProcessInfo.thermalState` and `UIDevice` battery APIs. Reading them never keeps the
 /// app running, and nothing here is recorded or sent anywhere.
 ///
-/// Battery monitoring stays enabled once started; Pocket Mode relies on it too.
+/// P2.5: the screen starts it when it appears or comes back to the foreground and stops it
+/// in the background, where nothing shows it; a reading is published only when it changed.
+/// Pocket Mode, foreground only, enables battery monitoring itself.
 ///
 /// Status: not yet compiled on an Apple SDK.
 @MainActor
@@ -34,6 +36,11 @@ final class DeviceConditions: ObservableObject {
         }
     }
 
+    func stop() {
+        observers.removeAll()
+        UIDevice.current.isBatteryMonitoringEnabled = false
+    }
+
     /// One short warning, or nil when nothing needs attention.
     var thermalWarning: String? {
         switch thermalState {
@@ -52,9 +59,13 @@ final class DeviceConditions: ObservableObject {
     }
 
     private func refresh() {
-        thermalState = ProcessInfo.processInfo.thermalState
+        // Compared here, not with `assignIfChanged`: these are main-actor isolated, and a key
+        // path to them from the nonisolated helper is refused by stricter compilers.
         let device = UIDevice.current
-        batteryState = device.batteryState
-        batteryLevel = device.batteryLevel >= 0 ? device.batteryLevel : nil
+        let thermal = ProcessInfo.processInfo.thermalState
+        let level: Float? = device.batteryLevel >= 0 ? device.batteryLevel : nil
+        if thermal != thermalState { thermalState = thermal }
+        if device.batteryState != batteryState { batteryState = device.batteryState }
+        if level != batteryLevel { batteryLevel = level }
     }
 }

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import TopspotCore
 
@@ -32,6 +33,27 @@ final class WakeTimer {
         let item = DispatchWorkItem(block: fire)
         pending = item
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, time - now) + 0.001, execute: item)
+    }
+}
+
+/// P2.5: a `@Published` setter announces a change even when the value is the same, and
+/// every announcement re-evaluates the views that observe the object. Assign only on change.
+extension ObservableObject {
+    func assignIfChanged<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<Self, Value>, _ value: Value) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+}
+
+/// P2.5: a value that changes on every demand sample (traffic), observed on its own, so only
+/// the view that shows it re-renders, not the whole screen or the menu bar label, and only
+/// when the value really changed.
+final class LiveValue<Value: Equatable>: ObservableObject {
+    @Published private(set) var value: Value
+
+    init(_ value: Value) { self.value = value }
+
+    func set(_ newValue: Value) {
+        if newValue != value { value = newValue }
     }
 }
 

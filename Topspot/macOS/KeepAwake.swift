@@ -8,18 +8,50 @@ import TopspotCore
 /// releases it on disconnect and quit. It does not keep the Mac running with the lid
 /// closed; that needs the inherited root helper and a separate decision (R1).
 ///
+/// P2.5: while the policy has something to decide (opted in and online), a change of heat
+/// or power source calls `onConditionsChanged`, so a low battery or a hot Mac releases the
+/// assertion when it happens, not at the next status change, and a cooled Mac holds it
+/// again. Both are system notifications: nothing polls, and nothing is watched otherwise.
+///
 /// Status: not yet compiled on an Apple SDK.
 final class KeepAwake {
     var policy = KeepAwakePolicy()
     private(set) var decision: KeepAwakePolicy.Decision = .release
     private var assertion: IOPMAssertionID = 0
     private var holding = false
+    /// Called on the main queue when heat or the power source changes while watched.
+    var onConditionsChanged: (() -> Void)?
+    private var thermalObserver: NSObjectProtocol?
+    private var powerSource: CFRunLoopSource?
 
     func update(status: SessionStatus) {
         let power = Self.powerState()
         decision = policy.decide(status: status, onBattery: power.onBattery, batteryPercent: power.percent,
                                  thermal: Self.thermal())
         decision == .hold ? hold() : release()
+        watchConditions(decision != .release)
+    }
+
+    private func watchConditions(_ on: Bool) {
+        guard on != (thermalObserver != nil) else { return }
+        if on {
+            thermalObserver = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification,
+                                                                     object: nil, queue: .main) { [weak self] _ in
+                self?.onConditionsChanged?()
+            }
+            // The context is unretained: the source is removed below and in deinit.
+            let context = Unmanaged.passUnretained(self).toOpaque()
+            powerSource = IOPSNotificationCreateRunLoopSource({ context in
+                guard let context else { return }
+                Unmanaged<KeepAwake>.fromOpaque(context).takeUnretainedValue().onConditionsChanged?()
+            }, context)?.takeRetainedValue()
+            if let powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .commonModes) }
+        } else {
+            if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
+            thermalObserver = nil
+            if let powerSource { CFRunLoopSourceInvalidate(powerSource) }
+            powerSource = nil
+        }
     }
 
     func release() {
@@ -60,5 +92,8 @@ final class KeepAwake {
         return (false, nil)
     }
 
-    deinit { release() }
+    deinit {
+        watchConditions(false)
+        release()
+    }
 }
