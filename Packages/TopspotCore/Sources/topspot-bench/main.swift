@@ -89,6 +89,21 @@ func codecCase(size: Int) throws {
     row("codec encode+decode", "\(size) B", result)
 }
 
+/// SealedRecordCodec.encode alone: one record sealed and framed per round into a new buffer, nothing
+/// decoded. This is the seal path of every stream send (P2.1 sixth pass): against `noise seal` at the
+/// same size it is the length prefix and the output reserved once per send instead of allocated by the
+/// append, against `codec encode+decode` it leaves out the receive side.
+func codecEncodeCase(size: Int) throws {
+    let (client, _) = try linkPair()
+    var encoder = SealedRecordCodec(link: client)
+    let payload = pattern(size)
+    let result = try run {
+        guard try encoder.encode(payload).count == 2 + size + 16 else { throw BenchFailure("codec encode lost bytes") }
+        return (size, 1)
+    }
+    row("codec encode", "\(size) B", result)
+}
+
 /// SealedRecordCodec with the record delivered in pieces: one record encoded per round, decoded
 /// in reads of `readSize` bytes. Against `codec encode+decode` at `size` B (one read) this is the
 /// cost of holding a split record; against `stream send+receive 65536/1448` it leaves out the
@@ -288,6 +303,7 @@ do {
     }
     for size in [16, 1024] { try controlCase(size: size) }
     for size in [64, 1024, 16 * 1024, SealedRecordCodec.maximumPlaintext] { try codecCase(size: size) }
+    for size in [64, SealedRecordCodec.maximumPlaintext] { try codecEncodeCase(size: size) }
     try codecSplitCase(size: SealedRecordCodec.maximumPlaintext, readSize: 1448)
     try codecKeptCase(size: SealedRecordCodec.maximumPlaintext)
     for (size, read) in [(1024, 0), (64 * 1024, 0), (64 * 1024, 1448), (256 * 1024, 16 * 1024)] {

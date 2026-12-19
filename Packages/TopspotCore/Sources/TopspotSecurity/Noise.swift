@@ -113,8 +113,13 @@ struct CipherState {
         let box = try ChaChaPoly.seal(plaintext, using: key, nonce: try Self.nonce(nonce), authenticating: associated)
         nonce += 1
         // `combined` is nonce, ciphertext, tag; Noise sends ciphertext then tag, which is its
-        // tail after the 12-byte nonce, appended in one copy.
-        output.append(box.combined.dropFirst(12))
+        // tail after the 12-byte nonce, copied once from `combined`'s own bytes (no slice `Data`,
+        // so no retain and release of its storage per record; P2.1 sixth pass). This is the only
+        // copy Topspot makes when sealing: swift-crypto's public API returns the `SealedBox`
+        // it builds and has no way to seal into a caller's buffer.
+        box.combined.withUnsafeBytes { (combined: UnsafeRawBufferPointer) in
+            output.append(contentsOf: UnsafeRawBufferPointer(rebasing: combined[NoiseKK.nonceLength...]))
+        }
     }
 
     /// On failure the nonce is not advanced, as the specification requires. `ciphertext` may

@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — The iPhone side now has a tested way to handle each step fully before starting the next (the Mac got this last round), so a late timer can no longer keep a dropped Mac's session open past its 30-second limit; the iPhone app switches over next round. Encryption of outgoing data was checked: almost all remaining cost is inside the encryption library, and one tiny saving was made with identical bytes. 28 new tests. Not yet compiled; CI next.
+
 - 2026-12-19 · P2 — CI passed with 597 tests on round 16, first time. The same-runner benchmark shows every encrypted-data case faster and nothing slower: a 64 KB transfer read in one piece is 77% faster, read in network-sized pieces 124% faster, and small records about 20% faster. Over the last two rounds, encrypted data read in network-sized pieces has gone from about 290 to 630 MB/s on the CI machine.
 
 - 2026-12-19 · B2 — Both apps now send and receive Bluetooth data through the shared, tested building block, so the bug that resent old data cannot come back, and about 80 lines of app code are gone. Not yet built for Mac or iPhone.
