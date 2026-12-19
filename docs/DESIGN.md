@@ -64,3 +64,19 @@ Track original routes, DNS, proxies and exclusions before mutation. Exclude the 
 - **iPhone:** Start/Stop, paired clients and revoke, cellular availability, active links, traffic, battery, thermal warnings and Pocket Mode. Stop closes sessions and ends status activity.
 - **Pocket Mode:** explicit unlocked warning and consent, pure black OLED view without animation, lowest brightness, foreground-only idle override, intentional exit gesture and accessible escape. Save settings before changing them. Restore on interruption, exit or safety stop; document abnormal termination limits. The display still draws power.
 - **Live Activity / Dynamic Island:** ActivityKit and WidgetKit, client count, transport or mixed, coarse throughput, bytes, duration, stale/reconnecting/offline. Throttle to platform budgets; no client secrets or destinations. Do not rely on this for ongoing execution.
+
+## D07 · Platform-independent control core · 2026-12-19
+
+**What changed.** New package `Packages/TopspotCore` (Foundation only) holds the client session state machine (`SessionMachine`), the BLE control message set and codec (`ControlMessage`, `ControlCodec`), mode-to-transport resolution (`TransportResolver`) and the Auto demand policy (`TransportPolicy`, `RetryBackoff`). It performs no I/O: CoreBluetooth, Network.framework and CryptoKit adapters in the apps translate radio and link callbacks into `SessionEvent`s and carry out the returned `SessionEffect`s.
+
+**Why.** The invariants in D03 (no data path without BLE control, authentication and gateway acceptance; USB only by selection; manual modes never overridden; make-before-break; bounded recovery) must hold regardless of radio behavior, and must be testable with a fake clock before hardware exists. Keeping the logic out of `PassthroughCore` avoids inheriting its iroh, shell and hotspot coupling (see A1.1) and lets the same production code run under `swift test` on Linux.
+
+**Alternatives considered.** Extending `SessionCoordinator` directly: rejected for now because it imports `ShellHost` and owns VPN, ADB and hotspot state. Putting control on the inherited TCP control port: rejected because D03 requires BLE control for every mode.
+
+**Decisions inside the core.**
+- Control loss: new streams, proposals and mode changes stop at once; a path still being negotiated is closed; an already-active path may keep flowing for `controlLossGrace` (30 s default) and is then closed. Recovery is bounded exponential backoff (1–30 s, 6 attempts) and then reports offline.
+- Status is derived, never stored. `controlConnected` and `establishingData` are not Internet; `online` requires an accepted, ready path and no gateway report of lost cellular.
+- The gateway answers proposals; it does not steer the client's mode. Peer messages before authentication are ignored.
+- Control encoding is `[version:1][JSON]`, capped at 4096 bytes before parsing. BLE fragmentation and authenticated encryption are adapter responsibilities still to be built (B1.1, S1.1).
+
+**Validation.** `swift test --package-path Packages/TopspotCore` (workflow `TopspotCore tests` on Linux). These are logic tests only; they say nothing about CoreBluetooth, AWDL or device lifecycle behavior.

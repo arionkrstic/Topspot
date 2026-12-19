@@ -31,3 +31,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Source inspection only. No Apple SDK, signing, simulator or device.
 - Blockers: Background, locked and AWDL path behavior need signed builds on the test devices.
 - Next: L1.2 foreground echo on a Personal Team build once a Mac is available.
+
+## 2026-12-19 · B1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added Packages/TopspotCore (D07), a Foundation-only package with the client SessionMachine, BLE ControlMessage set and size-bounded versioned codec, and TransportResolver. The machine refuses any data path without BLE control, peer authentication and gateway acceptance; never selects USB on attachment; never overrides a manual mode; keeps the working path when a candidate fails; freezes changes on control loss with a 30 s live-traffic grace and bounded recovery; and stops reconnecting after a user disconnect or revocation. Added a Linux workflow, TopspotCore tests, so the package compiles and tests on GitHub because this session cannot install Swift.
+- Evidence: Written and hand-checked against each test case; not yet compiled. The swift.org download is still refused in this session after the network change. Pushing the claim and A1/L1 commits now works (remote branch at 1455257 before this commit). CI result to follow in the next record. No CoreBluetooth adapter yet, so B1.1 hardware acceptance is untouched.
+- Blockers: Local Swift toolchain unavailable in this session; CI is the compile and test signal.
+- Next: Read the TopspotCore tests run; fix compile or test failures; then start the CoreBluetooth central and peripheral adapters that drive SessionMachine.
+
+## 2026-12-19 · D1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added TransportPolicy and RetryBackoff in Packages/TopspotCore. Promotion on offered demand above 30 KB/s for 3 s, queue above 64 KiB or latency above 0.5 s; demotion below 10 KB/s for 60 s with drained queues, healthy BLE data and 30 s minimum Wi-Fi dwell; failed promotions back off 1-60 s with jitter and a finite budget; USB is never moved by demand. Thresholds are configurable hypotheses from D03.
+- Evidence: Fake-clock tests for exact boundaries, short bursts, saturation, backlog, latency, failed promotion, budget exhaustion, dwell, unhealthy BLE, USB and rapid fluctuation are written; not yet compiled or run.
+- Blockers: Same toolchain limit as B1. Real demand inputs need the data-plane counters from T1.
+- Next: Confirm CI results, then wire policy recommendations into the session adapter.

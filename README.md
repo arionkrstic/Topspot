@@ -23,10 +23,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | W1 | Queued | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
 | W2 | Queued | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
 | P1 | Queued | Pocket Mode | Explicit foreground fallback restores display state safely. |
-| B1 | Queued | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
+| B1 | Active | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
 | B2 | Queued | Bluetooth forwarding | Real application bytes cross BLE with Wi-Fi and cable unavailable. |
 | M1 | Queued | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
-| D1 | Queued | Adaptive selection | Auto follows demand without flapping or silently using hotspot. |
+| D1 | Active | Adaptive selection | Auto follows demand without flapping or silently using hotspot. |
 | U1 | Queued | Cable migration | Use USB by choice; test detach and explicit return to Auto. |
 | R1 | Queued | System routing and safety | Connect and disconnect leave no unintended network or power state. |
 | I1 | Queued | Native status surfaces | Every displayed state matches the data plane. |
@@ -132,6 +132,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · B1 — Added the Foundation-only TopspotCore session machine and BLE control messages with tests for mandatory control, authorization, USB-by-choice and control loss. Logic only; no Bluetooth adapter or device run.
+
+- 2026-12-19 · D1 — Added the Auto demand policy with bounded backoff and fake-clock threshold tests. Logic only; thresholds are untuned hypotheses.
 
 - 2026-12-19 · A1 — Recorded the minimal target graph and license blockers: four inherited packages needed, GPLv2 openvpn and iroh must leave the Topspot graph. Source inspection only.
 

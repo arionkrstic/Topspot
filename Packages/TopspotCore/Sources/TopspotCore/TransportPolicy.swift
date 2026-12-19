@@ -1,0 +1,144 @@
+import Foundation
+
+/// Initial, configurable hypotheses from docs/DESIGN.md D03. Not tuned constants.
+public struct PolicyConfiguration: Equatable, Sendable {
+    /// Promote BLE → peer Wi-Fi when offered demand exceeds this (bytes per second)...
+    public var promoteRate: Double = 30_000
+    /// ...continuously for at least this long.
+    public var promoteSustain: TimeInterval = 3
+    /// Or immediately when queued bytes exceed this.
+    public var promoteQueuedBytes: Int = 64 * 1024
+    /// Or when interactive latency exceeds this.
+    public var interactiveLatencyLimit: TimeInterval = 0.5
+    /// Demote peer Wi-Fi → BLE when offered demand stays below this...
+    public var demoteRate: Double = 10_000
+    /// ...for at least this long, with queues drained.
+    public var demoteSustain: TimeInterval = 60
+    /// Minimum time on the high-speed transport before a demand-based demotion.
+    public var minimumHighSpeedDwell: TimeInterval = 30
+    /// Failed promotions back off between these bounds.
+    public var promotionBackoffMinimum: TimeInterval = 1
+    public var promotionBackoffMaximum: TimeInterval = 60
+    public var promotionBackoffAttempts: Int = 8
+
+    public init() {}
+}
+
+/// One demand observation from the data plane. `offeredBytesPerSecond` counts bytes
+/// applications handed to Topspot, not bytes delivered: a saturated BLE link shows low
+/// delivered throughput, and that must not hide the need to promote.
+public struct DemandSample: Equatable, Sendable {
+    public var time: TimeInterval
+    public var offeredBytesPerSecond: Double
+    public var queuedBytes: Int
+    public var interactiveLatency: TimeInterval?
+
+    public init(time: TimeInterval, offeredBytesPerSecond: Double, queuedBytes: Int, interactiveLatency: TimeInterval? = nil) {
+        self.time = time
+        self.offeredBytesPerSecond = offeredBytesPerSecond
+        self.queuedBytes = queuedBytes
+        self.interactiveLatency = interactiveLatency
+    }
+}
+
+public enum PolicyRecommendation: Equatable, Sendable {
+    case stay
+    /// Move data to peer Wi-Fi while BLE keeps carrying it until the new path is ready.
+    case promote(PromotionCause)
+    /// Move light traffic to BLE and close Topspot's own Wi-Fi stream once BLE is ready.
+    case demote
+}
+
+public enum PromotionCause: Equatable, Sendable {
+    case sustainedDemand
+    case queueBacklog
+    case interactiveLatency
+}
+
+/// Demand-driven choice between BLE and peer Wi-Fi in Auto mode. Hard link failures
+/// are handled by `SessionMachine` directly and override everything here.
+public struct TransportPolicy: Sendable {
+    public let configuration: PolicyConfiguration
+    private var highSince: TimeInterval?
+    private var lowSince: TimeInterval?
+    private var activeSince: TimeInterval?
+    private var activeTransport: TransportKind?
+    private var promotionBackoff: RetryBackoff
+    private var promotionBlockedUntil: TimeInterval = -.infinity
+
+    public init(configuration: PolicyConfiguration = PolicyConfiguration()) {
+        self.configuration = configuration
+        self.promotionBackoff = RetryBackoff(minimum: configuration.promotionBackoffMinimum,
+                                             maximum: configuration.promotionBackoffMaximum,
+                                             maxAttempts: configuration.promotionBackoffAttempts)
+    }
+
+    /// Call when a transport becomes the active data path.
+    public mutating func activated(_ transport: TransportKind, at time: TimeInterval) {
+        if transport != activeTransport {
+            highSince = nil
+            lowSince = nil
+        }
+        activeTransport = transport
+        activeSince = time
+        if transport == .peerWiFi {
+            promotionBackoff.reset()
+            promotionBlockedUntil = -.infinity
+        }
+    }
+
+    /// Call when an attempted promotion failed. Returns when the next attempt may start,
+    /// or nil when the attempt budget is spent until the next successful activation.
+    @discardableResult
+    public mutating func promotionFailed<R: RandomSource>(at time: TimeInterval, random: inout R) -> TimeInterval? {
+        highSince = nil
+        guard let delay = promotionBackoff.nextDelay(using: &random) else {
+            promotionBlockedUntil = .infinity
+            return nil
+        }
+        promotionBlockedUntil = time + delay
+        return promotionBlockedUntil
+    }
+
+    public var promotionRetryNotBefore: TimeInterval { promotionBlockedUntil }
+
+    /// Evaluates one sample. `peerWiFiAvailable` and `bluetoothDataHealthy` come from
+    /// the session's link state; the policy never proposes an unavailable transport.
+    public mutating func observe(_ sample: DemandSample,
+                                 peerWiFiAvailable: Bool,
+                                 bluetoothDataHealthy: Bool) -> PolicyRecommendation {
+        let config = configuration
+        let now = sample.time
+
+        if sample.offeredBytesPerSecond > config.promoteRate {
+            if highSince == nil { highSince = now }
+        } else {
+            highSince = nil
+        }
+        if sample.offeredBytesPerSecond < config.demoteRate && sample.queuedBytes == 0 {
+            if lowSince == nil { lowSince = now }
+        } else {
+            lowSince = nil
+        }
+
+        switch activeTransport {
+        case .bluetooth?:
+            guard peerWiFiAvailable, now >= promotionBlockedUntil else { return .stay }
+            if sample.queuedBytes > config.promoteQueuedBytes { return .promote(.queueBacklog) }
+            if let latency = sample.interactiveLatency, latency > config.interactiveLatencyLimit {
+                return .promote(.interactiveLatency)
+            }
+            if let since = highSince, now - since >= config.promoteSustain { return .promote(.sustainedDemand) }
+            return .stay
+        case .peerWiFi?:
+            guard bluetoothDataHealthy, let since = lowSince, let active = activeSince else { return .stay }
+            if now - since >= config.demoteSustain && now - active >= config.minimumHighSpeedDwell {
+                return .demote
+            }
+            return .stay
+        case .usb?, nil:
+            // USB is a manual selection; no demand-based moves away from it.
+            return .stay
+        }
+    }
+}

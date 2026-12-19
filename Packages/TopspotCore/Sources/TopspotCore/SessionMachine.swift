@@ -1,0 +1,548 @@
+import Foundation
+
+/// Bluetooth radio and permission state, as CoreBluetooth reports it.
+public enum BluetoothAvailability: String, Equatable, Sendable {
+    case unknown
+    case poweredOn
+    case poweredOff
+    case unauthorized
+    case unsupported
+}
+
+/// Why no data path is available. Every refusal has a visible reason.
+public enum OfflineReason: Equatable, Sendable {
+    case transportUnavailable(TransportUnavailable)
+    case peerRejectedMode(String?)
+    case dataPathFailed(TransportKind)
+    case controlLost
+    case gatewayStopped
+    case noCellular
+    case cableDetached
+}
+
+extension OfflineReason {
+    /// Reasons tied to the previous mode; a new user selection gets a fresh attempt.
+    var clearsOnModeChange: Bool {
+        switch self {
+        case .transportUnavailable, .peerRejectedMode, .dataPathFailed, .cableDetached: return true
+        case .controlLost, .gatewayStopped, .noCellular: return false
+        }
+    }
+}
+
+/// What the UI shows. Computed from session facts, never stored separately.
+public enum SessionStatus: Equatable, Sendable {
+    case stopped
+    case bluetoothUnavailable(BluetoothAvailability)
+    case permissionDenied
+    case authenticationRequired
+    case connectingControl
+    case authenticating
+    /// BLE control is up and the peer is authorized, but no data path is ready.
+    /// This is never Internet connectivity.
+    case controlConnected
+    case establishingData(TransportKind)
+    case online(TransportKind)
+    /// Data is flowing but control is down and being recovered; no changes are allowed.
+    case controlRecovering(dataStillFlowing: TransportKind?, attempt: Int)
+    case offline(OfflineReason)
+
+    /// True only when an authorized data path is ready and the gateway reports cellular.
+    public var hasInternet: Bool {
+        switch self {
+        case .online: return true
+        case .controlRecovering(let flowing, _): return flowing != nil
+        default: return false
+        }
+    }
+}
+
+/// Inputs from adapters and the user. Times are monotonic seconds supplied by the caller.
+public enum SessionEvent: Equatable, Sendable {
+    case userConnect(PeerID)
+    case userDisconnect
+    case userSelectMode(DataMode)
+    case bluetoothChanged(BluetoothAvailability)
+    case controlConnected(PeerID)
+    /// BLE control dropped, or a requested control connection attempt failed.
+    case controlLost
+    case peerAuthenticated(PeerID)
+    case peerAuthenticationFailed(PeerID)
+    case peerRevoked(PeerID)
+    case received(ControlMessage)
+    case localTransportsChanged(Set<TransportKind>)
+    case dataReady(TransportKind)
+    case dataFailed(TransportKind)
+    case usbAttachment(Bool)
+    case policyRecommends(TransportKind)
+    case tick
+}
+
+/// Requests to adapters. The machine never performs I/O itself.
+public enum SessionEffect: Equatable, Sendable {
+    case connectControl(PeerID)
+    case authenticate(PeerID)
+    case send(ControlMessage)
+    case openData(TransportKind)
+    case closeData(TransportKind)
+    case disconnectControl
+    case wake(at: TimeInterval)
+}
+
+public struct SessionConfiguration: Equatable, Sendable {
+    /// How long already-established data may keep flowing after BLE control is lost.
+    /// New streams, mode changes and new data paths are refused during this window.
+    public var controlLossGrace: TimeInterval = 30
+    public var controlRecoveryMinimum: TimeInterval = 1
+    public var controlRecoveryMaximum: TimeInterval = 30
+    public var controlRecoveryAttempts: Int = 6
+    public var dataRetryMinimum: TimeInterval = 1
+    public var dataRetryMaximum: TimeInterval = 60
+    public var dataRetryAttempts: Int = 8
+    public init() {}
+}
+
+/// The client side of one Topspot session (Mac now, iPad later).
+///
+/// Invariants enforced here, independent of any radio:
+/// - No data path opens or becomes active without BLE control, peer authentication
+///   and a mode the gateway accepted. A cable or Wi-Fi link alone authorizes nothing.
+/// - Mode changes are proposed over control and applied only after acceptance.
+/// - A failed candidate path never tears down a working active path.
+/// - USB is used only under `.usbOnly`, never because a cable is attached.
+/// - `userDisconnect` ends the session; nothing reconnects until `userConnect`.
+public struct SessionMachine<Random: RandomSource> {
+    public private(set) var pairedPeers: Set<PeerID>
+    public private(set) var mode: DataMode
+    public private(set) var localTransports: Set<TransportKind>
+    public let configuration: SessionConfiguration
+
+    public private(set) var target: PeerID?
+    public private(set) var bluetooth: BluetoothAvailability = .unknown
+    public private(set) var controlUp = false
+    public private(set) var controlConnecting = false
+    public private(set) var authorized = false
+    public private(set) var peerTransports: Set<TransportKind>?
+    public private(set) var pendingProposal: ModeProposal?
+    public private(set) var candidate: TransportKind?
+    public private(set) var active: TransportKind?
+    public private(set) var cellularAvailable: Bool?
+    public private(set) var usbAttached = false
+    private var authFailed = false
+    private var offline: OfflineReason?
+    private var failedInMode: Set<TransportKind> = []
+    private var lastUnavailable: TransportUnavailable?
+    private var nextProposalID: UInt32 = 1
+    private var controlLostAt: TimeInterval?
+    private var recoveryBackoff: RetryBackoff
+    private var dataBackoff: RetryBackoff
+    private var nextRecoveryAt: TimeInterval?
+    private var nextDataRetryAt: TimeInterval?
+    private var random: Random
+
+    public init(pairedPeers: Set<PeerID>,
+                localTransports: Set<TransportKind>,
+                mode: DataMode = .auto,
+                configuration: SessionConfiguration = SessionConfiguration(),
+                random: Random) {
+        self.pairedPeers = pairedPeers
+        self.localTransports = localTransports
+        self.mode = mode
+        self.configuration = configuration
+        self.random = random
+        self.recoveryBackoff = RetryBackoff(minimum: configuration.controlRecoveryMinimum,
+                                            maximum: configuration.controlRecoveryMaximum,
+                                            maxAttempts: configuration.controlRecoveryAttempts)
+        self.dataBackoff = RetryBackoff(minimum: configuration.dataRetryMinimum,
+                                        maximum: configuration.dataRetryMaximum,
+                                        maxAttempts: configuration.dataRetryAttempts)
+    }
+
+    public var isStarted: Bool { target != nil }
+
+    public var status: SessionStatus {
+        guard target != nil else {
+            return authFailed ? .authenticationRequired : .stopped
+        }
+        if bluetooth == .unauthorized { return .permissionDenied }
+        if bluetooth != .poweredOn && bluetooth != .unknown && !controlUp {
+            if let reason = offline { return .offline(reason) }
+            return .bluetoothUnavailable(bluetooth)
+        }
+        if let reason = offline { return .offline(reason) }
+        if controlLostAt != nil {
+            return .controlRecovering(dataStillFlowing: cellularAvailable == false ? nil : active,
+                                      attempt: recoveryBackoff.attempts)
+        }
+        if !controlUp { return .connectingControl }
+        if !authorized { return .authenticating }
+        if let active = active {
+            if cellularAvailable == false { return .offline(.noCellular) }
+            return .online(active)
+        }
+        if let candidate = candidate { return .establishingData(candidate) }
+        return .controlConnected
+    }
+
+    // MARK: - Events
+
+    public mutating func handle(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
+        switch event {
+        case .userConnect(let peer):
+            return userConnect(peer)
+        case .userDisconnect:
+            return stop()
+        case .userSelectMode(let newMode):
+            return selectMode(newMode)
+        case .bluetoothChanged(let availability):
+            return bluetoothChanged(availability, now: now)
+        case .controlConnected(let peer):
+            guard peer == target, controlConnecting || !controlUp else { return [] }
+            controlUp = true
+            controlConnecting = false
+            if controlLostAt != nil {
+                controlLostAt = nil
+                nextRecoveryAt = nil
+            }
+            if offline == .controlLost { offline = nil }
+            recoveryBackoff.reset()
+            return [.authenticate(peer)]
+        case .controlLost:
+            return controlLost(now: now)
+        case .peerAuthenticated(let peer):
+            guard peer == target, controlUp, pairedPeers.contains(peer) else { return [] }
+            authorized = true
+            return [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
+                    .send(.settings(SessionSettings(mode: mode)))]
+        case .peerAuthenticationFailed(let peer):
+            guard peer == target else { return [] }
+            var effects = teardownAll()
+            effects.append(.disconnectControl)
+            target = nil
+            controlUp = false
+            controlConnecting = false
+            authFailed = true
+            return effects
+        case .peerRevoked(let peer):
+            pairedPeers.remove(peer)
+            guard peer == target else { return [] }
+            var effects = teardownAll()
+            effects.append(.disconnectControl)
+            target = nil
+            controlUp = false
+            controlConnecting = false
+            authFailed = true
+            return effects
+        case .received(let message):
+            return received(message, now: now)
+        case .localTransportsChanged(let transports):
+            localTransports = transports
+            return []
+        case .dataReady(let kind):
+            return dataReady(kind, now: now)
+        case .dataFailed(let kind):
+            return dataFailed(kind, now: now)
+        case .usbAttachment(let attached):
+            usbAttached = attached
+            if !attached, active == .usb || candidate == .usb {
+                return dataFailed(.usb, now: now)
+            }
+            // Attachment never selects USB. It only lets an explicit USB-only choice proceed.
+            if attached, mode == .usbOnly, canNegotiate, active == nil, candidate == nil, pendingProposal == nil {
+                failedInMode = []
+                return proposeBest()
+            }
+            return []
+        case .policyRecommends(let kind):
+            guard mode == .auto, canNegotiate, active != nil, active != kind, pendingProposal == nil,
+                  candidate == nil, mode.allowedTransports.contains(kind),
+                  localTransports.contains(kind), peerTransports?.contains(kind) == true else { return [] }
+            return propose(kind)
+        case .tick:
+            return tick(now: now)
+        }
+    }
+
+    // MARK: - Handlers
+
+    private var canNegotiate: Bool { target != nil && controlUp && authorized && controlLostAt == nil }
+
+    private mutating func userConnect(_ peer: PeerID) -> [SessionEffect] {
+        guard pairedPeers.contains(peer) else {
+            authFailed = true
+            return []
+        }
+        if target == peer { return [] }
+        var effects: [SessionEffect] = []
+        if target != nil { effects += stop() }
+        target = peer
+        authFailed = false
+        offline = nil
+        failedInMode = []
+        recoveryBackoff.reset()
+        dataBackoff.reset()
+        if bluetooth == .poweredOn {
+            controlConnecting = true
+            effects.append(.connectControl(peer))
+        }
+        return effects
+    }
+
+    private mutating func stop() -> [SessionEffect] {
+        guard target != nil else { return [] }
+        var effects: [SessionEffect] = []
+        if controlUp && authorized { effects.append(.send(.goodbye)) }
+        effects += teardownAll()
+        if controlUp || controlConnecting { effects.append(.disconnectControl) }
+        target = nil
+        controlUp = false
+        controlConnecting = false
+        offline = nil
+        return effects
+    }
+
+    /// Closes data and clears negotiated state. Leaves `target` alone.
+    private mutating func teardownAll() -> [SessionEffect] {
+        var effects: [SessionEffect] = []
+        if let candidate = candidate { effects.append(.closeData(candidate)) }
+        if let active = active, active != candidate { effects.append(.closeData(active)) }
+        candidate = nil
+        active = nil
+        authorized = false
+        pendingProposal = nil
+        peerTransports = nil
+        cellularAvailable = nil
+        controlLostAt = nil
+        nextRecoveryAt = nil
+        nextDataRetryAt = nil
+        return effects
+    }
+
+    private mutating func selectMode(_ newMode: DataMode) -> [SessionEffect] {
+        guard newMode != mode else { return [] }
+        mode = newMode
+        failedInMode = []
+        dataBackoff.reset()
+        nextDataRetryAt = nil
+        if let reason = offline, reason.clearsOnModeChange { offline = nil }
+        // Stored while control is down; applied only after renegotiation.
+        guard canNegotiate else { return [] }
+        var effects: [SessionEffect] = [.send(.settings(SessionSettings(mode: mode)))]
+        if let pending = pendingProposal, pending.mode != mode { pendingProposal = nil }
+        if let candidate = candidate, !mode.allowedTransports.contains(candidate) {
+            effects.append(.closeData(candidate))
+            self.candidate = nil
+        }
+        if let active = active, mode.allowedTransports.contains(active) {
+            return effects  // keep using the agreed path
+        }
+        effects += proposeBest()
+        effects += retireDisallowedActive()
+        return effects
+    }
+
+    private mutating func bluetoothChanged(_ availability: BluetoothAvailability, now: TimeInterval) -> [SessionEffect] {
+        let wasOn = bluetooth == .poweredOn
+        bluetooth = availability
+        guard target != nil else { return [] }
+        if availability == .poweredOn && !wasOn && !controlUp && !controlConnecting {
+            controlConnecting = true
+            return [.connectControl(target!)]
+        }
+        if availability != .poweredOn && (controlUp || controlConnecting) {
+            return controlLost(now: now)
+        }
+        return []
+    }
+
+    private mutating func controlLost(now: TimeInterval) -> [SessionEffect] {
+        guard target != nil, controlUp || controlConnecting else { return [] }
+        let wasAuthorized = authorized
+        controlUp = false
+        controlConnecting = false
+        authorized = false
+        pendingProposal = nil
+        var effects: [SessionEffect] = []
+        // A path still being negotiated cannot be completed without control.
+        if let candidate = candidate {
+            effects.append(.closeData(candidate))
+            self.candidate = nil
+        }
+        if wasAuthorized || active != nil {
+            if controlLostAt == nil { controlLostAt = now }
+        }
+        if active != nil {
+            effects.append(.wake(at: controlLostAt! + configuration.controlLossGrace))
+        }
+        effects += scheduleRecovery(now: now)
+        return effects
+    }
+
+    private mutating func scheduleRecovery(now: TimeInterval) -> [SessionEffect] {
+        guard let delay = recoveryBackoff.nextDelay(using: &random) else {
+            var effects: [SessionEffect] = []
+            if let active = active { effects.append(.closeData(active)) }
+            active = nil
+            controlLostAt = nil
+            nextRecoveryAt = nil
+            offline = .controlLost
+            return effects
+        }
+        nextRecoveryAt = now + delay
+        return [.wake(at: now + delay)]
+    }
+
+    private mutating func received(_ message: ControlMessage, now: TimeInterval) -> [SessionEffect] {
+        // Nothing from the peer counts before BLE control is up and authenticated.
+        guard canNegotiate else { return [] }
+        switch message {
+        case .capabilities(let advert):
+            guard advert.protocolVersion == ControlCodec.version else {
+                offline = .transportUnavailable(.notSupportedByPeer(mode))
+                return []
+            }
+            peerTransports = advert.dataTransports
+            guard candidate == nil, pendingProposal == nil else { return [] }
+            if let active = active, mode.allowedTransports.contains(active) { return [] }
+            // First negotiation, or a mode the user changed while control was down.
+            return proposeBest() + retireDisallowedActive()
+        case .modeDecision(let decision):
+            guard let pending = pendingProposal, pending.id == decision.proposalID else { return [] }
+            pendingProposal = nil
+            guard pending.mode == mode else { return [] }
+            if decision.accepted {
+                candidate = pending.transport
+                return [.openData(pending.transport)]
+            }
+            failedInMode.insert(pending.transport)
+            if active == nil {
+                let next = proposeBest()
+                if next.isEmpty { offline = .peerRejectedMode(decision.reason) }
+                return next
+            }
+            return []
+        case .gatewayStatus(let gateway):
+            cellularAvailable = gateway.cellularAvailable
+            return []
+        case .goodbye:
+            var effects = teardownAll()
+            effects.append(.disconnectControl)
+            controlUp = false
+            offline = .gatewayStopped
+            return effects
+        case .settings, .proposeMode:
+            // Gateways answer; they do not steer a client's mode.
+            return []
+        }
+    }
+
+    private mutating func proposeBest() -> [SessionEffect] {
+        guard canNegotiate, let peer = peerTransports else { return [] }
+        let excluded = failedInMode.union(active.map { [$0] } ?? [])
+        switch TransportResolver.choose(mode: mode, local: localTransports, peer: peer,
+                                        usbAttached: usbAttached, excluding: excluded) {
+        case .success(let kind):
+            offline = nil
+            lastUnavailable = nil
+            return propose(kind)
+        case .failure(let error):
+            lastUnavailable = error.reason
+            if active == nil { offline = .transportUnavailable(error.reason) }
+            return []
+        }
+    }
+
+    /// A manual selection is never overridden: if the active path is not allowed by the
+    /// current mode and nothing allowed was proposed, stop using it and say why.
+    private mutating func retireDisallowedActive() -> [SessionEffect] {
+        guard pendingProposal == nil, let current = active, !mode.allowedTransports.contains(current) else { return [] }
+        active = nil
+        offline = .transportUnavailable(lastUnavailable ?? .notSupportedByPeer(mode))
+        return [.closeData(current)]
+    }
+
+    private mutating func propose(_ kind: TransportKind) -> [SessionEffect] {
+        let proposal = ModeProposal(id: nextProposalID, mode: mode, transport: kind)
+        nextProposalID &+= 1
+        pendingProposal = proposal
+        return [.send(.proposeMode(proposal))]
+    }
+
+    private mutating func dataReady(_ kind: TransportKind, now: TimeInterval) -> [SessionEffect] {
+        // Only the path the gateway accepted may become active, and only under control.
+        guard canNegotiate, candidate == kind else { return [.closeData(kind)] }
+        var effects: [SessionEffect] = []
+        if let old = active, old != kind { effects.append(.closeData(old)) }  // make before break
+        active = kind
+        candidate = nil
+        failedInMode = []
+        dataBackoff.reset()
+        nextDataRetryAt = nil
+        offline = nil
+        return effects
+    }
+
+    private mutating func dataFailed(_ kind: TransportKind, now: TimeInterval) -> [SessionEffect] {
+        guard target != nil else { return [] }
+        if candidate == kind {
+            candidate = nil
+            failedInMode.insert(kind)
+            if active != nil { return [] }  // keep the working path
+            return proposeBest() + retryIfNeeded(kind, now: now)
+        }
+        guard active == kind else { return [] }
+        active = nil
+        failedInMode.insert(kind)
+        if kind == .usb && mode == .usbOnly && !usbAttached {
+            offline = .cableDetached
+            return []
+        }
+        // Hard failure: try the next allowed transport at once (Auto: peer Wi-Fi → BLE).
+        let next = proposeBest()
+        if !next.isEmpty { return next }
+        return retryIfNeeded(kind, now: now)
+    }
+
+    private mutating func retryIfNeeded(_ kind: TransportKind, now: TimeInterval) -> [SessionEffect] {
+        guard pendingProposal == nil, candidate == nil, active == nil else { return [] }
+        if offline == nil || offline == .transportUnavailable(.allCandidatesFailed(mode)) {
+            offline = .dataPathFailed(kind)
+        }
+        guard canNegotiate, let delay = dataBackoff.nextDelay(using: &random) else { return [] }
+        nextDataRetryAt = now + delay
+        return [.wake(at: now + delay)]
+    }
+
+    private mutating func tick(now: TimeInterval) -> [SessionEffect] {
+        guard let peer = target else { return [] }
+        var effects: [SessionEffect] = []
+        if let lost = controlLostAt, let active = active, now >= lost + configuration.controlLossGrace {
+            // Bounded policy for live traffic without control: close after the grace window.
+            effects.append(.closeData(active))
+            self.active = nil
+        }
+        if let due = nextRecoveryAt, now >= due, !controlUp, !controlConnecting {
+            nextRecoveryAt = nil
+            if bluetooth == .poweredOn {
+                controlConnecting = true
+                effects.append(.connectControl(peer))
+            } else {
+                effects += scheduleRecovery(now: now)
+            }
+        }
+        if let due = nextDataRetryAt, now >= due, canNegotiate, active == nil, candidate == nil, pendingProposal == nil {
+            nextDataRetryAt = nil
+            failedInMode = []
+            effects += proposeBest()
+        }
+        return effects
+    }
+}
+
+public extension SessionMachine where Random == SystemRandomSource {
+    init(pairedPeers: Set<PeerID>, localTransports: Set<TransportKind>, mode: DataMode = .auto,
+         configuration: SessionConfiguration = SessionConfiguration()) {
+        self.init(pairedPeers: pairedPeers, localTransports: localTransports, mode: mode,
+                  configuration: configuration, random: SystemRandomSource())
+    }
+}
