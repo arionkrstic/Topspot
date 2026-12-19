@@ -1,6 +1,9 @@
-# Topspot · work board · 2026-12-18
+# Topspot · work board · 2026-12-19
 
-**Active:** No open claims. Read [work log](WORKLOG.md) and claim before editing.
+**Active:**
+- `A1.1 | Claude | claude/topspot-foundation-yctv24 | project.yml, Package.swift, Vendor/, scripts/, docs/UPSTREAM.md | source inspection only at 013f191 | dependency graph table in docs/UPSTREAM.md | no Swift toolchain in session; download.swift.org refused by network policy`
+- `L1.1 | Claude | claude/topspot-foundation-yctv24 | docs/DESIGN.md, docs/UPSTREAM.md | source inspection only | capability matrix per target and lifecycle | no Apple SDK or devices`
+- `B1.1 + D1.1 (logic only) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/ (new) | not started | deterministic control and policy tests | Swift tests cannot run in this session
 
 **Next:** A1.1 trace `project.yml` through Swift products, helper copy phases and vendor binaries. L1.1 document permitted phone hosts for each lifecycle before extension work.
 

@@ -15,8 +15,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | ID | State | Outcome | What counts as done |
 |---|---|---|---|
 | P0 | Done | Fork and handoff | Unchanged baseline, initial source map, rules and roadmap. |
-| A1 | Next | Baseline and licensing | Reproducible comparison or explicit build blockers, approved target graph. |
-| L1 | Next | Supported iOS runtime | Choose a legitimate execution host before investing in lock recovery. |
+| A1 | Active | Baseline and licensing | Reproducible comparison or explicit build blockers, approved target graph. |
+| L1 | Active | Supported iOS runtime | Choose a legitimate execution host before investing in lock recovery. |
 | N1 | Queued | Topspot-only build | No Personal Hotspot dependency with default or stale preferences. |
 | T1 | Queued | Measurement harness | Redacted timeline distinguishes path, process and data stalls. |
 | S1 | Queued | Trust boundary | Unpaired or revoked devices cannot use or resume the relay. |
@@ -132,6 +132,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · A1 — Claimed the dependency trace. Repository verified at 013f191 with no outstanding branches or pull requests. Session has no Swift or Apple toolchain.
+
+- 2026-12-19 · L1 — Claimed the platform review of Network.framework, CoreBluetooth and Network Extension use. Source inspection only.
 
 - 2026-12-18 · P0 — Made Bluetooth control mandatory, corrected AWDL and USB policy, and added per-commit engineering logs. No application code changed.
 
