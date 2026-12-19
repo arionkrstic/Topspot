@@ -208,6 +208,22 @@ final class PathClassifierPeerLinkTests: XCTestCase {
         XCTAssertNil(PeerCandidateScope.of(interfaceName: "en0"))
     }
 
+    func testAvailableInterfacesAreNotProofOfAnUnscopedPeerRoute() {
+        for names in [["awdl0", "en0"], ["en0", "awdl0"]] {
+            let ambiguous = PathClassifier.classify(interfaceNames: names, scopedInterfaceNames: [])
+            XCTAssertEqual(ambiguous, .unknown)
+            XCTAssertFalse(PathClassifier.accepts(ambiguous, for: .peerWiFi))
+            XCTAssertEqual(PathClassifier.classify(interfaceNames: names, scopedInterfaceNames: ["awdl0"]), .peerToPeer)
+            XCTAssertEqual(PathClassifier.classify(interfaceNames: names, scopedInterfaceNames: ["en0"]), .infrastructureWiFi)
+            XCTAssertEqual(PathClassifier.classify(interfaceNames: names, scopedInterfaceNames: ["awdl0", "en0"]), .unknown)
+            XCTAssertEqual(PathClassifier.classify(interfaceNames: names, scopedInterfaceNames: ["utun0"]), .unknown)
+            XCTAssertEqual(PathClassifier.classify(interfaceNames: names, addresses: ["172.20.10.2"],
+                                                   scopedInterfaceNames: ["awdl0"]), .personalHotspot)
+        }
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["awdl0", "llw0"]), .peerToPeer)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: [], scopedInterfaceNames: ["awdl0"]), .unknown)
+    }
+
     func testScopedEndpointsMustAgreeWithThePath() {
         XCTAssertEqual(PathClassifier.classify(interfaceNames: ["awdl0"], scopedInterfaceNames: ["awdl0"]), .peerToPeer)
         XCTAssertEqual(PathClassifier.classify(interfaceNames: ["awdl0"], scopedInterfaceNames: []), .peerToPeer)

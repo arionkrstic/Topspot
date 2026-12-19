@@ -703,3 +703,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Regression failed before the change and passed after, including full and partial drains; combined integrated Linux suite ran 743 tests with zero failures.
 - Blockers: Actual CoreBluetooth readiness and radio behavior need physical trials.
 - Next: Run swift test --package-path Packages/TopspotCore --filter BLELinkPumpTests; revert this commit if a readiness loop or delivery regression appears.
+
+## 2026-12-19 · B2.1 · Data transport · feature/topspot-continuation · active
+- Work: Require scope or unambiguous interface-class evidence; mixed or conflicting route evidence fails closed. Keep explicit hotspot refusal.
+- Evidence: Red-to-green classifier fixtures cover preference orders, no scope, conflicting scope and same-class peer candidates. The combined Linux suite ran 743 tests with zero failures. No physical route or throughput claim.
+- Blockers: Post-ready path revalidation is a separate change; W1 still requires independent route evidence.
+- Next: Run swift test --package-path Packages/TopspotCore --filter PathClassifier; revert this classification-only commit if a verified peer route is incorrectly rejected.

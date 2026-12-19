@@ -229,7 +229,7 @@ final class PathClassifierTests: XCTestCase {
         XCTAssertEqual(PathClassifier.classify(interfaceNames: ["awdl0"]), .peerToPeer)
         XCTAssertEqual(PathClassifier.classify(interfaceNames: ["llw0"]), .peerToPeer)
         XCTAssertEqual(PathClassifier.classify(interfaceNames: ["anpi1"]), .usb)
-        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["en0", "awdl0"]), .infrastructureWiFi, "first interface is the one in use")
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["en0", "awdl0"]), .unknown, "preference does not prove which interface carries data")
         XCTAssertEqual(PathClassifier.classify(interfaceNames: ["bridge100"]), .personalHotspot)
         XCTAssertEqual(PathClassifier.classify(interfaceNames: ["ap1"]), .personalHotspot)
         XCTAssertEqual(PathClassifier.classify(interfaceNames: ["pdp_ip0"]), .cellular)

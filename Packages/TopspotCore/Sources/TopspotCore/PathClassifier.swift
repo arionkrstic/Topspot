@@ -21,26 +21,33 @@ public enum PathClassifier {
         ("ap", .personalHotspot), ("pdp_ip", .cellular), ("lo", .loopback), ("en", .infrastructureWiFi),
     ]
 
-    /// - Parameters:
-    ///   - interfaceNames: names from the path, first is the one in use.
-    ///   - addresses: local and remote IPv4 addresses as dotted strings, if known.
-    public static func classify(interfaceNames: [String], addresses: [String] = []) -> ObservedPath {
-        if addresses.contains(where: isHotspotAddress) { return .personalHotspot }
-        guard let name = interfaceNames.first else { return .unknown }
-        return prefixes.first { name.hasPrefix($0.0) }?.1 ?? .unknown
+    private static func kind(of name: String) -> ObservedPath {
+        prefixes.first { name.hasPrefix($0.0) }?.1 ?? .unknown
     }
 
-    /// As `classify(interfaceNames:addresses:)`, cross-checked against the interfaces the
-    /// connection's own endpoints are scoped to (an IPv6 link-local address names one,
-    /// for example `fe80::1%awdl0`). If any scope disagrees with the path's interface,
-    /// the path is `unknown`, so it is refused for every transport. Personal Hotspot
-    /// still wins, so the refusal keeps its reason.
+    /// Network.framework lists available interfaces in preference order, not in-use
+    /// order. Without an endpoint scope, accept a class only if every candidate agrees.
+    public static func classify(interfaceNames: [String], addresses: [String] = []) -> ObservedPath {
+        classify(interfaceNames: interfaceNames, addresses: addresses, scopedInterfaceNames: [])
+    }
+
+    /// Effective endpoint scopes can resolve a mixed list: the class must appear on the
+    /// path and every nonempty scope must agree. A known hotspot address always wins.
+    /// This identifies a route class, not a packet capture or physical AWDL proof.
     public static func classify(interfaceNames: [String], addresses: [String] = [],
                                 scopedInterfaceNames: [String]) -> ObservedPath {
-        let observed = classify(interfaceNames: interfaceNames, addresses: addresses)
-        guard observed != .personalHotspot else { return observed }
-        let disagrees = scopedInterfaceNames.contains { !$0.isEmpty && classify(interfaceNames: [$0]) != observed }
-        return disagrees ? .unknown : observed
+        if addresses.contains(where: isHotspotAddress) { return .personalHotspot }
+        guard let first = interfaceNames.first else { return .unknown }
+        let scopes = scopedInterfaceNames.filter { !$0.isEmpty }
+        if let scope = scopes.first {
+            let scoped = kind(of: scope)
+            guard scoped != .unknown,
+                  scopes.allSatisfy({ kind(of: $0) == scoped }),
+                  interfaceNames.contains(where: { kind(of: $0) == scoped }) else { return .unknown }
+            return scoped
+        }
+        let candidate = kind(of: first)
+        return interfaceNames.dropFirst().allSatisfy { kind(of: $0) == candidate } ? candidate : .unknown
     }
 
     /// Whether an interface must never carry the peer Wi-Fi link: everything that is not
@@ -49,7 +56,7 @@ public enum PathClassifier {
     /// loopback and unknown names. The Network.framework adapter prohibits these
     /// interfaces by instance; the path check after connect remains the final gate.
     public static func excludedFromPeerLink(interfaceName: String) -> Bool {
-        classify(interfaceNames: [interfaceName]) != .peerToPeer
+        kind(of: interfaceName) != .peerToPeer
     }
 
     /// Personal Hotspot always uses 172.20.10.0/28.
