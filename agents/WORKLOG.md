@@ -211,3 +211,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: 10 RouteJournalTests; IPv6 text validation mirrored in a throwaway Python check of 14 samples. Nothing compiled and nothing run against a real system.
 - Blockers: System routing needs the owner's authorization for the privileged helper, user consent and Login Items approval.
 - Next: Integrator runs CI; exclude utun on the peer Wi-Fi link before any system routing.
+
+## 2026-12-19 · D1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Integrated the four parallel workers' output as four commits (1e1645b B2, dc64ec0 D1, eba5e47 W2, 1bc06d9 R1) after reading each change. Applied worker B's SessionMachine finding: when the active path fails hard, failedInMode now resets to just that path before proposing, so an earlier failed promotion no longer delays fallback; flipped the regression test to testHardBLEFailureAfterAFailedPromotionFallsBackAtOnce.
+- Evidence: CI run 50437955385 on 1bc06d9: Executed 219 tests, with 0 failures, the first compile of all four workers' code. The SessionMachine change and the flipped test are in this commit; result in the next record.
+- Blockers: none.
+- Next: Confirm CI; wire TransportCoordinator into the Mac client.
+
+## 2026-12-19 · B2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Closed worker A's data-loss finding. ControlCentral and ControlPeripheral gained onDataSpace, called when CoreBluetooth reports write readiness or the peer grants credit. Both apps now queue sealed BLE data in a bounded backlog (1 MiB) and retry on onDataSpace instead of discarding a refused send, which would have corrupted the encrypted stream; exceeding the bound fails the BLE path cleanly.
+- Evidence: Apple-only adapter and app changes; not compiled.
+- Blockers: Apple toolchain.
+- Next: Device measurement of window size and grant overhead (B2.2).

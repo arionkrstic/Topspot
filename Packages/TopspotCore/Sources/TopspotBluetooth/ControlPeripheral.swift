@@ -23,6 +23,9 @@ public final class ControlPeripheral: NSObject {
     public var onMessage: ((BLEChannel, Data) -> Void)?
     /// Framing, credit or envelope violation. The flow is failed; drop the client.
     public var onProtocolError: ((BLEFlowError) -> Void)?
+    /// Called when buffered data may have drained or credit arrived, so a caller whose
+    /// `send(_:on: .data)` returned false can try again with the same bytes.
+    public var onDataSpace: (() -> Void)?
 
     private let queue: DispatchQueue
     private var manager: CBPeripheralManager!
@@ -188,7 +191,9 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
                 switch try flow.receive(value, now: clock()) {
                 case .control(let message)?: onMessage?(.control, message)
                 case .dataAvailable?: deliverData()
-                case .creditGranted?: pump()
+                case .creditGranted?:
+                pump()
+                onDataSpace?()
                 case nil: break
                 }
             } catch let failure as BLEFlowError {
@@ -199,6 +204,7 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
 
     public func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
         pump()
+        onDataSpace?()
     }
 }
 #endif

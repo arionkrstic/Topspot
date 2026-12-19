@@ -492,7 +492,9 @@ public struct SessionMachine<Random: RandomSource> {
         }
         guard active == kind else { return [] }
         active = nil
-        failedInMode.insert(kind)
+        // A hard failure of the working path falls back at once (D03): earlier failed
+        // candidates do not block it; promotion pacing belongs to TransportPolicy.
+        failedInMode = [kind]
         if kind == .usb && mode == .usbOnly && !usbAttached {
             offline = .cableDetached
             return []

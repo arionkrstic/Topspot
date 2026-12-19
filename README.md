@@ -133,6 +133,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — All four parallel workers' code compiled and passed on first CI run: 219 tests, 0 failures. Fixed the fallback delay they found after a failed promotion.
+
+- 2026-12-19 · B2 — Apps now wait for Bluetooth buffer space instead of dropping encrypted data. Not yet compiled.
+
 - 2026-12-19 · R1 — Added the routing review (docs/ROUTING.md) and RouteJournal, which restores only what Topspot changed, newest first, preserves later user edits and keeps fail-closed separate from intentional disconnect. Written by a parallel worker; no system changes; privileged helper still awaits authorization.
 
 - 2026-12-19 · W2 — Added two-device trace analysis (alignment, outages, nearest-rank reconnect statistics, first failing layer), a one-variable recovery trial matrix, an observation-only iPhone lifecycle tracer and the locked-screen trial procedure. Written by a parallel worker; nothing run on devices.

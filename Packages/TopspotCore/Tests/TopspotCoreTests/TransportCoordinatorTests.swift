@@ -163,7 +163,7 @@ final class TransportCoordinatorTests: XCTestCase {
         XCTAssertEqual(Set(proposed.map(\.transport)), [.peerWiFi], "a manual selection never falls back to BLE")
     }
 
-    func testHardBLEFailureAfterAFailedPromotionIsDelayed() {
+    func testHardBLEFailureAfterAFailedPromotionFallsBackAtOnce() {
         let rig = CoordinatorRig.onBluetoothInAuto()
         rig.failingLinks = [.peerWiFi]
         rig.demand(1_000, queued: 100_000, at: 2)
@@ -174,18 +174,12 @@ final class TransportCoordinatorTests: XCTestCase {
         // Minutes later the working BLE path fails hard while peer Wi-Fi would work.
         rig.advance(to: 200)
         rig.failLink(.bluetooth)
-        // BUG: SessionMachine.dataFailed keeps `failedInMode` from the failed promotion at 2.5
-        // (it is cleared only by dataReady), so when the active BLE path fails it excludes peer
-        // Wi-Fi, goes offline and waits for the data retry timer instead of falling back at
-        // once. D03 says link loss overrides dwell and fallback is immediate; peer Wi-Fi retry
-        // pacing belongs to the policy's promotion backoff. Minimal fix: in the active-path
-        // branch of `dataFailed`, set `failedInMode = [kind]` before `proposeBest()`. With the
-        // fix, the effects at 200 contain a peer Wi-Fi proposal and these assertions flip.
-        XCTAssertEqual(proposals(rig.clientEffects(at: 200)), [])
-        XCTAssertEqual(rig.clientEffects(at: 200), [.wake(at: 201)])
-        XCTAssertEqual(rig.status, .offline(.dataPathFailed(.bluetooth)))
+        // Fixed 2026-12-19: SessionMachine.dataFailed used to keep `failedInMode` from the
+        // failed promotion at 2.5, so this BLE failure skipped peer Wi-Fi and waited for the
+        // data retry timer. Link loss now falls back at once, as D03 requires.
+        XCTAssertEqual(proposals(rig.clientEffects(at: 200)).map(\.transport), [.peerWiFi])
         rig.advance(to: 201.5)
-        XCTAssertEqual(rig.proposalLog(after: 2), [RigProposal(time: 201, transport: .peerWiFi)])
+        XCTAssertEqual(rig.proposalLog(after: 2), [RigProposal(time: 200, transport: .peerWiFi)])
         XCTAssertEqual(rig.status, .online(.peerWiFi))
         XCTAssertEqual(rig.coordinator.failedPromotionCount, 1, "a working link failing is not a failed promotion")
     }

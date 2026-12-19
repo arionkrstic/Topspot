@@ -147,6 +147,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         }
         central.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
         central.onProtocolError = { [weak self] _ in self?.central.disconnect() }
+        central.onDataSpace = { [weak self] in self?.drainBluetooth() }
     }
 
     private func received(_ bytes: Data, on channel: BLEChannel) {
@@ -238,7 +239,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 driver.post(.dataFailed(.bluetooth))
                 return
             }
-            _ = try? central.send(session.takeOutput(), on: .data)
+            queueBluetooth(session.takeOutput())
             bleData = session
             streams[.bluetooth] = RecordByteStream(sendRecord: { [weak self] bytes in
                 DispatchQueue.main.async { self?.sendBluetoothData(bytes) }
@@ -258,6 +259,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             dataLinks.removeValue(forKey: .peerWiFi)?.close()
         case .bluetooth:
             bleData = nil
+            bluetoothBacklog.removeAll()
         case .usb:
             dataLinks.removeValue(forKey: .usb)?.close()
         }
@@ -317,7 +319,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         do {
             try session.send(bytes)
             bleData = session
-            _ = try central.send(session.takeOutput(), on: .data)
+            queueBluetooth(session.takeOutput())
         } catch {
             closeData(.bluetooth)
             driver.post(.dataFailed(.bluetooth))
@@ -346,7 +348,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             let wasEstablished = session.isEstablished
             let records = try session.receive(bytes)
             let output = session.takeOutput()
-            if !output.isEmpty { _ = try? central.send(output, on: .data) }
+            queueBluetooth(output)
             bleData = session
             if !wasEstablished && session.isEstablished {
                 driver.post(.dataReady(.bluetooth))
@@ -358,6 +360,33 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         } catch {
             bleData = nil
             driver.post(.dataFailed(.bluetooth))
+        }
+    }
+
+    // MARK: BLE data backpressure
+
+    /// Sealed bytes waiting for room in the BLE flow controller. Dropping them would
+    /// corrupt the encrypted stream, so they wait, bounded, and the path fails if the
+    /// bound is reached.
+    private var bluetoothBacklog: [Data] = []
+    private static let bluetoothBacklogLimit = 1 << 20
+
+    private func queueBluetooth(_ bytes: Data) {
+        guard !bytes.isEmpty else { return }
+        bluetoothBacklog.append(bytes)
+        if bluetoothBacklog.reduce(0, { $0 + $1.count }) > Self.bluetoothBacklogLimit {
+            bluetoothBacklog.removeAll()
+            closeData(.bluetooth)
+            driver.post(.dataFailed(.bluetooth))
+            return
+        }
+        drainBluetooth()
+    }
+
+    private func drainBluetooth() {
+        while let next = bluetoothBacklog.first {
+            guard (try? central.send(next, on: .data)) == true else { return }
+            bluetoothBacklog.removeFirst()
         }
     }
 

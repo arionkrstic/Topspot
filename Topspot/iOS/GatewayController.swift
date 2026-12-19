@@ -133,6 +133,7 @@ final class GatewayController: ObservableObject {
             self.apply(self.gateway.handle(.controlLost, now: self.now))
         }
         peripheral.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
+        peripheral.onDataSpace = { [weak self] in self?.drainBluetooth() }
         peripheral.onProtocolError = { [weak self] _ in
             guard let self else { return }
             self.secure = nil
@@ -322,7 +323,9 @@ final class GatewayController: ObservableObject {
         switch kind {
         case .peerWiFi: dialer.stop()
         case .usb: usbListener.stop()
-        case .bluetooth: bleData = nil
+        case .bluetooth:
+            bleData = nil
+            bluetoothBacklog.removeAll()
         }
         dataLinks.removeValue(forKey: kind)?.close()
     }
@@ -333,7 +336,7 @@ final class GatewayController: ObservableObject {
             let wasEstablished = session.isEstablished
             let records = try session.receive(bytes)
             let output = session.takeOutput()
-            if !output.isEmpty { _ = try? peripheral.send(output, on: .data) }
+            queueBluetooth(output)
             bleData = session
             if !wasEstablished && session.isEstablished {
                 apply(gateway.handle(.dataLinkBound(.bluetooth), now: now))
@@ -353,10 +356,37 @@ final class GatewayController: ObservableObject {
         do {
             try session.send(bytes)
             bleData = session
-            _ = try peripheral.send(session.takeOutput(), on: .data)
+            queueBluetooth(session.takeOutput())
         } catch {
             close(.bluetooth)
             apply(gateway.handle(.dataLinkClosed(.bluetooth), now: now))
+        }
+    }
+
+    // MARK: BLE data backpressure
+
+    /// Sealed bytes waiting for room in the BLE flow controller. Dropping them would
+    /// corrupt the encrypted stream, so they wait, bounded, and the path fails if the
+    /// bound is reached.
+    private var bluetoothBacklog: [Data] = []
+    private static let bluetoothBacklogLimit = 1 << 20
+
+    private func queueBluetooth(_ bytes: Data) {
+        guard !bytes.isEmpty else { return }
+        bluetoothBacklog.append(bytes)
+        if bluetoothBacklog.reduce(0, { $0 + $1.count }) > Self.bluetoothBacklogLimit {
+            bluetoothBacklog.removeAll()
+            close(.bluetooth)
+            apply(gateway.handle(.dataLinkClosed(.bluetooth), now: now))
+            return
+        }
+        drainBluetooth()
+    }
+
+    private func drainBluetooth() {
+        while let next = bluetoothBacklog.first {
+            guard (try? peripheral.send(next, on: .data)) == true else { return }
+            bluetoothBacklog.removeFirst()
         }
     }
 
