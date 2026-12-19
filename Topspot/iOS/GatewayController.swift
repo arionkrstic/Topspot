@@ -121,7 +121,7 @@ final class GatewayController: ObservableObject {
     private var lifecycle: LifecycleTracer?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    /// The current sampler period (P2.2). The machine's wake is the driver's.
+    /// The current sampler period (P2.2).
     private var samplerInterval: TimeInterval = 1
     /// Wall-clock seconds for the pairing window and its persisted ledger (gap 4): uptime
     /// restarts at boot, so a lockout measured in uptime would end early after a restart.
@@ -138,11 +138,10 @@ final class GatewayController: ObservableObject {
         window = PairingWindow(ledger: store.pairingLedger(now: Date().timeIntervalSince1970))
         try? store.save(window.ledger)
         let peers = (try? store.pairedPeers()) ?? []
-        // Every stored property must be set before a @Published setter (which reads self) runs.
+        // Set last, before any @Published setter (which reads self) runs; the callbacks then
+        // capture self weakly (the controller owns the driver).
         driver = GatewayDriver(machine: GatewayMachine(pairedClients: peers, localTransports: [.bluetooth, .peerWiFi, .usb]),
                                scheduler: GatewayWakeScheduler(), clock: { ProcessInfo.processInfo.systemUptime })
-        // Every stored property is now set, so the callbacks may capture self (weakly: the
-        // controller owns the driver).
         driver.onEffects = { [weak self] effects in self?.apply(effects) }
         // Traces posted with an event, and the tick's deadline traces (D1.5, D1.6).
         driver.onTrace = { [weak self] event in self?.record(event) }
@@ -364,7 +363,7 @@ final class GatewayController: ObservableObject {
             case .reply(let reply):
                 secure = link
                 // A handshake answer that cannot be queued leaves a session the Mac can never use.
-                guard queueControl(reply), link.peer != nil else { return endClientSession() }
+                guard (try? peripheral.send(reply, on: .control)) == true, link.peer != nil else { return endClientSession() }
                 // Not yet authenticated: a replayed message 1 also gets this far. The Mac
                 // sends its capabilities and settings sealed straight after the handshake,
                 // and the first one that opens proves it holds the key.
@@ -394,7 +393,7 @@ final class GatewayController: ObservableObject {
         // B2.3 (not yet compiled): sealed BLE credit grants go to the flow, and the Mac's
         // advert decides whether grants travel sealed or, for an older Mac, in plaintext.
         if BLECreditGrant.isGrant(plaintext) { return peripheral.receiveSealedCredit(plaintext) }
-        // Malformed control ends the session, as the `catch` in `received` did.
+        // Malformed control ends the session.
         guard let message = try? ControlCodec.decode(plaintext) else { return endClientSession() }
         if case .capabilities(let advert) = message {
             peripheral.negotiateCredit(sealed: advert.features.contains(.sealedCredit))
@@ -447,7 +446,6 @@ final class GatewayController: ObservableObject {
         controlProven = false
         if pairing != nil { endPairing("The Mac disconnected.", failed: true) }
         if hasPath(.bluetooth) { closeAndReport(.bluetooth) }
-        bleData = nil
         peripheral.markClientLossReported()
         bluetoothCentral = nil
         resetBluetoothLink()
@@ -470,12 +468,6 @@ final class GatewayController: ObservableObject {
     }
 
     // MARK: Gateway effects
-
-    /// Queues one control message on the BLE flow; false if the control queue is full or
-    /// refused it.
-    private func queueControl(_ bytes: Data) -> Bool {
-        (try? peripheral.send(bytes, on: .control)) == true
-    }
 
     private func apply(_ effects: [GatewayEffect]) {
         // Set when a control message could not be queued. Room is checked before sealing
@@ -572,7 +564,7 @@ final class GatewayController: ObservableObject {
     /// P2.5: with no authenticated client no byte can move (the mux ends with its client) and
     /// no report can go out, so a reading is needed only to keep the Live Activity from
     /// reading stale (`GatewayActivity` refreshes it at most once a minute, stale after 2).
-    private static let unattendedSampleInterval: TimeInterval = 30
+    private static let unattendedSampleInterval = DemandMeterConfiguration.unattendedInterval
 
     /// Samples the SOCKS server's byte counter while running: at the gateway's interval while
     /// a client is there, every `unattendedSampleInterval` otherwise. A timer only fires
@@ -725,24 +717,6 @@ final class GatewayController: ObservableObject {
     /// handshake completed and the Mac's key confirmation opened (W1.2, S1.4), so it is ready now.
     private func adopt(_ link: SecureConnection, kind: TransportKind) {
         guard dataLinks[kind] == nil else { return link.cancel() }
-        wire(link, kind: kind)
-        linkReady(kind, path: link.acceptedPath)
-    }
-
-    /// A data link finished its bound handshake: trace it, tell the machine, and run the mux
-    /// on it if it is the active link.
-    private func linkReady(_ kind: TransportKind, path: ObservedPath? = nil) {
-        var traces: [TraceEvent] = []
-        if let path { traces.append(.pathAccepted(path, for: kind)) }  // T1.4
-        traces.append(.dataLinkReady(kind))
-        // R7: the mux starts once the machine has bound the link, even inside a driver pass.
-        driver.post(.dataLinkBound(kind), tracing: traces) { [weak self] in
-            guard let self, self.gateway.active == kind else { return }
-            self.startMux(on: kind)
-        }
-    }
-
-    private func wire(_ link: SecureConnection, kind: TransportKind) {
         dataLinks[kind] = link
         streams[kind] = RecordByteStream(link: link)
         link.onEvent = { [weak self, weak link] event in
@@ -760,6 +734,20 @@ final class GatewayController: ObservableObject {
             case .closed: self.linkFailed(kind)
             case .data: break
             }
+        }
+        linkReady(kind, path: link.acceptedPath)
+    }
+
+    /// A data link finished its bound handshake: trace it, tell the machine, and run the mux
+    /// on it if it is the active link.
+    private func linkReady(_ kind: TransportKind, path: ObservedPath? = nil) {
+        var traces: [TraceEvent] = []
+        if let path { traces.append(.pathAccepted(path, for: kind)) }  // T1.4
+        traces.append(.dataLinkReady(kind))
+        // R7: the mux starts once the machine has bound the link, even inside a driver pass.
+        driver.post(.dataLinkBound(kind), tracing: traces) { [weak self] in
+            guard let self, self.gateway.active == kind else { return }
+            self.startMux(on: kind)
         }
     }
 
@@ -794,7 +782,7 @@ final class GatewayController: ObservableObject {
                     // Only on the link this resume is for: a later link of the same kind sends its
                     // own positions, and a second record there would reach the Mac's mux as data.
                     guard let self, self.streams[kind] === stream else { return }
-                    self.sendRecord(record, on: kind)
+                    if kind == .bluetooth { self.sendBluetoothData(record) } else { self.dataLinks[kind]?.send(record) }
                 }
             }
             return
@@ -840,10 +828,6 @@ final class GatewayController: ObservableObject {
         muxTransport = nil
         muxOwner = nil
         awaitingResume = nil
-    }
-
-    private func sendRecord(_ record: Data, on kind: TransportKind) {
-        if kind == .bluetooth { sendBluetoothData(record) } else { dataLinks[kind]?.send(record) }
     }
 
     /// Detaching a link suspends the resumable mux; it ends by its own timeout, a change

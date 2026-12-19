@@ -182,10 +182,20 @@ public struct GatewayMachine: Sendable {
             return effects
         case .controlConnected:
             guard running else { return [.disconnectControl] }
+            // A new link while one is up means the old one is gone, even if its loss has not
+            // been reported yet (iOS may deliver a new subscription first). Handle it as that
+            // loss, exactly like `controlLost`: an arm closes, a pairing hold ends, and live data
+            // keeps only the grace window from the first loss (D19). Otherwise the old client's
+            // data kept flowing unauthenticated for the authentication deadline plus the grace.
+            var effects: [GatewayEffect] = []
+            if controlUp {
+                pairingInProgress = false
+                effects = loseControl(now: now)
+            }
             controlUp = true
             // D1.6: the client authenticates within its deadline or the link is disconnected.
             authenticationDeadline = now + controlDeadlines.authenticationSeconds
-            return []
+            return effects
         case .controlLost:
             pairingInProgress = false
             return loseControl(now: now)

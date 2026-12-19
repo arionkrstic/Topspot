@@ -1,6 +1,5 @@
 import Combine
 import Foundation
-import Network
 import PassthroughCore
 import TopspotBluetooth
 import TopspotCore
@@ -39,7 +38,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// P2.5: observed only by the menu's traffic rows, so a sample never re-renders the menu
     /// bar label or the rest of the menu, and is published only when a figure changed.
     let traffic = LiveValue(TrafficSummary())
-    private(set) var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
+    private var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
     private let keepAwake = KeepAwake()
 
     private let store: DeviceStore
@@ -239,18 +238,20 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         traffic.set(TrafficSummary())
     }
 
-    /// One reading every interval. Offered bytes come from the proxy; the queue is what BLE
-    /// has not yet sent (flow controller plus sealed backlog). Peer Wi-Fi's socket buffers are
-    /// not visible here, so its queue reads as empty.
-    /// P2.2: the next reading comes when the driver says it may (1 s, or 4 s while idle). Leeway
-    /// stays at or below 250 ms so a 4 s reading stays inside the meter's 5 s gap rule; P2.5
-    /// gives 1 s readings 100 ms (10 %), the least the system needs to coalesce the wakeup.
+    /// P2.2: the next reading comes when the driver says it may (1 s, 4 s while idle, 30 s while the
+    /// session waits for Connect, R4). Leeway: 100 ms (10 %) at 1 s, the least the system needs to
+    /// coalesce the wakeup (P2.5); 250 ms at 4 s, inside the meter's 5 s gap rule; 3 s at 30 s, a
+    /// reading that starts a new baseline anyway, as on the iPhone with no client.
     private func scheduleNextSample() {
         guard let sampler else { return }
         let interval = driver.recommendedSampleInterval
-        sampler.schedule(deadline: .now() + interval, leeway: .milliseconds(interval > Self.sampleInterval ? 250 : 100))
+        let leeway = interval >= DemandMeterConfiguration.unattendedInterval ? 3000 : (interval > Self.sampleInterval ? 250 : 100)
+        sampler.schedule(deadline: .now() + interval, leeway: .milliseconds(leeway))
     }
 
+    /// One reading every interval. Offered bytes come from the proxy; the queue is what BLE
+    /// has not yet sent (flow controller plus sealed backlog). Peer Wi-Fi's socket buffers are
+    /// not visible here, so its queue reads as empty.
     private func sampleDemand() {
         guard sampler != nil else { return }
         guard driver.machine.isStarted else { return stopSampling() }
@@ -752,7 +753,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         detach(kind)
     }
 
-    /// Detaching the link suspends a resumable mux; it ends only by timeout or Stop.
+    /// Detaching the link suspends a resumable mux; it ends by its timeout or `retireMux` (R5).
     private func detach(_ kind: TransportKind) {
         streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
         if muxTransport == kind { muxTransport = nil }
@@ -864,11 +865,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     private func receivedBluetoothData(_ bytes: Data) {
         guard let channel = bleData else { return }
-        // A failed handshake, tampering, replay or a backlog overflow is closed, not only dropped,
-        // as when a send fails: the stream, its sealed backlog and the unsent fragments of the
-        // failed session must not linger under the mux. The channel writes its output (the key
-        // confirmation) before it returns, and returns nothing if that write closed the path,
-        // so a closed session is not reported ready.
+        // A failed handshake, tampering, replay or backlog overflow closes and reports the path,
+        // as a failed send does, so nothing of the failed session lingers under the mux. The
+        // channel writes its output (the key confirmation) first and returns nothing if that
+        // write closed the path, so a closed session is not reported ready.
         guard let inbound = try? channel.receive(bytes) else { return failBluetoothData() }
         if inbound.becameEstablished { dataEvent(.ready, kind: .bluetooth) }
         // Delivery can close the path, or replace it with a new session: stop there.

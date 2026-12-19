@@ -141,6 +141,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — Two long plans for app changes already made were cut to short records (about 45 KB down to 11 KB), the first-build risk list lost a fifth with every open item kept, the iPhone app lost a few unused pieces, and the Mac now wakes less precisely while it only waits for you to reconnect, saving a little power. Not built on Apple hardware.
+
+- 2026-12-19 · S1 — If the Mac's Bluetooth control link reconnected before the iPhone noticed it had dropped, the iPhone could keep passing data unchecked for about 40 seconds instead of the allowed 30, or longer during pairing. It now starts the 30-second limit at once (D31, security gap 12). Another Mac still cannot take over the connection. Not yet compiled; CI next.
+
 - 2026-12-19 · P2 — CI passed with 642 tests, including the new Mac-and-iPhone soak test. The benchmark comparison with fixed memory settings is now steady: on a change that touched only tests, every speed case stayed within 3.6% and most within 1%, where large-message cases used to swing by 30 to 60%. The soak also showed Bluetooth data paths disagreeing between the two devices for up to 36 seconds, which is the open design question R10.
 
 - 2026-12-19 · P2 — The round 19 CI build stopped on one compile error in a new test file; it is fixed and the tests are rerunning.
