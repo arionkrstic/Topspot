@@ -739,9 +739,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     private func sendBluetoothData(_ bytes: Data) {
         guard var session = bleData else { return }
-        guard (try? session.send(bytes)) != nil else { return failBluetoothData() }
+        bleData = nil  // sole owner while sending, so the session's buffers are not copied
+        guard (try? session.send(bytes)) != nil else { bleData = session; return failBluetoothData() }
+        // Take the output before storing: a stored copy would keep it and send it again.
+        let output = session.takeOutput()
         bleData = session
-        queueBluetooth(session.takeOutput())
+        queueBluetooth(output)
     }
 
     /// Closes BLE data and reports it failed to the driver.
@@ -771,11 +774,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     private func receivedBluetoothData(_ bytes: Data) {
         guard var session = bleData else { return }
+        // Sole owner while receiving, so a held partial record is not copied on every read.
+        bleData = nil
         let wasEstablished = session.isEstablished
-        guard let records = try? session.receive(bytes) else {
-            bleData = nil
-            return driver.post(.dataFailed(.bluetooth))
-        }
+        guard let records = try? session.receive(bytes) else { return driver.post(.dataFailed(.bluetooth)) }
         // Store the session first: a backlog overflow in queueBluetooth closes the BLE
         // path, and that close must not be undone by writing the old session back.
         let output = session.takeOutput()

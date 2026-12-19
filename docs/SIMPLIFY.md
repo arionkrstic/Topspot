@@ -38,6 +38,7 @@ not add up across rows.
 
 ## Defects and follow-ups found by the passes
 
+- **Fixed (integrator, round 14):** both apps' Bluetooth data send stored the session before taking its output, so the stored copy kept sent bytes and the next send would repeat them and break the link; present since BLE data was first wired (0b9f775). Send and receive now also leave the session as the sole owner while it works, so a held partial record is not copied on every read.
 | Found in | Item | Status (checked against source) |
 |---|---|---|
 | AL | `NWBrowser` kept browsing after `PeerCandidateConfiguration.maximumAttempts` was spent, for up to `attemptTimeout` (6 s) | Fixed in the pass: browsing stops once the attempt budget is spent |

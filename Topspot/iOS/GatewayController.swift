@@ -864,9 +864,14 @@ final class GatewayController: ObservableObject {
 
     private func receivedBluetoothData(_ bytes: Data) {
         guard var session = bleData else { return }
+        // Sole owner while receiving, so a held partial record is not copied on every read.
+        bleData = nil
         let wasEstablished = session.isEstablished
         // Failed handshake, tampering or replay on the BLE data path.
-        guard let records = try? session.receive(bytes, now: now) else { return linkFailed(.bluetooth) }
+        guard let records = try? session.receive(bytes, now: now) else {
+            bleData = session
+            return linkFailed(.bluetooth)
+        }
         let output = session.takeOutput()
         bleData = session
         queueBluetooth(output)
@@ -879,9 +884,12 @@ final class GatewayController: ObservableObject {
 
     private func sendBluetoothData(_ bytes: Data) {
         guard var session = bleData else { return }
-        guard (try? session.send(bytes)) != nil else { return linkFailed(.bluetooth) }
+        bleData = nil  // sole owner while sending, so the session's buffers are not copied
+        guard (try? session.send(bytes)) != nil else { bleData = session; return linkFailed(.bluetooth) }
+        // Take the output before storing: a stored copy would keep it and send it again.
+        let output = session.takeOutput()
         bleData = session
-        queueBluetooth(session.takeOutput())
+        queueBluetooth(output)
     }
 
     // MARK: BLE data backpressure
