@@ -2,14 +2,40 @@ import Crypto
 import Foundation
 import TopspotCore
 
-/// The full byte-level protocol of one stream data link (peer Wi-Fi or USB): a framed
-/// Noise KK handshake bound to the control session (`DataLinkBinding`), then sealed
-/// records. Pure state, no I/O: feed received bytes in, write `takeOutput()` out. The
-/// Network.framework and USB adapters are thin wrappers around this.
+/// The full byte-level protocol of one stream data link (peer Wi-Fi, USB or BLE data): a
+/// framed Noise KK handshake bound to the control session (`DataLinkBinding`), one key
+/// confirmation from the client, then sealed records. Pure state, no I/O: feed received
+/// bytes in, write `takeOutput()` out. The Network.framework and USB adapters are thin
+/// wrappers around this.
+///
+/// Wire (version 2, `DataLinkBinding.label`):
+///
+///     client -> gateway   [length:2][KK message 1]
+///     gateway -> client   [length:2][KK message 2]
+///     client -> gateway   [length:2][sealed DataLinkConfirmation.record]   (first record)
+///     both ways           [length:2][sealed record] ...
+///
+/// Readiness (`isEstablished`): the client (initiator, the Mac) is ready once message 2
+/// verifies, and queues the confirmation in the same step, ahead of anything it sends.
+/// The gateway (responder, the iPhone) is ready only once the confirmation opens as the
+/// first record; anything else first fails the session. A replayed message 1 is still
+/// answered, but the gateway never becomes ready on it, so it never counts a dead link
+/// bound (SECURITY gap 11). Records that arrive in the same read as the confirmation are
+/// returned from that read.
+///
+/// Nothing is sent before readiness: `send` throws `notBound` on a gateway that has not
+/// seen the confirmation, so the gateway's first record (the resume record, D11) can only
+/// follow it. Refusing rather than buffering keeps no unconfirmed state and fails loudly if
+/// an app ever sends early; the apps send only after `.ready`.
+///
+/// Bounded wait: an owner may set `readyDeadline` on its own monotonic clock and call
+/// `enforceDeadline(now:)` (or `receive(_:now:)`); a session not ready by then fails for
+/// good with `DataLinkError.readyTimedOut`. `SecureConnection` does this with a timer.
 public struct SecureStreamSession {
     private enum Phase {
         case initiatorAwaitingReply(SecureDataInitiator)
         case responderAwaitingFirst(SecureDataResponder)
+        case responderAwaitingConfirmation(SealedRecordCodec)
         case established(SealedRecordCodec)
         case failed
     }
@@ -20,24 +46,47 @@ public struct SecureStreamSession {
     private var output = Data()
     public static let maximumHandshakeMessage = 1024
 
+    /// The latest time, on the owner's monotonic clock, by which this end must be ready.
+    /// `nil`: no bound. Checked only by `enforceDeadline(now:)` and `receive(_:now:)`.
+    public var readyDeadline: TimeInterval?
+
     /// Client side (the Mac): writes the first handshake message immediately.
-    public init(initiator identity: DeviceIdentity, gatewayKey: Data, sessionHash: Data, transport: TransportKind) throws {
+    /// - Parameter ephemeral: fresh per handshake. Only tests pass a fixed key.
+    public init(initiator identity: DeviceIdentity, gatewayKey: Data, sessionHash: Data, transport: TransportKind,
+                ephemeral: Curve25519.KeyAgreement.PrivateKey = Curve25519.KeyAgreement.PrivateKey()) throws {
         var initiator = try SecureDataInitiator(identity: identity, peerPublicKey: gatewayKey,
-                                                sessionHash: sessionHash, transport: transport)
+                                                sessionHash: sessionHash, transport: transport, ephemeral: ephemeral)
         self.transport = transport
         output = Self.frame(try initiator.start())
         phase = .initiatorAwaitingReply(initiator)
     }
 
-    /// Gateway side (the iPhone): accepts only the client, session and transport it armed.
-    public init(responder identity: DeviceIdentity, clientKey: Data, sessionHash: Data, armed transport: TransportKind) throws {
+    /// Gateway side (the iPhone): accepts only the client, session and transport it armed,
+    /// and becomes ready only on that client's key confirmation.
+    /// - Parameter ephemeral: fresh per handshake. Only tests pass a fixed key.
+    public init(responder identity: DeviceIdentity, clientKey: Data, sessionHash: Data, armed transport: TransportKind,
+                ephemeral: Curve25519.KeyAgreement.PrivateKey = Curve25519.KeyAgreement.PrivateKey()) throws {
         self.transport = transport
         phase = .responderAwaitingFirst(try SecureDataResponder(identity: identity, clientPublicKey: clientKey,
-                                                                 sessionHash: sessionHash, armed: transport))
+                                                                 sessionHash: sessionHash, armed: transport,
+                                                                 ephemeral: ephemeral))
     }
 
+    /// Ready for records: the client has read message 2; the gateway has also opened the
+    /// client's key confirmation. Apps count the link bound only from here.
     public var isEstablished: Bool {
         if case .established = phase { return true }
+        return false
+    }
+
+    /// The gateway answered a message 1 and waits for the key confirmation. For traces.
+    public var isAwaitingConfirmation: Bool {
+        if case .responderAwaitingConfirmation = phase { return true }
+        return false
+    }
+
+    public var hasFailed: Bool {
+        if case .failed = phase { return true }
         return false
     }
 
@@ -47,11 +96,29 @@ public struct SecureStreamSession {
         return output
     }
 
-    /// Queues application bytes. Only after the handshake; nothing is sent in the clear.
+    /// Queues application bytes. Only once ready; nothing is sent in the clear, and the
+    /// gateway sends nothing before the client's key confirmation.
     public mutating func send(_ plaintext: Data) throws {
         guard case .established(var codec) = phase else { throw DataLinkError.notBound }
         output.append(try codec.encode(plaintext))
         phase = .established(codec)
+    }
+
+    /// Fails the session for good if it is not ready and `now` is at or past
+    /// `readyDeadline`. Does nothing once ready or without a deadline.
+    public mutating func enforceDeadline(now: TimeInterval) throws {
+        if case .failed = phase { throw DataLinkError.wrongState }
+        guard !isEstablished, let deadline = readyDeadline, now >= deadline else { return }
+        phase = .failed
+        inbound = Data()
+        output = Data()
+        throw DataLinkError.readyTimedOut
+    }
+
+    /// `enforceDeadline(now:)`, then `receive(_:)`.
+    public mutating func receive(_ bytes: Data, now: TimeInterval) throws -> [Data] {
+        try enforceDeadline(now: now)
+        return try receive(bytes)
     }
 
     /// Feeds received bytes. Returns application bytes from complete records. Any
@@ -61,6 +128,8 @@ public struct SecureStreamSession {
             return try process(bytes)
         } catch {
             phase = .failed
+            inbound = Data()
+            output = Data()
             throw error
         }
     }
@@ -73,18 +142,32 @@ public struct SecureStreamSession {
             let records = try codec.decode(bytes)
             phase = .established(codec)
             return records
+        case .responderAwaitingConfirmation(var codec):
+            let records = try codec.decode(bytes)
+            guard let first = records.first else {
+                phase = .responderAwaitingConfirmation(codec)
+                return []
+            }
+            guard first == DataLinkConfirmation.record else { throw DataLinkError.confirmationFailed }
+            phase = .established(codec)
+            return Array(records.dropFirst())
         case .initiatorAwaitingReply(var initiator):
             inbound.append(bytes)
             guard let message = try takeFrame() else { return [] }
             let link = try initiator.finish(message)
-            phase = .established(SealedRecordCodec(link: link))
+            var codec = SealedRecordCodec(link: link)
+            // The key confirmation goes out before anything the app sends after `.ready`.
+            output.append(try codec.encode(DataLinkConfirmation.record))
+            phase = .established(codec)
             return try passRemainder()
         case .responderAwaitingFirst(var responder):
             inbound.append(bytes)
             guard let message = try takeFrame() else { return [] }
             let (reply, link) = try responder.accept(message)
             output.append(Self.frame(reply))
-            phase = .established(SealedRecordCodec(link: link))
+            phase = .responderAwaitingConfirmation(SealedRecordCodec(link: link))
+            // The client cannot seal anything before it reads the reply, so bytes after
+            // message 1 in this read can only fail the confirmation.
             return try passRemainder()
         }
     }

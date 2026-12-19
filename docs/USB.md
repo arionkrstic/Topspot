@@ -23,7 +23,7 @@ USB is one of three data links. It carries proxy data only, and only when the us
 
 None. usbmuxd and the cable are treated as an untrusted byte pipe, the same as a Wi-Fi network.
 
-- The data link runs its own `Noise_KK_25519_ChaChaPoly_SHA256` handshake whose prologue holds `topspot-data-v1`, the BLE control session hash and the transport name `usb` (D08). It succeeds only for this pair of paired devices, this control session and the transport the iPhone armed. A different iPhone on the cable, a stale session or an unarmed transport fails the handshake and the link closes before any proxy data moves.
+- The data link runs its own `Noise_KK_25519_ChaChaPoly_SHA256` handshake whose prologue holds `topspot-data-v2`, the BLE control session hash and the transport name `usb` (D08, D20). The Mac's first record is a fixed sealed key confirmation, and the iPhone counts the link ready only when it opens. It succeeds only for this pair of paired devices, this control session and the transport the iPhone armed. A different iPhone on the cable, a stale session or an unarmed transport fails the handshake and the link closes before any proxy data moves.
 - No plaintext is sent: `SecureStreamSession.send` refuses before the handshake completes.
 - The usbmuxd stream has no IP path to classify, so `adoptOpenConnection` skips `PathClassifier`. Authentication still comes only from the bound handshake.
 - `USBLink` picks a device only when exactly one iPhone is attached. With several, it refuses with a clear reason instead of guessing, because usbmuxd's identifiers are not linked to the paired key.

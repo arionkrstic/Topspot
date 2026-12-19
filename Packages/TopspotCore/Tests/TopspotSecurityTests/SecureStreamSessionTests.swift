@@ -56,9 +56,22 @@ final class SecureStreamSessionTests: XCTestCase {
         var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: session, transport: .usb)
         var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: session, armed: .usb)
         _ = try gateway.receive(client.takeOutput())
+        XCTAssertFalse(gateway.isEstablished, "message 1 alone does not make the gateway ready")
+        XCTAssertThrowsError(try gateway.send(Data("early".utf8)), "nothing is sent before the key confirmation") {
+            XCTAssertEqual($0 as? DataLinkError, .notBound)
+        }
+        let reply = gateway.takeOutput()
+        // The gateway can send only once confirmed, so the client sees the reply alone. To
+        // still exercise a reply and records in one read, a copy of the client (same state,
+        // same keys) confirms the gateway first.
+        var copy = client
+        _ = try copy.receive(reply)
+        XCTAssertEqual(try gateway.receive(copy.takeOutput()), [])
+        XCTAssertTrue(gateway.isEstablished)
         try gateway.send(Data("first".utf8))
-        // Reply and first record arrive in one read.
-        XCTAssertEqual(try client.receive(gateway.takeOutput()), [Data("first".utf8)])
+        XCTAssertEqual(try client.receive(reply + gateway.takeOutput()), [Data("first".utf8)])
+        XCTAssertTrue(client.isEstablished)
+        // The confirmation and the client's first record in one read: KeyConfirmationTests.
     }
 
     func testStaleSessionOrWrongTransportFails() throws {

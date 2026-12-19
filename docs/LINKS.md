@@ -6,13 +6,15 @@ Policy this page implements: BLE control is mandatory in every mode; peer-to-pee
 
 Every data link, whatever carries it, runs its own Noise KK handshake bound to the BLE control session hash and to the transport the gateway armed (D08). The settings below limit *where* a link can form; the bound handshake decides *whether* it is the paired device. Nothing here replaces it.
 
+Since S1.4 (wire version `topspot-data-v2`) the handshake ends with key confirmation: straight after it reads message 2, the Mac sends one fixed sealed record (`DataLinkConfirmation`) before anything else, and the iPhone counts a stream link ready only when that record opens as the first record. Anything else first, or nothing before the owner's deadline, fails the link. The Mac is ready after message 2, as before. "Bound" and `.ready` below mean ready in this sense. *Not yet compiled or tested on devices.*
+
 ## Summary
 
 | Link | Set before connecting | Checked after connecting | What an attacker on that network can still do |
 |---|---|---|---|
-| BLE control and BLE data | Topspot GATT service, two characteristics, notifications, writes without response, `maximumWriteValueLength` | Noise KK control handshake; channel byte per characteristic; bounded framing and credit | See the service UUID, jam, inject fragments that tear the link down (SECURITY gap 2), replay control message 1 to hold the gateway's slot (gap 1). Cannot read, send or authorise data. |
-| Peer Wi-Fi (AWDL) | Peer-to-peer allowed; cellular, loopback, wired and `.other` (tunnels) types prohibited; expensive paths prohibited; every present non-peer interface prohibited by instance; each dial pinned to the peer interface it was seen on | `PathClassifier`: interface in use, hotspot address range, endpoint scope agreement; then the bound handshake | See that a session started (gap 3); copy the advertisement (costs the iPhone one failed attempt); connect and stall (holds one of four pending slots for 6 s); jam. Cannot bind, read or send. |
-| USB (explicit choice) | iPhone: loopback-only listener on port 7893, local only, only while USB is armed. Mac: usbmuxd stream to that port | iPhone: path must be loopback; both: the bound handshake | Another iPhone app can connect to the loopback port while USB is armed and hold the gateway's single USB slot (gap 8). Cannot bind. See [USB.md](USB.md). |
+| BLE control and BLE data | Topspot GATT service, two characteristics, notifications, writes without response, `maximumWriteValueLength` | Noise KK control handshake; channel byte per characteristic; bounded framing and credit; on BLE data, the bound handshake and key confirmation | See the service UUID, jam, inject fragments that tear the link down (SECURITY gap 2), replay control message 1 to hold the gateway's slot (gap 1). Cannot read, send or authorise data. |
+| Peer Wi-Fi (AWDL) | Peer-to-peer allowed; cellular, loopback, wired and `.other` (tunnels) types prohibited; expensive paths prohibited; every present non-peer interface prohibited by instance; each dial pinned to the peer interface it was seen on | `PathClassifier`: interface in use, hotspot address range, endpoint scope agreement; then the bound handshake and key confirmation | See that a session started (gap 3); copy the advertisement (costs the iPhone one failed attempt); answer a dial with a recorded message 1 (costs one attempt; never binds); connect and stall (holds one of four pending slots for 6 s); jam. Cannot bind, read or send. |
+| USB (explicit choice) | iPhone: loopback-only listener on port 7893, local only, only while USB is armed. Mac: usbmuxd stream to that port | iPhone: path must be loopback; both: the bound handshake; iPhone: key confirmation | Another iPhone app can connect to the loopback port while USB is armed. With `USBDataListener.start(port:makeSession:)` it holds one of four pending slots for at most 5 s; with the older `onConnection` path, which the iPhone app still uses until it moves over, it holds the gateway's single USB slot (gap 8). Cannot bind. See [USB.md](USB.md). |
 
 ## Peer Wi-Fi
 
@@ -46,18 +48,20 @@ The dialer keeps browsing while it dials. Each Bonjour result carrying the sessi
 - **Outcome memory:** a failed bound handshake or a wrong path rejects the candidate for the rest of this arm, also if it is advertised again (64 rejections remembered). A connection failure, a plain close or a timeout is retried once after 1 s, because the real Mac refuses while busy. A withdrawn advertisement is dropped unless an attempt to it is in flight.
 - **Bounds:** 2 attempts in flight, 6 s per attempt, 2 attempts per candidate, 8 attempts in total, 16 live candidates, 30 s from arming. Past any bound the dialer stops and reports `onExhausted`, and the gateway reports the peer Wi-Fi link failed so the session falls back to BLE.
 
-On success the bound link goes to the app through `onBound`, every other attempt is cancelled and browsing stops. The defaults let the real Mac bind even when three silent copies sort ahead of it (test `testCopyBeatsTheRealPeerToEveryInterfaceAndTheRealPeerStillBindsInTime`).
+On success the bound link goes to the app through `onBound`, every other attempt is cancelled and browsing stops. Success means the Mac's key confirmation opened; a host that answers with a recorded message 1 gets message 2 but cannot confirm, so its attempt fails (a wrong record) or times out (silence), like any other bad candidate. The defaults let the real Mac bind even when three silent copies sort ahead of it (test `testCopyBeatsTheRealPeerToEveryInterfaceAndTheRealPeerStillBindsInTime`).
 
 ### Checked after connect (`SecureConnection`)
 
 1. **Path.** On `.ready`, `PathClassifier.classify(interfaceNames:addresses:scopedInterfaceNames:)` uses the connection's `currentPath`: the first of `availableInterfaces` is taken as the interface in use; local or remote IPv4 in 172.20.10.0/28 means Personal Hotspot; the interface each endpoint is scoped to (for example `fe80::1%awdl0`) must classify the same as the interface in use, or the path is `unknown`. Only `peerToPeer` is accepted for peer Wi-Fi. A refused path is reported as `pathRejected` and the connection closes. This is the final gate whatever the parameters did.
 2. **Identity.** The bound Noise KK handshake: right pair of devices, this control session, transport `peerWiFi`. A failure closes the link for good.
+3. **Key confirmation (S1.4).** `SecureConnection` reports `.ready` when its `SecureStreamSession` is ready: on the Mac after message 2, with the confirmation already written; on the iPhone only after the confirmation opens as the first record. Records that arrived in the same read follow `.ready` as `.data`. The iPhone sends nothing before then (`send` throws `notBound`), so its resume record (D11) always follows the confirmation.
+4. **Deadline.** A link not ready in time closes with `DataLinkError.readyTimedOut`: the session's `readyDeadline` if the owner set one, else `SecureConnection.defaultReadyTimeout` (10 s) from `start()` or `adoptOpenConnection()`. The Mac's listener (6 s), the iPhone's dialer (6 s per attempt) and `USBDataListener` (5 s) end attempts sooner. A timeout counts as `timedOut` for `PeerCandidates`.
 
 ### What an attacker can still do
 
 - **On the same infrastructure Wi-Fi as the Mac.** If the listener restriction holds (LT3), nothing reaches the listener. If it does not: see the advertisement and its tag (SECURITY gap 3), connect over `en0` (the path check refuses it before message 1 is sent), and while connected occupy one of the four pending slots for up to 6 s. Repeated, that can delay or deny peer Wi-Fi; the session then stays on or falls back to BLE.
 - **Within AWDL range.** See the advertisement, copy it under another name or the same name, and answer dials. A copy costs the iPhone one attempt (handshake failure is permanent for that candidate; a silent copy costs up to 6 s of one of two attempt slots). Enough copies in the first batch can use up the 8 attempts or the 30 s; the result is a fallback to BLE, not a bound link. Jamming has the same effect.
-- **Replay of data-link message 1.** The iPhone is the responder and reports the link bound once message 1 verifies. Someone who recorded this session's message 1 from the Mac and gets the iPhone to dial them can make the iPhone report peer Wi-Fi bound to a link that can neither read nor send; the gateway's mux then waits on a dead link until the Mac's control proposes again. Not fixed here: the gateway should count a peer Wi-Fi link bound only when the Mac's first sealed record opens, as for control (SECURITY gap 1).
+- **Replay of data-link message 1.** Noise KK message 1 carries nothing fresh from the iPhone, so someone who recorded this session's message 1 from the Mac and gets the iPhone to dial them still receives message 2. Before S1.4 the iPhone then reported peer Wi-Fi bound to a link that could neither read nor send. Since S1.4 the iPhone waits for the Mac's key confirmation, which the attacker cannot seal, so the attempt fails or times out and the dialer moves on (SECURITY gap 11, closed in source; not yet compiled or tested on devices).
 - **A VPN or other tunnel on either device.** Prohibited by type and by instance; if one still carries a connection, the path is `unknown` and refused.
 - **Local processes on the Mac.** Loopback is prohibited on the listener; whether that stops a local process reaching the listener through the Mac's own addresses is part of LT3. They cannot bind.
 
@@ -65,7 +69,7 @@ On success the bound link goes to the app through `onBound`, every other attempt
 
 Set: the Mac scans only for the Topspot service UUID, connects with default options, discovers the two characteristics, enables notifications on both, writes without response and sizes fragments to `maximumWriteValueLength(for: .withoutResponse)`. Nothing is written until both notifications are on.
 
-Checked: every control message after the two handshake messages is sealed by Noise KK; each fragment's channel byte must match the characteristic it arrived on; framing, reassembly age and credit are bounded (`BLEFlow`).
+Checked: every control message after the two handshake messages is sealed by Noise KK; each fragment's channel byte must match the characteristic it arrived on; framing, reassembly age and credit are bounded (`BLEFlow`). BLE data runs the same `SecureStreamSession` as the other data links, so since S1.4 the gateway counts it bound only after the Mac's key confirmation (both apps read `isEstablished`, which now means that). The BLE data path has no ready deadline of its own; the session machines' grace and the control link bound it.
 
 Control loss on the Mac (`ControlCentral`) is reported once per link through `onLinkLost`, for:
 
@@ -79,7 +83,7 @@ What an attacker can still do: recognise a Topspot gateway by its fixed service 
 
 ## USB
 
-Unchanged by this work; see [USB.md](USB.md). The gateway still keeps the first loopback connection while USB is armed, so another iPhone app that connects first holds the USB slot until it closes (gap 8). Giving `USBDataListener` the same pending-handshake limit and timeout as `PeerWiFiListener` is open.
+See [USB.md](USB.md). Since S1.4, `USBDataListener.start(port:makeSession:)` mirrors `PeerWiFiListener`: up to 4 loopback connections run the bound handshake at once, each for at most 5 s; the first whose key confirmation opens goes to the app through `onBound`, every other attempt is cancelled and new connections are refused until `stop`. Another iPhone app that connects first, or a replayed message 1, costs a slot for seconds instead of holding the USB link (gap 8). The older `start(port:)` with `onConnection` still works and still hands over every raw connection; the iPhone app keeps the first one, so until the app moves to the new call that part of gap 8 stays open (owner: the iPhone app). Either way the iPhone counts a USB link ready only after the key confirmation. Not yet compiled or tested on devices.
 
 ## Device trials
 
@@ -96,5 +100,7 @@ Run with Personal Hotspot off throughout ([evidence/README.md](../evidence/READM
 | LT7 | During a session: Remove Mac and Stop on the gateway; toggle Bluetooth on the Mac; walk out of range. | One control loss per event in the Mac trace, a fresh handshake on reconnect, no framing or credit error after reconnecting. |
 
 ## Tests in CI
+
+`Packages/TopspotCore/Tests/TopspotSecurityTests/KeyConfirmationTests.swift` (S1.4): the Mac is ready on message 2 and the iPhone only on the confirmation; a replayed message 1 is answered but never ready, whatever follows; a confirmation from another session, transport, connection or paired Mac fails; data, a resume record or any other record before the confirmation fails; records in the same read as the confirmation are delivered at every chunk size; the iPhone-first resume record (D11) flows between two ends that behave like the apps; ready deadlines on both ends; a version 1 client is refused. `AdversarialTests` fuzzes both handshake stages of the gateway with fixed keys.
 
 `Packages/TopspotCore/Tests/TopspotCoreTests/PeerCandidatesTests.swift`: ordering and interface exclusion, best scope for a multi-interface result, copied advertisement with a failed handshake, no redial after rejection, retry of busy failures, attempt timeout and concurrency, attempt and deadline bounds, withdrawn advertisements and stale reports, flood bounds, the worst case against the defaults, and the new `PathClassifier` scope and exclusion rules.

@@ -8,15 +8,39 @@ import TopspotCore
 /// transport the gateway armed. A link from another session, another device or for a
 /// transport that was not agreed fails the handshake, so a cable or a Wi-Fi peer alone
 /// can never reach the proxy.
+///
+/// Wire version 2 (since S1.4): the label is `topspot-data-v2`, and a stream link
+/// (`SecureStreamSession`) carries one key-confirmation record from the client before any
+/// application record (`DataLinkConfirmation`). Version 1 had no confirmation; the label
+/// change makes a v1 peer fail the handshake instead of misreading the first record.
 public enum DataLinkBinding {
+    public static let label = Data("topspot-data-v2".utf8)
+
     public static func prologue(sessionHash: Data, transport: TransportKind) -> Data {
-        Data("topspot-data-v1".utf8) + Data([UInt8(sessionHash.count)]) + sessionHash + Data(transport.rawValue.utf8)
+        label + Data([UInt8(sessionHash.count)]) + sessionHash + Data(transport.rawValue.utf8)
     }
+}
+
+/// Key confirmation for a stream data link (S1.4, SECURITY gap 11). KK message 1 carries no
+/// freshness from the responder, so a recorded one is accepted again and answered. The
+/// gateway therefore counts a link ready only when this record, sealed by the client with
+/// the new session's keys straight after it reads message 2, opens as the first record.
+/// Sealing it needs this handshake's session keys, which someone who only recorded
+/// message 1 cannot derive (they lack the client's ephemeral and static private keys),
+/// and the prologue already binds those keys to the control session and transport, so
+/// its content is a fixed, versioned constant. It travels only client to gateway: the
+/// client already knows the gateway is live, because message 2 answers its fresh ephemeral.
+public enum DataLinkConfirmation {
+    public static let record = Data("topspot-data-v2 key confirmation".utf8)
 }
 
 public enum DataLinkError: Error, Equatable, Sendable {
     case notBound
     case wrongState
+    /// The responder's first record was not the client's key confirmation.
+    case confirmationFailed
+    /// The link was not ready by the deadline its owner set.
+    case readyTimedOut
 }
 
 /// Client side: writes the first message, reads the reply, then seals records.
@@ -49,14 +73,19 @@ public struct SecureDataResponder {
     private var handshake: NoiseKKHandshake
     private var replied = false
 
-    public init(identity: DeviceIdentity, clientPublicKey: Data, sessionHash: Data, armed transport: TransportKind) throws {
+    /// - Parameter ephemeral: fresh per handshake. Only tests pass a fixed key.
+    public init(identity: DeviceIdentity, clientPublicKey: Data, sessionHash: Data, armed transport: TransportKind,
+                ephemeral: Curve25519.KeyAgreement.PrivateKey = Curve25519.KeyAgreement.PrivateKey()) throws {
         self.transport = transport
         handshake = try NoiseKKHandshake(role: .responder, localStatic: identity.privateKey, remoteStatic: clientPublicKey,
-                                         prologue: DataLinkBinding.prologue(sessionHash: sessionHash, transport: transport))
+                                         prologue: DataLinkBinding.prologue(sessionHash: sessionHash, transport: transport),
+                                         ephemeral: ephemeral)
     }
 
     /// Reads the client's first message and returns the reply plus the bound link.
-    /// Throws if the link belongs to another session, device or transport.
+    /// Throws if the link belongs to another session, device or transport. A replayed
+    /// message 1 is accepted here too; stream links confirm the key before use
+    /// (`DataLinkConfirmation`).
     public mutating func accept(_ first: Data) throws -> (Data, NoiseTransport) {
         guard !replied else { throw DataLinkError.wrongState }
         _ = try handshake.readFirst(first)

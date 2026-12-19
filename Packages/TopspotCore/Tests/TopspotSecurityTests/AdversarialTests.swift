@@ -231,10 +231,24 @@ final class AdversarialTests: XCTestCase {
         }
     }
 
+    /// The gateway becomes ready only on the genuine message 1 followed by the genuine key
+    /// confirmation (S1.4). Fixed ephemeral keys on both ends make the confirmation the same
+    /// on every run, so mutations reach both stages.
     func testStreamResponderEstablishesOnlyOnTheGenuineFirstMessage() throws {
+        var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: sessionHash,
+                                             transport: .peerWiFi, ephemeral: fixedKey(0x44))
+        let first = client.takeOutput()
         var initiator = try SecureDataInitiator(identity: mac, peerPublicKey: phone.publicKey, sessionHash: sessionHash,
                                                 transport: .peerWiFi, ephemeral: fixedKey(0x44))
-        let genuine = frame(try initiator.start())
+        XCTAssertEqual(first, frame(try initiator.start()), "the session frames the bare handshake message")
+        var reference = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
+                                                armed: .peerWiFi, ephemeral: fixedKey(0x55))
+        XCTAssertEqual(try reference.receive(first), [])
+        XCTAssertEqual(try client.receive(reference.takeOutput()), [])
+        let confirmation = client.takeOutput()
+        XCTAssertEqual(try reference.receive(confirmation), [])
+        XCTAssertTrue(reference.isEstablished)
+        let genuine = first + confirmation
         var random = AdversaryRandom(seed: 0xDA7A_11)
         let noise = random.bytes(48)
         let corpus = [genuine, frame(noise)]
@@ -247,7 +261,7 @@ final class AdversarialTests: XCTestCase {
             default: input = random.mutateAny(corpus)
             }
             var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
-                                                  armed: .peerWiFi)
+                                                  armed: .peerWiFi, ephemeral: fixedKey(0x55))
             var failed = false
             var offset = input.startIndex
             while offset < input.endIndex {
@@ -262,12 +276,16 @@ final class AdversarialTests: XCTestCase {
                 offset = end
             }
             let startsGenuine = input.count >= genuine.count && Data(input.prefix(genuine.count)) == genuine
+            let startsWithFirst = input.count >= first.count && Data(input.prefix(first.count)) == first
             if gateway.isEstablished {
                 established += 1
-                XCTAssertTrue(startsGenuine, "iteration \(iteration): established on a forged handshake")
+                XCTAssertTrue(startsGenuine, "iteration \(iteration): established on a forged handshake or confirmation")
             }
             if !startsGenuine {
                 XCTAssertFalse(gateway.isEstablished, "iteration \(iteration)")
+            }
+            if !startsWithFirst {
+                XCTAssertFalse(gateway.isAwaitingConfirmation, "iteration \(iteration)")
                 XCTAssertEqual(gateway.takeOutput(), Data(), "iteration \(iteration): replied to a forged handshake")
             }
             if failed {
@@ -276,6 +294,75 @@ final class AdversarialTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(established, 0, "the genuine first message must still be accepted")
+        var plain = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
+                                            armed: .peerWiFi, ephemeral: fixedKey(0x55))
+        XCTAssertEqual(try plain.receive(genuine), [])
+        XCTAssertTrue(plain.isEstablished, "the genuine message 1 and confirmation in one read")
+    }
+
+    /// After a genuine message 1, only the genuine key confirmation makes the gateway ready:
+    /// fuzzed confirmations, records that are not the confirmation, and anything sent before
+    /// it fail the session for good and deliver nothing (S1.4, SECURITY gap 11).
+    func testStreamResponderBecomesReadyOnlyOnTheGenuineConfirmation() throws {
+        var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: sessionHash,
+                                             transport: .usb, ephemeral: fixedKey(0x44))
+        let first = client.takeOutput()
+        var answered = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
+                                               armed: .usb, ephemeral: fixedKey(0x55))
+        XCTAssertEqual(try answered.receive(first), [])
+        XCTAssertTrue(answered.isAwaitingConfirmation)
+        XCTAssertFalse(answered.isEstablished)
+        XCTAssertEqual(try client.receive(answered.takeOutput()), [])
+        let confirmation = client.takeOutput()
+        let payload = Data("CONNECT example.org:443 HTTP/1.1\r\n".utf8)
+        try client.send(payload)
+        let record = client.takeOutput()
+        var random = AdversaryRandom(seed: 0xC0_F1_2A)
+        var ready = 0
+        for iteration in 0..<1_500 {
+            let input = iteration == 0 ? confirmation + record : random.mutate(confirmation + record, corpus: [confirmation, record])
+            var gateway = answered
+            var delivered: [Data] = []
+            var offset = input.startIndex
+            var failed = false
+            while offset < input.endIndex {
+                let end = input.index(offset, offsetBy: min(1 + random.below(24), input.endIndex - offset))
+                do {
+                    delivered += try gateway.receive(Data(input[offset..<end]))
+                } catch {
+                    failed = true
+                    break
+                }
+                offset = end
+            }
+            let startsConfirmed = input.count >= confirmation.count && Data(input.prefix(confirmation.count)) == confirmation
+            if gateway.isEstablished {
+                ready += 1
+                XCTAssertTrue(startsConfirmed, "iteration \(iteration): ready without the genuine confirmation")
+            }
+            if !startsConfirmed {
+                XCTAssertFalse(gateway.isEstablished, "iteration \(iteration)")
+                XCTAssertEqual(delivered, [], "iteration \(iteration): data before the confirmation")
+                XCTAssertThrowsError(try gateway.send(Data([1])), "iteration \(iteration): sent before ready")
+            }
+            XCTAssertEqual(delivered, Array([payload].prefix(delivered.count)), "iteration \(iteration): forged plaintext")
+            if failed {
+                XCTAssertFalse(gateway.isEstablished, "iteration \(iteration)")
+                XCTAssertThrowsError(try gateway.receive(confirmation), "iteration \(iteration): a failed session stays failed")
+            }
+            if iteration == 0 { XCTAssertEqual(delivered, [payload]) }
+        }
+        XCTAssertGreaterThan(ready, 0)
+
+        // The client's first record without the confirmation, and the confirmation twice.
+        var skipped = answered
+        XCTAssertThrowsError(try skipped.receive(Data(record))) { XCTAssertEqual($0 as? NoiseError, .decryptFailed) }
+        XCTAssertFalse(skipped.isEstablished)
+        var twice = answered
+        XCTAssertThrowsError(try twice.receive(confirmation + confirmation)) {
+            XCTAssertEqual($0 as? NoiseError, .decryptFailed)
+        }
+        XCTAssertFalse(twice.isEstablished)
     }
 
     func testStreamInitiatorRejectsFuzzedReplies() throws {
@@ -605,6 +692,7 @@ final class AdversarialTests: XCTestCase {
                     do {
                         _ = try gateway.receive(client.takeOutput())
                         _ = try client.receive(gateway.takeOutput())
+                        XCTAssertEqual(try gateway.receive(client.takeOutput()), [], "the key confirmation")
                         XCTAssertTrue(shouldBind, "\(presented) bound while \(armed) was armed, \(label)")
                         XCTAssertTrue(client.isEstablished && gateway.isEstablished)
                     } catch {
@@ -725,11 +813,31 @@ final class AdversarialTests: XCTestCase {
         var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
                                               armed: .usb)
         XCTAssertEqual(try gateway.receive(client.takeOutput()), [])
+        let reply = gateway.takeOutput()
+        // The gateway sends only after the key confirmation; a copy of the client (same
+        // state, same keys) supplies it, so the real client still reads reply and records
+        // in one read.
+        var copy = client
+        XCTAssertEqual(try copy.receive(reply), [])
+        XCTAssertEqual(try gateway.receive(copy.takeOutput()), [])
         let firstRecord = Data((0..<5_000).map { UInt8(truncatingIfNeeded: $0) })
         try gateway.send(firstRecord)
-        let read = gateway.takeOutput()
+        let read = reply + gateway.takeOutput()
         XCTAssertGreaterThan(read.count, SecureStreamSession.maximumHandshakeMessage + 2)
         XCTAssertEqual(try client.receive(read), [firstRecord])
+
+        // The same at the gateway: the confirmation and more than 1 KB of records in one read.
+        var otherClient = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: sessionHash,
+                                                  transport: .usb)
+        var otherGateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
+                                                   armed: .usb)
+        XCTAssertEqual(try otherGateway.receive(otherClient.takeOutput()), [])
+        XCTAssertEqual(try otherClient.receive(otherGateway.takeOutput()), [])
+        try otherClient.send(firstRecord)
+        let upload = otherClient.takeOutput()
+        XCTAssertGreaterThan(upload.count, SecureStreamSession.maximumHandshakeMessage + 2)
+        XCTAssertEqual(try otherGateway.receive(upload), [firstRecord])
+        XCTAssertTrue(otherGateway.isEstablished)
 
         var bounded = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
                                               armed: .usb)

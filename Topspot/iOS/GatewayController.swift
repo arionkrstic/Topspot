@@ -114,8 +114,9 @@ final class GatewayController: ObservableObject {
         window = PairingWindow(ledger: store.pairingLedger(now: Date().timeIntervalSince1970))
         try? store.save(window.ledger)
         let peers = (try? store.pairedPeers()) ?? []
-        pairedClients = Array(peers).sorted { $0.raw < $1.raw }
+        // Every stored property must be set before a @Published setter (which reads self) runs.
         gateway = GatewayMachine(pairedClients: peers, localTransports: [.bluetooth, .peerWiFi, .usb])
+        pairedClients = Array(peers).sorted { $0.raw < $1.raw }
         record(.lifecycle("launch"))
         recordStatusIfChanged()
         // A fresh process is never serving, so a Live Activity left by an earlier run is stale.
@@ -486,15 +487,17 @@ final class GatewayController: ObservableObject {
                 try SecureStreamSession(responder: identity, clientKey: clientKey, sessionHash: sessionHash, armed: .peerWiFi)
             }
         case .usb:
-            usbListener.onConnection = { [weak self] connection in
-                guard let self, self.dataLinks[.usb] == nil, let session = makeSession() else {
-                    connection.cancel()
-                    return
-                }
-                self.attach(connection, session: session, kind: .usb)
+            // Up to four loopback handshakes at once; the first whose key confirmation opens
+            // binds (S1.4), so another app's stalled connection cannot hold the USB slot.
+            usbListener.onBound = { [weak self] link in self?.adopt(link, kind: .usb) }
+            usbListener.onAttemptFailed = { [weak self] _, observed in
+                if let observed { self?.record(.pathObserved(observed, for: .usb)) }
             }
+            let identity = self.identity
             do {
-                try usbListener.start()
+                try usbListener.start {
+                    try SecureStreamSession(responder: identity, clientKey: clientKey, sessionHash: sessionHash, armed: .usb)
+                }
             } catch {
                 record(.lifecycle("listenerFailed"))
                 record(.dataLinkFailed(.usb))
@@ -510,14 +513,8 @@ final class GatewayController: ObservableObject {
         }
     }
 
-    private func attach(_ connection: NWConnection, session: SecureStreamSession, kind: TransportKind) {
-        let link = SecureConnection(connection: connection, session: session, queue: .main)
-        wire(link, kind: kind)
-        link.start()
-    }
-
-    /// A peer Wi-Fi link the dialer already bound: its session-bound handshake completed on a
-    /// peer-to-peer path, so it is ready now (W1.2, docs/LINKS.md).
+    /// A peer Wi-Fi or USB link its dialer or listener already bound: the session-bound
+    /// handshake completed and the Mac's key confirmation opened (W1.2, S1.4), so it is ready now.
     private func adopt(_ link: SecureConnection, kind: TransportKind) {
         guard dataLinks[kind] == nil else { return link.cancel() }
         wire(link, kind: kind)
@@ -640,7 +637,8 @@ final class GatewayController: ObservableObject {
             dialer.onExhausted = nil
         case .usb:
             usbListener.stop()
-            usbListener.onConnection = nil
+            usbListener.onBound = nil
+            usbListener.onAttemptFailed = nil
         case .bluetooth:
             bleData = nil
             bluetoothBacklog.removeAll()
