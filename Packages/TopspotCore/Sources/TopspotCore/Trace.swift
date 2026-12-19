@@ -31,6 +31,12 @@ public struct TraceEntry: Codable, Equatable, Sendable {
     public let t: Double
     public let kind: String
     public let value: String
+
+    public init(t: Double, kind: String, value: String) {
+        self.t = t
+        self.kind = kind
+        self.value = value
+    }
 }
 
 public struct TraceRecorder: Sendable {

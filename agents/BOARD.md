@@ -6,7 +6,7 @@
 - `W1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotNetwork/, TopspotSecurity/SecureStreamSession.swift | stream protocol tested on Linux (127 tests at ee0851e); adapters, proxy and SOCKS wiring written, uncompiled | compile on a Mac, then run evidence/W1-first-demo-procedure.md | devices for AWDL path proof`
 - `N1.1 + P1.1 | Claude | same branch | Topspot.yml, Config/Topspot.xcconfig, Topspot/ | apps written, not compiled | xcodegen and build on a Mac; split PassthroughCore so SOCKS5/Mux/USBMux link without iroh | Apple toolchain`
 - `M1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/ResumeRecord.swift, Topspot/ | resume protocol wired, uncompiled | M1.2 byte-exact transfers across Wi-Fi to BLE fallback on devices | Apple toolchain and devices`
-- `T1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/Trace.swift | recorder written | hook into apps; W2 trial use | devices`
+- `T1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/Trace.swift | recorder written and hooked into the Mac client; test compile fix pushed | confirm CI, then W2 trial use | devices`
 - `R1.2 (keep-awake) | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/KeepAwakePolicy.swift, Topspot/macOS/KeepAwake.swift | idle-sleep assertion only, uncompiled | decide on closed-lid helper | needs authorization for privileged helper`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 

@@ -175,3 +175,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: CI run on 83f0bdb result pending at commit time; KeepAwakePolicyTests (2) added. IOKit adapter and app changes uncompiled.
 - Blockers: Closed-lid support needs a decision on the privileged helper; battery and thermal behavior needs a Mac.
 - Next: Confirm CI; then the iPhone Live Activity (I1.2) or the W2 lock trial procedure.
+
+## 2026-12-19 · T1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Fixed a test-only compile failure: TraceTests built a TraceEntry, whose memberwise initializer is internal to TopspotCore. Added a public initializer.
+- Evidence: CI runs 50435729476 (83f0bdb) and 50435801215 (1a85a91) failed at compile with "missing argument for parameter 'from'" at TraceTests.swift line 22; no tests ran in those two runs, so the KeepAwakePolicy tests are also unverified until the next run.
+- Blockers: none.
+- Next: Confirm the next CI run executes all suites.
