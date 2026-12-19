@@ -76,26 +76,16 @@ public final class BluetoothDataChannel {
 
     /// Open and ready for records.
     public var isEstablished: Bool { isOpen && session.isEstablished }
-    public var isOpen: Bool {
-        if case .open = state { return true }
-        return false
-    }
+    public var isOpen: Bool { if case .open = state { return true }; return false }
     /// The failure this channel threw, if any; it stays.
-    public var failure: Failure? {
-        if case .failed(let failure) = state { return failure }
-        return nil
-    }
+    public var failure: Failure? { if case .failed(let failure) = state { return failure }; return nil }
     public var hasFailed: Bool { failure != nil }
 
     /// Seals `plaintext` and queues it behind any earlier output. Throws `Failure` once on
     /// the first failure; does nothing once failed or closed.
     public func send(_ plaintext: Data) throws {
         guard isOpen else { return }
-        do {
-            try session.send(plaintext)
-        } catch {
-            throw fail(.session)
-        }
+        do { try session.send(plaintext) } catch { throw fail(.session) }
         try queue(session.takeOutput())
     }
 
@@ -113,9 +103,7 @@ public final class BluetoothDataChannel {
         let records: [Data]
         do {
             if let now { records = try session.receive(bytes, now: now) } else { records = try session.receive(bytes) }
-        } catch {
-            throw fail(.session)
-        }
+        } catch { throw fail(.session) }
         // Decided before the output is written: a `receive` from inside `write` may make the
         // session ready, and reports that itself, so this read must not report it again.
         let becameEstablished = !wasEstablished && session.isEstablished

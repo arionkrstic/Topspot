@@ -31,9 +31,7 @@ public enum TopspotPairing {
         return ephemeral.publicKey.rawRepresentation + localStatic.publicKey.rawRepresentation + nonce
     }
 
-    static func commitment(_ offer: Data) -> Data {
-        Data(SHA256.hash(data: commitLabel + offer))
-    }
+    static func commitment(_ offer: Data) -> Data { Data(SHA256.hash(data: commitLabel + offer)) }
 
     public static func randomNonce() -> Data {
         var generator = SystemRandomNumberGenerator()

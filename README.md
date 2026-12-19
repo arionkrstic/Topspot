@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 686 tests on round 23, and the first coverage report shows the tests run 98.2% of the shared code's lines (5,805 of 5,910), lowest in the pairing flow at 91%. Round 24: Bluetooth now builds each message in one piece of memory instead of one per packet and copies received packets straight into place, with identical bytes on the air; the security code is 103 lines shorter with the same behaviour; and the speed and security notes are about a quarter shorter, with every result kept. Not yet compiled; CI and the benchmark next.
+
 - 2026-12-19 · S1 — Checked every part of the code that reads data from the other device or from storage, so damaged or hostile data is refused instead of crashing; found and fixed one case (a saved routing record at its largest possible number) and added 23 automated checks. The automatic test run now also reports how much of the shared code the tests exercise, file by file, worst first; it only reports and never blocks. Not yet compiled; CI next.
 
 - 2026-12-19 · S1 — CI passed with 663 tests on round 22, first time, with no speed change. The work board's next steps now list the first Mac build, the device checks owed and the one open design decision (R10).

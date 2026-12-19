@@ -80,21 +80,12 @@ public struct SecureStreamSession {
 
     /// Ready for records: the client has read message 2; the gateway has also opened the
     /// client's key confirmation. Apps count the link bound only from here.
-    public var isEstablished: Bool {
-        if case .established = phase { return true }
-        return false
-    }
+    public var isEstablished: Bool { if case .established = phase { return true }; return false }
 
     /// The gateway answered a message 1 and waits for the key confirmation. For traces.
-    public var isAwaitingConfirmation: Bool {
-        if case .responderAwaitingConfirmation = phase { return true }
-        return false
-    }
+    public var isAwaitingConfirmation: Bool { if case .responderAwaitingConfirmation = phase { return true }; return false }
 
-    public var hasFailed: Bool {
-        if case .failed = phase { return true }
-        return false
-    }
+    public var hasFailed: Bool { if case .failed = phase { return true }; return false }
 
     /// Bytes to write to the stream now.
     public mutating func takeOutput() -> Data {
@@ -118,10 +109,7 @@ public struct SecureStreamSession {
     public mutating func enforceDeadline(now: TimeInterval) throws {
         if case .failed = phase { throw DataLinkError.wrongState }
         guard !isEstablished, let deadline = readyDeadline, now >= deadline else { return }
-        phase = .failed
-        codec = nil
-        inbound = Data()
-        output = Data()
+        (phase, codec, inbound, output) = (.failed, nil, Data(), Data())
         throw DataLinkError.readyTimedOut
     }
 
@@ -137,18 +125,14 @@ public struct SecureStreamSession {
         do {
             return try process(bytes)
         } catch {
-            phase = .failed
-            codec = nil
-            inbound = Data()
-            output = Data()
+            (phase, codec, inbound, output) = (.failed, nil, Data(), Data())
             throw error
         }
     }
 
     private mutating func process(_ bytes: Data) throws -> [Data] {
         switch phase {
-        case .failed:
-            throw DataLinkError.wrongState
+        case .failed: throw DataLinkError.wrongState
         case .established:
             // Decoded in place, so the receive buffer has one owner and nothing is copied or
             // retained per read. A throw leaves the session failed (`receive`).

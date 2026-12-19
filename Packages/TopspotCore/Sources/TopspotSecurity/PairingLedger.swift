@@ -162,7 +162,5 @@ public struct PairingLedger: Codable, Equatable, Sendable {
     }
 
     /// Finite and within `maximumStoredTime` of 1970.
-    static func isPlausibleTime(_ time: TimeInterval) -> Bool {
-        time.isFinite && abs(time) <= maximumStoredTime
-    }
+    static func isPlausibleTime(_ time: TimeInterval) -> Bool { time.isFinite && abs(time) <= maximumStoredTime }
 }

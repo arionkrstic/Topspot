@@ -32,21 +32,13 @@ public extension DeviceStore {
         if let existing = try loadIdentity() { return existing }
         let fresh = DeviceIdentity()
         try saveIdentity(fresh)
-        do {
-            if try loadPairingLedger() == nil { try savePairingLedger(PairingLedger().encoded()) }
-        } catch {
-            // Unreadable: leave it; `pairingLedger(now:)` fails safe.
-        }
+        // Only if none was saved: an unreadable one is left (`pairingLedger(now:)` fails safe); a failed save is ignored.
+        if case .success(nil) = Result(catching: { try loadPairingLedger() }) { try? savePairingLedger(PairingLedger().encoded()) }
         return fresh
     }
 
-    func pairedPeers() throws -> Set<PeerID> {
-        Set(try pairedKeys().map(DeviceIdentity.peerID(for:)))
-    }
-
-    func publicKey(for peer: PeerID) throws -> Data? {
-        try pairedKeys().first { DeviceIdentity.peerID(for: $0) == peer }
-    }
+    func pairedPeers() throws -> Set<PeerID> { Set(try pairedKeys().map(DeviceIdentity.peerID(for:))) }
+    func publicKey(for peer: PeerID) throws -> Data? { try pairedKeys().first { DeviceIdentity.peerID(for: $0) == peer } }
 
     /// The saved pairing ledger, failing safe: a ledger that is missing, unreadable or does not
     /// decode yields `PairingLedger.failSafe`, a short lockout, never an open gateway.
@@ -56,9 +48,7 @@ public extension DeviceStore {
         return PairingLedger.decode(data, now: now, policy: policy)
     }
 
-    func save(_ ledger: PairingLedger) throws {
-        try savePairingLedger(ledger.encoded())
-    }
+    func save(_ ledger: PairingLedger) throws { try savePairingLedger(ledger.encoded()) }
 }
 
 public final class InMemoryDeviceStore: DeviceStore {
@@ -73,9 +63,7 @@ public final class InMemoryDeviceStore: DeviceStore {
         return DeviceIdentity(privateKey: try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: identityKey))
     }
 
-    public func saveIdentity(_ identity: DeviceIdentity) throws {
-        identityKey = identity.privateKey.rawRepresentation
-    }
+    public func saveIdentity(_ identity: DeviceIdentity) throws { identityKey = identity.privateKey.rawRepresentation }
 
     public func pairedKeys() throws -> [Data] { paired }
 
@@ -85,9 +73,7 @@ public final class InMemoryDeviceStore: DeviceStore {
         paired.append(publicKey)
     }
 
-    public func revoke(_ peer: PeerID) throws {
-        paired.removeAll { DeviceIdentity.peerID(for: $0) == peer }
-    }
+    public func revoke(_ peer: PeerID) throws { paired.removeAll { DeviceIdentity.peerID(for: $0) == peer } }
 
     public func loadPairingLedger() throws -> Data? { ledger }
 

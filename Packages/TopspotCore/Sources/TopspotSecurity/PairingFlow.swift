@@ -23,19 +23,10 @@ public struct PairingWindow: Equatable, Sendable {
         self.policy = policy
     }
 
-    public var failureLimit: Int {
-        get { policy.failureLimit }
-        set { policy.failureLimit = newValue }
-    }
-    public var failureSpan: TimeInterval {
-        get { policy.failureSpan }
-        set { policy.failureSpan = newValue }
-    }
+    public var failureLimit: Int { get { policy.failureLimit } set { policy.failureLimit = newValue } }
+    public var failureSpan: TimeInterval { get { policy.failureSpan } set { policy.failureSpan = newValue } }
     /// The first lockout; later ones double up to `policy.maximumLockout`.
-    public var lockout: TimeInterval {
-        get { policy.lockout }
-        set { policy.lockout = newValue }
-    }
+    public var lockout: TimeInterval { get { policy.lockout } set { policy.lockout = newValue } }
     public var lockedUntil: TimeInterval? { ledger.lockedUntil }
 
     public func isLocked(now: TimeInterval) -> Bool { ledger.isLocked(now: now) }
@@ -157,21 +148,14 @@ public struct PairingConfirmation {
         return fail(.timedOut)
     }
 
-    public var isFinished: Bool {
-        switch state {
-        case .paired, .failed: return true
-        default: return false
-        }
-    }
+    public var isFinished: Bool { switch state { case .paired, .failed: return true; default: return false } }
 
     private mutating func verify(_ tag: Data) -> [Action] {
         do {
             try outcome.verifyPeerConfirmation(tag)
             state = .paired(remoteStatic: outcome.remoteStatic)
             return [.store(remoteStatic: outcome.remoteStatic)]
-        } catch {
-            return fail(.badPeerConfirmation)
-        }
+        } catch { return fail(.badPeerConfirmation) }
     }
 
     private mutating func fail(_ reason: PairingFailure) -> [Action] {

@@ -36,13 +36,9 @@ public enum X25519KeyCheck {
         "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p - 1
         "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p, which is 0
         "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p + 1, which is 1
-    ].map(X25519KeyCheck.decodeHex)
-
-    private static func decodeHex(_ hex: String) -> [UInt8] {
+    ].map { (hex: String) -> [UInt8] in
         let digits = Array(hex.utf8)
-        return stride(from: 0, to: digits.count, by: 2).map { i in
-            UInt8(String(decoding: digits[i..<(i + 2)], as: UTF8.self), radix: 16)!
-        }
+        return stride(from: 0, to: digits.count, by: 2).map { UInt8(String(decoding: digits[$0..<($0 + 2)], as: UTF8.self), radix: 16)! }
     }
 
     /// True for a 32-byte key that is not one of the small-order points. Public keys are not
@@ -135,9 +131,7 @@ struct CipherState {
             let plaintext = try ChaChaPoly.open(box, using: key, authenticating: associated)
             nonce += 1
             return plaintext
-        } catch {
-            throw NoiseError.decryptFailed
-        }
+        } catch { throw NoiseError.decryptFailed }
     }
 
     /// `decrypt(associated:ciphertext:)` for a sealed message (ciphertext then tag, `count` bytes)
@@ -161,9 +155,7 @@ struct CipherState {
             let plaintext = try ChaChaPoly.open(box, using: key, authenticating: associated)
             nonce += 1
             return plaintext
-        } catch {
-            throw NoiseError.decryptFailed
-        }
+        } catch { throw NoiseError.decryptFailed }
     }
 
     /// 32 bits of zeros followed by the little-endian 64-bit counter, built on the stack and
@@ -193,17 +185,11 @@ struct SymmetricState {
     private(set) var cipher = CipherState()
 
     init(protocolName: Data) {
-        if protocolName.count <= 32 {
-            hash = protocolName + Data(count: 32 - protocolName.count)
-        } else {
-            hash = Data(SHA256.hash(data: protocolName))
-        }
+        hash = protocolName.count <= 32 ? protocolName + Data(count: 32 - protocolName.count) : Data(SHA256.hash(data: protocolName))
         chainingKey = hash
     }
 
-    mutating func mixHash(_ data: Data) {
-        hash = Data(SHA256.hash(data: hash + data))
-    }
+    mutating func mixHash(_ data: Data) { hash = Data(SHA256.hash(data: hash + data)) }
 
     mutating func mixKey(_ material: Data) {
         let (next, key) = Self.hkdf(chainingKey, material)
@@ -285,20 +271,19 @@ public struct NoiseTransport {
 /// One KK handshake: initiator (the Mac) writes message 1, responder (the iPhone) writes message 2.
 public struct NoiseKKHandshake {
     public enum Role: Sendable { case initiator, responder }
+    private typealias PrivateKey = Curve25519.KeyAgreement.PrivateKey
+    private typealias PublicKey = Curve25519.KeyAgreement.PublicKey
 
     public let role: Role
     private var symmetric: SymmetricState
-    private let localStatic: Curve25519.KeyAgreement.PrivateKey
-    private let remoteStatic: Curve25519.KeyAgreement.PublicKey
-    private let ephemeral: Curve25519.KeyAgreement.PrivateKey
-    private var remoteEphemeral: Curve25519.KeyAgreement.PublicKey?
+    private let localStatic: PrivateKey
+    private let remoteStatic: PublicKey
+    private let ephemeral: PrivateKey
+    private var remoteEphemeral: PublicKey?
     private var step = 0
 
     /// - Parameter ephemeral: fresh per handshake. Only tests pass a fixed key.
-    public init(role: Role,
-                localStatic: Curve25519.KeyAgreement.PrivateKey,
-                remoteStatic: Data,
-                prologue: Data,
+    public init(role: Role, localStatic: Curve25519.KeyAgreement.PrivateKey, remoteStatic: Data, prologue: Data,
                 ephemeral: Curve25519.KeyAgreement.PrivateKey = Curve25519.KeyAgreement.PrivateKey()) throws {
         guard let remote = X25519KeyCheck.publicKey(remoteStatic) else { throw NoiseError.invalidKey }
         self.role = role
@@ -308,32 +293,40 @@ public struct NoiseKKHandshake {
         symmetric = SymmetricState(protocolName: NoiseKK.protocolName)
         symmetric.mixHash(prologue)
         // Pre-messages: -> s, <- s (initiator's first).
-        let localPublic = localStatic.publicKey.rawRepresentation
-        switch role {
-        case .initiator:
-            symmetric.mixHash(localPublic)
-            symmetric.mixHash(remote.rawRepresentation)
-        case .responder:
-            symmetric.mixHash(remote.rawRepresentation)
-            symmetric.mixHash(localPublic)
-        }
+        let local = localStatic.publicKey.rawRepresentation, peer = remote.rawRepresentation
+        symmetric.mixHash(role == .initiator ? local : peer)
+        symmetric.mixHash(role == .initiator ? peer : local)
     }
 
-    /// Fails on an all-zero result whatever the backend does with small-order keys.
-    private static func dh(_ privateKey: Curve25519.KeyAgreement.PrivateKey,
-                           _ publicKey: Curve25519.KeyAgreement.PublicKey) throws -> Data {
-        guard let secret = X25519KeyCheck.sharedSecret(privateKey, publicKey) else { throw NoiseError.invalidKey }
-        return secret
+    /// Mixes two DH terms in order. Fails on an all-zero result whatever the backend does with
+    /// small-order keys.
+    private mutating func mixDH(_ a: PrivateKey, _ b: PublicKey, _ c: PrivateKey, _ d: PublicKey) throws {
+        guard let first = X25519KeyCheck.sharedSecret(a, b) else { throw NoiseError.invalidKey }
+        symmetric.mixKey(first)
+        guard let second = X25519KeyCheck.sharedSecret(c, d) else { throw NoiseError.invalidKey }
+        symmetric.mixKey(second)
+    }
+
+    /// `e`, the two DH terms, then the encrypted payload.
+    private mutating func writeMessage(_ payload: Data, _ a: PrivateKey, _ b: PublicKey, _ c: PrivateKey, _ d: PublicKey) throws -> Data {
+        let e = ephemeral.publicKey.rawRepresentation
+        symmetric.mixHash(e)
+        try mixDH(a, b, c, d)
+        return e + (try symmetric.encryptAndHash(payload))
+    }
+
+    /// The peer's `e`, mixed into the hash. A small-order ephemeral is refused before any state changes.
+    private mutating func readEphemeral(_ message: Data) throws -> PublicKey {
+        guard message.count >= NoiseKK.keyLength + NoiseKK.tagLength, message.count <= NoiseKK.maximumMessageLength,
+              let re = X25519KeyCheck.publicKey(Data(message.prefix(NoiseKK.keyLength))) else { throw NoiseError.invalidMessage }
+        symmetric.mixHash(re.rawRepresentation)
+        return re
     }
 
     /// Initiator: `-> e, es, ss`.
     public mutating func writeFirst(payload: Data = Data()) throws -> Data {
         guard role == .initiator, step == 0 else { throw NoiseError.wrongState }
-        let e = ephemeral.publicKey.rawRepresentation
-        symmetric.mixHash(e)
-        symmetric.mixKey(try Self.dh(ephemeral, remoteStatic))
-        symmetric.mixKey(try Self.dh(localStatic, remoteStatic))
-        let message = e + (try symmetric.encryptAndHash(payload))
+        let message = try writeMessage(payload, ephemeral, remoteStatic, localStatic, remoteStatic)
         guard message.count <= NoiseKK.maximumMessageLength else { throw NoiseError.messageTooLarge }
         step = 1
         return message
@@ -342,18 +335,10 @@ public struct NoiseKKHandshake {
     /// Responder: reads `-> e, es, ss`. Fails if the initiator is not the expected static key.
     public mutating func readFirst(_ message: Data) throws -> Data {
         guard role == .responder, step == 0 else { throw NoiseError.wrongState }
-        guard message.count >= NoiseKK.keyLength + NoiseKK.tagLength,
-              message.count <= NoiseKK.maximumMessageLength else { throw NoiseError.invalidMessage }
-        let bytes = [UInt8](message)
-        // A small-order ephemeral is refused before any state changes.
-        guard let re = X25519KeyCheck.publicKey(Data(bytes[..<NoiseKK.keyLength])) else {
-            throw NoiseError.invalidMessage
-        }
+        let re = try readEphemeral(message)
         remoteEphemeral = re
-        symmetric.mixHash(re.rawRepresentation)
-        symmetric.mixKey(try Self.dh(localStatic, re))
-        symmetric.mixKey(try Self.dh(localStatic, remoteStatic))
-        let payload = try symmetric.decryptAndHash(Data(bytes[NoiseKK.keyLength...]))
+        try mixDH(localStatic, re, localStatic, remoteStatic)
+        let payload = try symmetric.decryptAndHash(Data(message.dropFirst(NoiseKK.keyLength)))
         step = 1
         return payload
     }
@@ -361,11 +346,7 @@ public struct NoiseKKHandshake {
     /// Responder: `<- e, ee, se`, then the transport.
     public mutating func writeSecond(payload: Data = Data()) throws -> (Data, NoiseTransport) {
         guard role == .responder, step == 1, let re = remoteEphemeral else { throw NoiseError.wrongState }
-        let e = ephemeral.publicKey.rawRepresentation
-        symmetric.mixHash(e)
-        symmetric.mixKey(try Self.dh(ephemeral, re))
-        symmetric.mixKey(try Self.dh(ephemeral, remoteStatic))
-        let message = e + (try symmetric.encryptAndHash(payload))
+        let message = try writeMessage(payload, ephemeral, re, ephemeral, remoteStatic)
         step = 2
         let (first, second) = symmetric.split()
         return (message, NoiseTransport(sender: second, receiver: first, handshakeHash: symmetric.hash))
@@ -374,17 +355,9 @@ public struct NoiseKKHandshake {
     /// Initiator: reads `<- e, ee, se`, then the transport.
     public mutating func readSecond(_ message: Data) throws -> (Data, NoiseTransport) {
         guard role == .initiator, step == 1 else { throw NoiseError.wrongState }
-        guard message.count >= NoiseKK.keyLength + NoiseKK.tagLength,
-              message.count <= NoiseKK.maximumMessageLength else { throw NoiseError.invalidMessage }
-        let bytes = [UInt8](message)
-        // A small-order ephemeral is refused before any state changes.
-        guard let re = X25519KeyCheck.publicKey(Data(bytes[..<NoiseKK.keyLength])) else {
-            throw NoiseError.invalidMessage
-        }
-        symmetric.mixHash(re.rawRepresentation)
-        symmetric.mixKey(try Self.dh(ephemeral, re))
-        symmetric.mixKey(try Self.dh(localStatic, re))
-        let payload = try symmetric.decryptAndHash(Data(bytes[NoiseKK.keyLength...]))
+        let re = try readEphemeral(message)
+        try mixDH(ephemeral, re, localStatic, re)
+        let payload = try symmetric.decryptAndHash(Data(message.dropFirst(NoiseKK.keyLength)))
         step = 2
         let (first, second) = symmetric.split()
         return (payload, NoiseTransport(sender: first, receiver: second, handshakeHash: symmetric.hash))

@@ -40,11 +40,7 @@ public enum SessionRevocation: Equatable, Sendable {
 
 /// Envelope on the BLE control channel: `[kind:1][body]`. Only the two handshake
 /// messages travel unencrypted; everything after is a sealed Noise transport message.
-enum SecureEnvelope: UInt8 {
-    case handshakeFirst = 1
-    case handshakeSecond = 2
-    case sealed = 3
-}
+enum SecureEnvelope: UInt8 { case handshakeFirst = 1, handshakeSecond = 2, sealed = 3 }
 
 public let topspotPrologue = Data("topspot-v1".utf8)
 
@@ -116,9 +112,7 @@ public struct SecureControlInitiator {
                 let (_, established) = try handshake.readSecond(body)
                 transport = established
                 return nil
-            } catch {
-                throw SecureControlError.handshakeFailed
-            }
+            } catch { throw SecureControlError.handshakeFailed }
         case (.sealed, .some):
             do { return try transport!.open(body) } catch { throw SecureControlError.decryptFailed }
         default:

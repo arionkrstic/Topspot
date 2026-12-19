@@ -259,9 +259,39 @@ func framingCase(writeLength: Int) throws {
     row("ble fragment+reassemble", "w=\(writeLength)", result)
 }
 
+/// The two halves of `ble fragment+reassemble` apart. `fragment`: `BLEFragmenter.fragments` of one
+/// 4 KiB data message per round, the fragments then dropped. `reassemble`: the same message's
+/// fragments, made once before the rounds, through one `BLEReassembler` per round.
+func framingHalfCase(reassembling: Bool, writeLength: Int) throws {
+    let message = pattern(4096, seed: 2)
+    let prepared = try BLEFragmenter.fragments(of: message, channel: .data, messageID: 7, maximumWriteLength: writeLength)
+    var reassembler = BLEReassembler()
+    var messageID: UInt8 = 0
+    let result = try run {
+        if reassembling {
+            var delivered: Data?
+            for fragment in prepared {
+                if case let (_, complete)? = try reassembler.accept(fragment, now: 0) { delivered = complete }
+            }
+            guard delivered?.count == message.count else { throw BenchFailure("reassembly lost bytes") }
+            return (message.count, prepared.count)
+        }
+        let fragments = try BLEFragmenter.fragments(of: message, channel: .data, messageID: messageID,
+                                                    maximumWriteLength: writeLength)
+        messageID &+= 1
+        guard fragments.count == prepared.count, fragments[fragments.count - 1].count == prepared[prepared.count - 1].count else {
+            throw BenchFailure("fragmenting lost bytes")
+        }
+        return (message.count, fragments.count)
+    }
+    row(reassembling ? "ble reassemble" : "ble fragment", "w=\(writeLength)", result)
+}
+
 /// BLEFlowEndpoint pair (plaintext credit, default bounds): 4 KiB data messages from one end,
-/// read at once on the other, grants flowing back. Rows count fragments as records.
-func flowCase(writeLength: Int) throws {
+/// read at once on the other, grants flowing back. Rows count fragments as records. With
+/// `peekCommit` the sender offers each fragment with `peekFragment()` and `commitFragment(_:)`, as
+/// the apps' BLE adapters do, instead of `nextFragment()`.
+func flowCase(writeLength: Int, peekCommit: Bool = false) throws {
     var sender = BLEFlowEndpoint(maximumWriteLength: writeLength, creditMode: .plaintext)
     var receiver = BLEFlowEndpoint(maximumWriteLength: writeLength, creditMode: .plaintext)
     let message = pattern(sender.configuration.maximumDataMessageLength, seed: 4)
@@ -272,7 +302,8 @@ func flowCase(writeLength: Int) throws {
         var moved = true
         while moved {
             moved = false
-            while let fragment = sender.nextFragment() {
+            while let fragment = peekCommit ? sender.peekFragment() : sender.nextFragment() {
+                if peekCommit, !sender.commitFragment(fragment) { throw BenchFailure("flow commit refused") }
                 moved = true
                 fragments += 1
                 _ = try receiver.receive(fragment, now: 0)
@@ -286,7 +317,7 @@ func flowCase(writeLength: Int) throws {
         guard delivered == queued else { throw BenchFailure("flow lost bytes") }
         return (delivered, fragments)
     }
-    row("ble flow send+receive", "w=\(writeLength)", result)
+    row(peekCommit ? "ble flow peek+commit" : "ble flow send+receive", "w=\(writeLength)", result)
 }
 
 /// One `Data` append form on its own (EFFICIENCY.md, Data copy forms): each round appends the `size`
@@ -387,6 +418,11 @@ do {
     }
     for length in [20, 185, 512] { try framingCase(writeLength: length) }
     for length in [20, 185, 512] { try flowCase(writeLength: length) }
+    for length in [20, 185, 512] {
+        try framingHalfCase(reassembling: false, writeLength: length)
+        try framingHalfCase(reassembling: true, writeLength: length)
+    }
+    try flowCase(writeLength: 185, peekCommit: true)
     for size in [64, SealedRecordCodec.maximumPlaintext] {
         for form in ["slice", "rawseq", "ptr", "array", "lazy", "byte", "copy"] { try appendCase(form: form, size: size) }
     }

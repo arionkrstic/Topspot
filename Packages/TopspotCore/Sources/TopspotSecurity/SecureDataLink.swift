@@ -170,10 +170,7 @@ public struct SealedRecordCodec {
         do {
             return try decodeRecords(bytes)
         } catch {
-            failed = true
-            buffer = Data()
-            held = 0
-            heldSize = 0
+            (failed, buffer, held, heldSize) = (true, Data(), 0, 0)
             throw error
         }
     }
@@ -226,8 +223,7 @@ public struct SealedRecordCodec {
             cursor += take
             guard held == size else { return records } // Still partial: all of `bytes` is held.
             records.append(try link.open(sealedAfterNonceIn: &buffer, count: size - 2))
-            held = 0
-            heldSize = 0
+            (held, heldSize) = (0, 0)
         }
         var needed = 0
         while bytes.endIndex - cursor >= 2 {

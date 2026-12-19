@@ -194,12 +194,7 @@ public struct BLEFlowConfiguration: Equatable, Sendable {
     /// `maximumWriteLength` (at least `BLEFragmenter.minimumWriteLength`): the message, a 4-byte
     /// header on the first fragment and a 2-byte header on each continuation.
     static func wireLength(_ length: Int, maximumWriteLength: Int) -> Int {
-        let write = max(BLEFragmenter.minimumWriteLength, maximumWriteLength)
-        let firstRoom = write - BLEFragmenter.firstHeaderLength
-        let laterRoom = write - BLEFragmenter.continuationHeaderLength
-        let rest = max(0, length - firstRoom)
-        let continuations = (rest + laterRoom - 1) / laterRoom
-        return length + BLEFragmenter.firstHeaderLength + continuations * BLEFragmenter.continuationHeaderLength
+        BLEFragmenter.wireLength(length, maximumWriteLength: max(BLEFragmenter.minimumWriteLength, maximumWriteLength))
     }
 }
 
@@ -595,7 +590,23 @@ public struct BLEFlowEndpoint: Sendable {
     /// is not the fragment `peekFragment()` would return now.
     @discardableResult
     public mutating func commitFragment(_ fragment: Data) -> Bool {
-        guard let head = outbox.peek(), head == fragment, let taken = outbox.next() else { return false }
+        guard let head = outbox.peek(), head == fragment else { return false }
+        commitHead()
+        return true
+    }
+
+    /// `peekFragment()` and `commitFragment(_:)` together, for links that never refuse a write
+    /// they said they could take. The fragment just peeked is the head, so it is committed
+    /// without peeking again and comparing its bytes.
+    public mutating func nextFragment() -> Data? {
+        guard let fragment = peekFragment() else { return nil }
+        commitHead()
+        return fragment
+    }
+
+    /// Removes the outbox's head fragment and counts it as written.
+    private mutating func commitHead() {
+        guard let taken = outbox.next() else { return }
         let flags = taken[taken.startIndex]
         if flags & 0x3F == BLEChannel.data.rawValue {
             let header = flags & 0x80 != 0 ? BLEFragmenter.firstHeaderLength : BLEFragmenter.continuationHeaderLength
@@ -604,15 +615,6 @@ public struct BLEFlowEndpoint: Sendable {
         } else {
             controlBytesSent += UInt64(taken.count)
         }
-        return true
-    }
-
-    /// `peekFragment()` and `commitFragment(_:)` together, for links that never refuse a write
-    /// they said they could take.
-    public mutating func nextFragment() -> Data? {
-        guard let fragment = peekFragment() else { return nil }
-        commitFragment(fragment)
-        return fragment
     }
 
     // MARK: Receiving
@@ -627,8 +629,9 @@ public struct BLEFlowEndpoint: Sendable {
             if channelBits == BLEChannel.control.rawValue { controlBytesReceived += UInt64(fragment.count) }
             // Data fragments go to the data reassembler; everything else, including empty
             // fragments and unknown channels, to the control one, which rejects them as before.
+            // Both were just expired at `now`, so `accept`'s own expiry pass is skipped.
             let accepted = try channelBits == BLEChannel.data.rawValue
-                ? dataReassembler.accept(fragment, now: now) : controlReassembler.accept(fragment, now: now)
+                ? dataReassembler.acceptExpired(fragment, now: now) : controlReassembler.acceptExpired(fragment, now: now)
             guard case let (channel, message)? = accepted else { return nil }
             switch channel {
             case .control: return try acceptControl(message)
@@ -763,12 +766,13 @@ public struct BLEFlowEndpoint: Sendable {
     }
 
     private mutating func releaseData() {
-        guard failure == nil, let head = pending.first else {
+        guard failure == nil, !pending.isEmpty else {
             stalled = false
             return
         }
-        // One message in the outbox at a time keeps cancellation clean.
-        guard outbox.queuedDataBytes == 0 else { return }
+        // One message in the outbox at a time keeps cancellation clean. Checked before the head
+        // is read, so the offer of every fragment of a message does not copy the next one's entry.
+        guard outbox.queuedDataBytes == 0, let head = pending.first else { return }
         let cost = UInt64(head.message.count)
         guard creditLimit - sentTotal >= cost else {
             if !stalled { creditStalls += 1 }  // counted once per stall
