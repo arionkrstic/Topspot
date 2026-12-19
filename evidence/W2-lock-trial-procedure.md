@@ -10,15 +10,16 @@ Nothing below has been run. No trial, measurement or device observation exists f
 | `LifecycleTracer` | `Topspot/iOS/LifecycleTracer.swift` | Records the phone's launch, foreground, background, locked, unlocked and terminated events. Observation only. |
 | `RecoveryExperiment` | `Packages/TopspotCore/Sources/TopspotCore/RecoveryExperiment.swift` | The trial matrix. `RecoveryExperiment.matrix()` lists the 30-minute runs in order; `overnight(best:)` lists the 8-hour runs. `identifier` names each run's files. |
 | `TraceAnalysis` | `Packages/TopspotCore/Sources/TopspotCore/TraceAnalysis.swift` | Parses both exports, aligns them, and reports outages, reconnect median and p95, first failing layer, time to first data, online time and malformed-line counts. |
+| `topspot-trace` | `Packages/TopspotCore/Sources/topspot-trace/` | Runs `TraceAnalysis` on two exports and writes the Markdown report and CSV; pools CSVs per variant. See [tools.md](tools.md). |
 
 ## Prerequisites (open at the time of writing)
 
 Do not start device runs until each is done and logged. Each is a blocker, not a step to skip.
 
-1. The gateway records a `TraceRecorder` (status, `cellular`, `dataLinkReady`/`dataLinkFailed`, `path`, `resume`) and offers the same user-initiated JSON Lines export the Mac menu has.
-2. `LifecycleTracer` is wired into the gateway app and its events go to that recorder.
+1. The gateway records a `TraceRecorder` (status, `cellular`, `dataLinkReady`/`dataLinkFailed`, `path`, `resume`) and offers the same user-initiated JSON Lines export the Mac menu has. Done in source 2026-12-19 (I1), not yet compiled.
+2. `LifecycleTracer` is wired into the gateway app and its events go to that recorder. Done in source 2026-12-19 (I1), not yet compiled.
 3. Each `RecoveryExperiment.Strategy` variable has a build-time or debug-setting switch that is off by default, so one build can run every variant. Until a switch exists, its variant is "not run, not implemented".
-4. A way to run `TraceAnalysis.analyze` on two exported files on the Mac (for example a small command-line target). It needs a `Package.swift` change outside this procedure's scope.
+4. A way to run `TraceAnalysis.analyze` on two exported files on the Mac: `topspot-trace` (T1, 2026-12-19); see [tools.md](tools.md). Done once it builds and its tests pass in CI.
 5. Both apps compiled on an Apple SDK and W1 passed on the same pair.
 
 ## Before every run
@@ -65,17 +66,24 @@ Each trace counts seconds from its own start on its own monotonic clock. Put gat
 
 ## Analyze
 
-Call `TraceAnalysis.analyze(client:gateway:options:)` with:
+Run [`topspot-trace`](tools.md) on the two exports. It screens both files, aligns them as above (estimated offset unless `--offset` is given), calls `TraceAnalysis.analyze(client:gateway:options:)` and prints the report. Write both forms, outside the repository until reviewed:
 
-- `gatewayOffset`: the estimate above.
-- `observationEnd`: the client time at which the run's `duration` ended, so post-run handling is excluded.
-- `failureLookback`: 10 s (default). Report it.
-- `firstDataKinds`: `["resume"]` (default). Report it. A `resume` with zero streams is not data.
-- `minimumSamplesForP95`: 20 (default). Below 20 recovered outages report minimum and maximum, not p95.
+```sh
+topspot-trace analyze --mac <identifier>-client.jsonl --phone <identifier>-gateway.jsonl \
+  --variant <strategy token> --lifecycle <lifecycle> --end <seconds> > <identifier>-report.md
+topspot-trace analyze ... --format csv > <identifier>.csv
+```
 
-Report from the result: outage count, recovered count, censored count (stopped by the user or still out at the end), each outage's start, duration, end reason, first failing layer and the phone's lifecycle at its start, reconnect median and p95 or range, time to first data, total online time over observed time, and both files' malformed and out-of-order line counts. Percentile method: nearest rank, ceil(0.95 n); median is the mean of the two middle values for even n.
+- `--variant` and `--lifecycle`: the run's `RecoveryExperiment` strategy token and lifecycle. Only valid single-variable variants are accepted.
+- `--end`: the client time at which the run's `duration` ended, so post-run handling is excluded (`observationEnd`).
+- `--offset`: only when the offset was measured or estimated another way; record why.
+- Fixed by the tool and printed in the report's Method section: `failureLookback` 10 s, `firstDataKinds` `["resume"]` (a `resume` with zero streams is not data), `minimumSamplesForP95` 20.
 
-A non-zero malformed count is reported, not hidden. If more than 1 % of lines are malformed, treat the run as unreliable and say so.
+The report gives: outage count, recovered count, censored count (stopped by the user or still out at the end), each outage's start, end, duration, end reason, first failing layer with the event that decided it and the phone's lifecycle at its start, reconnect and time-to-first-data statistics, total online time over observed time, the offset and how it was obtained, and each file's line, refused, malformed and out-of-order counts. Percentile method: nearest rank, ceil(0.95 n); median is the mean of the two middle values for even n. As D14 requires, below 20 samples it prints only the count and the range, never a median or p95.
+
+A non-zero malformed or refused count is reported, not hidden. A refused line looked like an address, host name, UUID, MAC address or long hex identifier, or held text the recorder never writes: stop, find out how the export was made, and keep the file out of the repository. If more than 1 % of a file's lines are malformed or refused, the report marks the run unreliable; say so in the run note.
+
+Review the Markdown before pasting it into `W2-run-<date>.md`. To compare a variant with its control, pool their CSVs with `topspot-trace summarize <files>`; it groups by lifecycle and variant, applies the same 20-sample rule, and notes variants without a matching control.
 
 ## Pass and fail per run
 

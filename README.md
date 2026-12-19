@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · T1 — Added topspot-trace, a small command-line tool that turns the two devices' exported traces into a Markdown report and CSV for the locked-screen trials and pools trials per variant, refusing any line that looks like an address or identifier. Written by a parallel worker; CI result in the next record.
+
 - 2026-12-19 · D1 — The iPhone now reports what only it can see (bytes queued toward the Mac and bytes arriving from the Internet), and the Mac measures Bluetooth control round trips, so a download the Mac can't see yet can still move the session from Bluetooth to peer Wi-Fi. Both are optional, versioned messages older peers never receive. Written by a parallel worker; CI result in the next record.
 
 - 2026-12-19 · S1 — Closed three more security gaps in source: pairing failures and lockouts now persist across restarts and escalate up to 24 hours, weak (small-order) keys are refused wherever a peer key enters, and revoking a device ends its live control session. Written by a parallel worker; CI result in the next record; app wiring follows.
