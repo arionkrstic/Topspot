@@ -45,7 +45,8 @@ public final class SessionDriver<Random: RandomSource> {
     private let scheduler: WakeScheduler
     private let clock: () -> TimeInterval
     private var lastStatus: SessionStatus?
-    private var recommendation: PolicyRecommendation = .stay
+    /// What the policy said about the latest demand sample, forwarded or not.
+    public private(set) var lastRecommendation: PolicyRecommendation = .stay
 
     public init(coordinator: TransportCoordinator<Random>, control: ControlLinkAdapter, data: DataPathAdapter,
                 scheduler: WakeScheduler, clock: @escaping () -> TimeInterval) {
@@ -68,9 +69,6 @@ public final class SessionDriver<Random: RandomSource> {
 
     public var status: SessionStatus { machine.status }
 
-    /// What the policy said about the latest demand sample, forwarded or not.
-    public var lastRecommendation: PolicyRecommendation { recommendation }
-
     /// How long the adapter may wait before its next `record(_:)` (P2.2); ask after each one.
     public var recommendedSampleInterval: TimeInterval { coordinator.recommendedSampleInterval(now: clock()) }
 
@@ -80,7 +78,7 @@ public final class SessionDriver<Random: RandomSource> {
         let setupTimeouts = machine.dataSetupTimeouts
         let authenticationTimeouts = machine.authenticationTimeouts
         let proposalTimeouts = machine.proposalTimeouts
-        let effects = handle(event, now: clock())
+        let effects = coordinator.handle(event, now: clock())
         // D1.6: traced before the effects run, so the Mac can still see the link it gave up on.
         if machine.authenticationTimeouts != authenticationTimeouts { onTrace?(.controlTimeout(.authentication)) }
         if machine.proposalTimeouts != proposalTimeouts { onTrace?(.controlTimeout(.proposalAnswer)) }
@@ -102,7 +100,7 @@ public final class SessionDriver<Random: RandomSource> {
     @discardableResult
     public func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandMeasurement? {
         let step = coordinator.record(reading, bluetoothDataHealthy: bluetoothDataHealthy)
-        if step.measurement != nil { recommendation = coordinator.lastRecommendation }
+        if step.measurement != nil { lastRecommendation = coordinator.lastRecommendation }
         perform(step.effects)
         publishStatus()
         return step.measurement
@@ -119,10 +117,10 @@ public final class SessionDriver<Random: RandomSource> {
     @discardableResult
     public func observe(_ sample: DemandSample, bluetoothDataHealthy: Bool = true) -> PolicyRecommendation {
         let effects = coordinator.observe(sample, bluetoothDataHealthy: bluetoothDataHealthy)
-        recommendation = coordinator.lastRecommendation
+        lastRecommendation = coordinator.lastRecommendation
         perform(effects)
         publishStatus()
-        return recommendation
+        return lastRecommendation
     }
 
     /// Bytes from the control channel. Malformed or unsupported input ends the control
@@ -138,12 +136,8 @@ public final class SessionDriver<Random: RandomSource> {
 
     // MARK: - Private
 
-    /// The coordinator's state is updated before any effect runs, so an adapter that posts
-    /// from inside an effect sees the current session.
-    private func handle(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
-        coordinator.handle(event, now: now)
-    }
-
+    /// Effects run after the coordinator's state is updated, so an adapter that posts from
+    /// inside an effect sees the current session.
     private func perform(_ effects: [SessionEffect]) {
         for (index, effect) in effects.enumerated() {
             switch effect {
@@ -157,7 +151,7 @@ public final class SessionDriver<Random: RandomSource> {
                     // The wake this event requested is still scheduled: the machine counts on it (P2.2).
                     for case .wake(let time) in effects[(index + 1)...] { schedule(time) }
                     control.disconnectControl()
-                    perform(handle(.controlLost, now: clock()))
+                    perform(coordinator.handle(.controlLost, now: clock()))
                     return
                 }
                 if case .proposeMode(let proposal) = message {

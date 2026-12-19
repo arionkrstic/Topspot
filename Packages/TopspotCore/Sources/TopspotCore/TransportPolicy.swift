@@ -64,7 +64,8 @@ public struct TransportPolicy: Sendable {
     private var activeSince: TimeInterval?
     private var activeTransport: TransportKind?
     private var promotionBackoff: RetryBackoff
-    private var promotionBlockedUntil: TimeInterval = -.infinity
+    /// No promotion before this time; `infinity` once the backoff budget is spent.
+    public private(set) var promotionRetryNotBefore: TimeInterval = -.infinity
 
     public init(configuration: PolicyConfiguration = PolicyConfiguration()) {
         self.configuration = configuration
@@ -83,7 +84,7 @@ public struct TransportPolicy: Sendable {
         activeSince = time
         if transport == .peerWiFi {
             promotionBackoff.reset()
-            promotionBlockedUntil = -.infinity
+            promotionRetryNotBefore = -.infinity
         }
     }
 
@@ -93,14 +94,12 @@ public struct TransportPolicy: Sendable {
     public mutating func promotionFailed<R: RandomSource>(at time: TimeInterval, random: inout R) -> TimeInterval? {
         highSince = nil
         guard let delay = promotionBackoff.nextDelay(using: &random) else {
-            promotionBlockedUntil = .infinity
+            promotionRetryNotBefore = .infinity
             return nil
         }
-        promotionBlockedUntil = time + delay
-        return promotionBlockedUntil
+        promotionRetryNotBefore = time + delay
+        return promotionRetryNotBefore
     }
-
-    public var promotionRetryNotBefore: TimeInterval { promotionBlockedUntil }
 
     /// When a demand-based demotion falls due if demand stays low (P2.2): peer Wi-Fi is active
     /// and the latest sample was low, so both the low-demand sustain and the minimum dwell are
@@ -119,20 +118,15 @@ public struct TransportPolicy: Sendable {
         let config = configuration
         let now = sample.time
 
-        if sample.offeredBytesPerSecond > config.promoteRate {
-            if highSince == nil { highSince = now }
-        } else {
-            highSince = nil
-        }
-        if sample.offeredBytesPerSecond < config.demoteRate && sample.queuedBytes == 0 {
-            if lowSince == nil { lowSince = now }
-        } else {
-            lowSince = nil
-        }
+        // Each run of high or low demand is timed from its first sample.
+        let high = sample.offeredBytesPerSecond > config.promoteRate
+        let low = sample.offeredBytesPerSecond < config.demoteRate && sample.queuedBytes == 0
+        highSince = high ? (highSince ?? now) : nil
+        lowSince = low ? (lowSince ?? now) : nil
 
         switch activeTransport {
         case .bluetooth?:
-            guard peerWiFiAvailable, now >= promotionBlockedUntil else { return .stay }
+            guard peerWiFiAvailable, now >= promotionRetryNotBefore else { return .stay }
             if sample.queuedBytes > config.promoteQueuedBytes { return .promote(.queueBacklog) }
             if let latency = sample.interactiveLatency, latency > config.interactiveLatencyLimit {
                 return .promote(.interactiveLatency)
@@ -141,10 +135,8 @@ public struct TransportPolicy: Sendable {
             return .stay
         case .peerWiFi?:
             guard bluetoothDataHealthy, let since = lowSince, let active = activeSince else { return .stay }
-            if now - since >= config.demoteSustain && now - active >= config.minimumHighSpeedDwell {
-                return .demote
-            }
-            return .stay
+            let due = now - since >= config.demoteSustain && now - active >= config.minimumHighSpeedDwell
+            return due ? .demote : .stay
         case .usb?, nil:
             // USB is a manual selection; no demand-based moves away from it.
             return .stay

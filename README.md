@@ -140,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — First throughput numbers from CI (Linux runner, release build): sealed records at 155 MB/s for 1 KiB and 748 MB/s for 16 KiB, the encrypted stream at 240-390 MB/s, and Bluetooth fragmentation well beyond any real radio rate. Simplified the session and gateway state machines (3,683 to 3,585 lines) by merging three copies of the fallback logic and four of the client teardown. Behaviour is unchanged; CI result in the next record.
+
 - 2026-12-19 · P2 — All round-8 optimisation code compiled on the first CI run: 503 tests, 0 failures, and the new benchmark tool builds. CI now also runs the benchmark in release mode after the tests, so throughput is recorded on every change.
 
 - 2026-12-19 · N1 — Wired the round-7 and power changes into both apps (not yet compiled): control messages are sealed only when there is room, stale Bluetooth data is dropped at a data-session boundary, the iPhone keeps a link open during pairing, both apps trace Bluetooth counters, credit mode and the accepted network path, each app keeps one timer for its session deadlines, and demand is read every 4 seconds while idle.

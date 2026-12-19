@@ -23,8 +23,7 @@ public struct KeepAwakePolicy: Equatable, Sendable {
     public init() {}
 
     public func decide(status: SessionStatus, onBattery: Bool, batteryPercent: Int?, thermal: Thermal) -> Decision {
-        guard optedIn else { return .release }
-        guard status.hasInternet else { return .release }
+        guard optedIn, status.hasInternet else { return .release }
         if thermal >= .serious { return .blocked("Paused because the Mac is hot.") }
         if onBattery, let percent = batteryPercent, percent < minimumBatteryPercent {
             return .blocked("Paused because the battery is below \(minimumBatteryPercent)%.")

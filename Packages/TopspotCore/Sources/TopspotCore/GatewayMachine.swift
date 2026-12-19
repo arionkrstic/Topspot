@@ -151,10 +151,7 @@ public struct GatewayMachine: Sendable {
     /// reports go to an authenticated client that asked for them, otherwise its idle interval,
     /// because no report can be sent. The app may sample faster for its own display.
     public var recommendedSampleInterval: TimeInterval {
-        guard running, controlUp, authenticated, client != nil, clientFeatures.contains(.gatewayDemand) else {
-            return demand.configuration.idleInterval
-        }
-        return demand.recommendedInterval
+        reportsDemand ? demand.recommendedInterval : demand.configuration.idleInterval
     }
 
     /// Handles one event. The returned effects end with at most one `.wake(at:)` (P2.2).
@@ -172,16 +169,9 @@ public struct GatewayMachine: Sendable {
             return [.startAdvertising]
         case .userStop:
             guard running else { return [] }
-            var effects: [GatewayEffect] = []
-            if controlUp && client != nil { effects.append(.send(.goodbye)) }
-            effects += closeAll()
-            if controlUp { effects.append(.disconnectControl) }
-            effects.append(.stopAdvertising)
+            let goodbye: [GatewayEffect] = controlUp && client != nil ? [.send(.goodbye)] : []
+            let effects = goodbye + dropClient() + [.stopAdvertising]
             running = false
-            controlUp = false
-            authenticated = false
-            client = nil
-            forgetControlLink()
             return effects
         case .controlConnected:
             guard running else { return [.disconnectControl] }
@@ -196,16 +186,8 @@ public struct GatewayMachine: Sendable {
             return loseControl(now: now)
         case .clientAuthenticated(let peer):
             guard running, controlUp, pairedClients.contains(peer) else { return [] }
-            if let previous = client, previous != peer {
-                // A different client cannot inherit another client's live data.
-                var effects = closeAll()
-                effects.append(.disconnectControl)
-                controlUp = false
-                authenticated = false
-                client = nil
-                forgetControlLink()
-                return effects
-            }
+            // A different client cannot inherit another client's live data.
+            if let previous = client, previous != peer { return dropClient() }
             client = peer
             authenticated = true
             authenticationDeadline = nil
@@ -215,13 +197,7 @@ public struct GatewayMachine: Sendable {
         case .clientRevoked(let peer):
             pairedClients.remove(peer)
             guard peer == client else { return [] }
-            var effects = closeAll()
-            if controlUp { effects.append(.disconnectControl) }
-            controlUp = false
-            authenticated = false
-            client = nil
-            forgetControlLink()
-            return effects
+            return dropClient()
         case .clientPaired(let peer):
             pairedClients.insert(peer)
             return []
@@ -238,13 +214,11 @@ public struct GatewayMachine: Sendable {
             return effects
         case .usbAttachment(let attached):
             usbAttached = attached
-            if !attached {
-                var effects: [GatewayEffect] = []
-                if armed == .usb { effects.append(.closeData(.usb)); armed = nil }
-                if active == .usb { effects.append(.closeData(.usb)); active = nil }
-                return effects
-            }
-            return []
+            guard !attached else { return [] }
+            var effects: [GatewayEffect] = []
+            if armed == .usb { effects.append(.closeData(.usb)); armed = nil }
+            if active == .usb { effects.append(.closeData(.usb)); active = nil }
+            return effects
         case .cellularChanged(let available):
             guard available != cellularAvailable else { return [] }
             cellularAvailable = available
@@ -262,7 +236,7 @@ public struct GatewayMachine: Sendable {
             if armed == kind { armed = nil }
             return []
         case .demandSampled(let reading):
-            guard running, controlUp, authenticated, client != nil, clientFeatures.contains(.gatewayDemand) else {
+            guard reportsDemand else {
                 demand.reset()
                 return []
             }
@@ -288,7 +262,7 @@ public struct GatewayMachine: Sendable {
     }
 
     private mutating func received(_ message: ControlMessage, now: TimeInterval) -> [GatewayEffect] {
-        guard running, controlUp, authenticated, client != nil else { return [] }
+        guard acceptsClientMessages else { return [] }
         switch message {
         case .capabilities(let advert):
             clientFeatures = advert.features
@@ -321,13 +295,7 @@ public struct GatewayMachine: Sendable {
             effects.append(.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
             return effects
         case .goodbye:
-            var effects = closeAll()
-            effects.append(.disconnectControl)
-            controlUp = false
-            authenticated = false
-            client = nil
-            forgetControlLink()
-            return effects
+            return dropClient()
         case .modeDecision, .gatewayStatus, .gatewayDemand, .pong:
             // Client-bound messages; a client does not send them.
             return []
@@ -373,6 +341,24 @@ public struct GatewayMachine: Sendable {
         authenticationDeadline = nil
         authenticationTimeouts += 1
         return [.disconnectControl] + loseControl(now: now)
+    }
+
+    /// Messages count only from the authenticated client on the current control link.
+    private var acceptsClientMessages: Bool { running && controlUp && authenticated && client != nil }
+
+    /// Demand reports go only to an authenticated client that advertised them.
+    private var reportsDemand: Bool { acceptsClientMessages && clientFeatures.contains(.gatewayDemand) }
+
+    /// Ends the client's session: data closes, the control link is dropped and nothing it
+    /// established is kept, so no later link inherits it.
+    private mutating func dropClient() -> [GatewayEffect] {
+        var effects = closeAll()
+        if controlUp { effects.append(.disconnectControl) }
+        controlUp = false
+        authenticated = false
+        client = nil
+        forgetControlLink()
+        return effects
     }
 
     /// What one control link learned about its client ends with that link.

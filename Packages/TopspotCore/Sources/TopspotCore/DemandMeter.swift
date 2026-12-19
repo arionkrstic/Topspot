@@ -47,20 +47,6 @@ public struct DemandMeasurement: Equatable, Sendable {
     public var includesGatewayReport: Bool
     /// The gateway's queue toward this client included in `sample.queuedBytes`.
     public var gatewayQueuedBytes: Int
-
-    public init(sample: DemandSample, uplinkBytesPerSecond: Double, downlinkBytesPerSecond: Double,
-                bytes: UInt64, window: TimeInterval, oldestQueuedAge: TimeInterval, counterReset: Bool,
-                includesGatewayReport: Bool = false, gatewayQueuedBytes: Int = 0) {
-        self.sample = sample
-        self.uplinkBytesPerSecond = uplinkBytesPerSecond
-        self.downlinkBytesPerSecond = downlinkBytesPerSecond
-        self.bytes = bytes
-        self.window = window
-        self.oldestQueuedAge = oldestQueuedAge
-        self.counterReset = counterReset
-        self.includesGatewayReport = includesGatewayReport
-        self.gatewayQueuedBytes = gatewayQueuedBytes
-    }
 }
 
 public struct DemandMeterConfiguration: Equatable, Sendable {
@@ -270,10 +256,7 @@ public struct DemandMeter: Sendable {
         // The first later grid point this reading is not already due for.
         let behind = reading.time + tolerance - nextSampleAt
         nextSampleAt += max(1, (behind / configuration.interval).rounded(.up)) * configuration.interval
-        windowUp = 0
-        windowDown = 0
-        windowReset = false
-        windowLatency = nil
+        clearWindow()
         return measurement
     }
 

@@ -84,13 +84,6 @@ public struct JournalEntry: Codable, Equatable, Sendable {
     public var target: JournalTarget
     public var prior: JournalValue?
     public var applied: JournalValue?
-
-    public init(sequence: UInt64, target: JournalTarget, prior: JournalValue?, applied: JournalValue?) {
-        self.sequence = sequence
-        self.target = target
-        self.prior = prior
-        self.applied = applied
-    }
 }
 
 /// What happens to owned state when the data path ends without an intentional
@@ -124,8 +117,6 @@ public struct ObservedNetworkState: Equatable, Sendable {
         self.values = values
         self.unreadable = unreadable
     }
-
-    public func value(for target: JournalTarget) -> JournalValue? { values[target] }
 }
 
 /// One restore action. The executor applies it only if the target still holds
@@ -319,7 +310,7 @@ public struct RouteJournal: Equatable, Sendable {
                 plan.unresolved.append(target)
                 continue
             }
-            let current = observed.value(for: target)
+            let current = observed.values[target]
             if current == ownership.restoreTo {
                 plan.alreadyRestored.append(target)
             } else if current == ownership.applied {

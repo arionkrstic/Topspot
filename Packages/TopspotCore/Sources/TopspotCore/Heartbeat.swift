@@ -60,11 +60,7 @@ public struct ControlHeartbeat: Equatable, Sendable {
     /// - Parameter interval: seconds between heartbeats; values that are not finite or below
     ///   1 s become 5 s, values above an hour become an hour.
     public init(interval: TimeInterval, missBudget: Int = ControlHeartbeat.defaultMissBudget) {
-        if !interval.isFinite || interval < 1 {
-            self.interval = 5
-        } else {
-            self.interval = min(interval, 3600)
-        }
+        self.interval = !interval.isFinite || interval < 1 ? 5 : min(interval, 3600)
         self.missBudget = max(1, missBudget)
     }
 
@@ -76,9 +72,8 @@ public struct ControlHeartbeat: Equatable, Sendable {
         isRunning = true
         misses = 0
         probeAnsweredThisInterval = false
-        let due = now + interval
-        nextDue = due
-        return due
+        nextDue = now + interval
+        return now + interval
     }
 
     /// Stops the heartbeat, for example when control is lost or the session ends.

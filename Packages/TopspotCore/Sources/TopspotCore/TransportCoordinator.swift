@@ -100,9 +100,7 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// Reading times must come from the same clock as the `now` passed to `handle(_:now:)`,
     /// because a round trip is measured from a ping sent here to a pong handled there.
     public mutating func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandStep {
-        if let waited = probe.expire(now: reading.time) {
-            noteRoundTrip(waited)
-        }
+        if let waited = probe.expire(now: reading.time) { noteRoundTrip(waited) }
         guard let measurement = meter.record(reading) else { return DemandStep(measurement: nil, effects: []) }
         var effects = observe(measurement.sample, bluetoothDataHealthy: bluetoothDataHealthy)
         if let ping = probe.pingIfDue(now: reading.time, eligible: probeEligible(measurement.sample)) {
@@ -231,11 +229,7 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// until the active transport changes.
     private mutating func demotionFailed(at time: TimeInterval) {
         failedDemotionCount += 1
-        if let delay = demotionBackoff.nextDelay(using: &random) {
-            demotionRetryNotBefore = time + delay
-        } else {
-            demotionRetryNotBefore = .infinity
-        }
+        demotionRetryNotBefore = demotionBackoff.nextDelay(using: &random).map { time + $0 } ?? .infinity
     }
 
     /// Control loss, a mode change or a disconnect also end an attempt, but say nothing
@@ -268,11 +262,6 @@ public struct TransportCoordinator<Random: RandomSource> {
 public struct DemandStep: Equatable, Sendable {
     public var measurement: DemandMeasurement?
     public var effects: [SessionEffect]
-
-    public init(measurement: DemandMeasurement?, effects: [SessionEffect]) {
-        self.measurement = measurement
-        self.effects = effects
-    }
 }
 
 public extension TransportCoordinator where Random == SystemRandomSource {

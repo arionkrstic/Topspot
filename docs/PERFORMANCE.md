@@ -47,23 +47,27 @@ Columns: `records` counted in the timed rounds, `records/s`, and `MB/s` of paylo
 
 ## Results
 
+Linux CI "after" figures: run 50454821600 on dfc89ae (GitHub-hosted ubuntu-latest, swift:6.2-noble container, release build, 0.5 s per case). There is no "before" run, because the benchmark was added with the P2.1 changes. Shared runners vary, so compare only runs of the same runner type. Mac columns are for the owner to fill.
+
+Observation from these numbers: one 65519-byte record (417 MB/s) is slower than one 16 KiB record (748 MB/s), so the largest-record path is a candidate for the next pass.
+
 To be filled from real runs. Record the commit, the machine and the toolchain with every column. Before means the parent commit of the P2.1 change, run with the same benchmark source.
 
 | Case | Parameter | Mac before MB/s | Mac after MB/s | Linux CI before MB/s | Linux CI after MB/s |
 |---|---|---|---|---|---|
-| codec encode+decode | 64 B | | | | |
-| codec encode+decode | 1 KiB | | | | |
-| codec encode+decode | 16 KiB | | | | |
-| codec encode+decode | 65519 B | | | | |
-| stream send+receive | 1024/all | | | | |
-| stream send+receive | 65536/all | | | | |
-| stream send+receive | 65536/1448 | | | | |
-| stream send+receive | 262144/16384 | | | | |
-| ble fragment+reassemble | w=20 | | | | |
-| ble fragment+reassemble | w=185 | | | | |
-| ble fragment+reassemble | w=512 | | | | |
-| ble flow send+receive | w=20 | | | | |
-| ble flow send+receive | w=185 | | | | |
-| ble flow send+receive | w=512 | | | | |
+| codec encode+decode | 64 B | | | | 11.58 |
+| codec encode+decode | 1 KiB | | | | 155.31 |
+| codec encode+decode | 16 KiB | | | | 748.01 |
+| codec encode+decode | 65519 B | | | | 416.89 |
+| stream send+receive | 1024/all | | | | 150.80 |
+| stream send+receive | 65536/all | | | | 388.68 |
+| stream send+receive | 65536/1448 | | | | 242.73 |
+| stream send+receive | 262144/16384 | | | | 279.68 |
+| ble fragment+reassemble | w=20 | | | | 25.25 |
+| ble fragment+reassemble | w=185 | | | | 244.86 |
+| ble fragment+reassemble | w=512 | | | | 596.49 |
+| ble flow send+receive | w=20 | | | | 18.32 |
+| ble flow send+receive | w=185 | | | | 171.77 |
+| ble flow send+receive | w=512 | | | | 403.85 |
 
 Energy on device (B1.2, Q1.1) is a separate measurement; CPU time per byte from this table is only an input to it.

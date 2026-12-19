@@ -163,14 +163,10 @@ public struct ControlDeadlines: Equatable, Sendable {
     }
 
     /// The authentication deadline, clamped to `minimum...maximum`.
-    public var authenticationSeconds: TimeInterval { Self.clamped(authentication) }
+    public var authenticationSeconds: TimeInterval { Deadline.clamped(authentication, to: Self.minimum...Self.maximum) }
 
     /// The proposal answer deadline, clamped to `minimum...maximum`.
-    public var proposalAnswerSeconds: TimeInterval { Self.clamped(proposalAnswer) }
-
-    static func clamped(_ value: TimeInterval) -> TimeInterval {
-        Deadline.clamped(value, to: minimum...maximum)
-    }
+    public var proposalAnswerSeconds: TimeInterval { Deadline.clamped(proposalAnswer, to: Self.minimum...Self.maximum) }
 }
 
 /// Which control-plane wait missed its deadline (D1.6), for traces and adapters.
@@ -319,11 +315,8 @@ public struct SessionMachine<Random: RandomSource> {
             return authFailed ? .authenticationRequired : .stopped
         }
         if bluetooth == .unauthorized { return .permissionDenied }
-        if bluetooth != .poweredOn && bluetooth != .unknown && !controlUp {
-            if let reason = offline { return .offline(reason) }
-            return .bluetoothUnavailable(bluetooth)
-        }
         if let reason = offline { return .offline(reason) }
+        if bluetooth != .poweredOn && bluetooth != .unknown && !controlUp { return .bluetoothUnavailable(bluetooth) }
         // The grace window runs until re-authentication; a reconnected link that is still
         // authenticating reports as authenticating.
         if controlLostAt != nil && !controlUp {
@@ -348,14 +341,13 @@ public struct SessionMachine<Random: RandomSource> {
     public var nextDeadline: TimeInterval? {
         guard target != nil else { return nil }
         let negotiating = canNegotiate
-        let idle = active == nil && candidate == nil && pendingProposal == nil
         let beat: TimeInterval? = negotiating && heartbeat?.isRunning == true ? heartbeat?.nextDue : nil
         let graceEnd: TimeInterval? = active == nil ? nil : controlLostAt.map { $0 + configuration.controlLossGrace }
         let recovery: TimeInterval? = controlUp || controlConnecting ? nil : nextRecoveryAt
         let authentication: TimeInterval? = controlUp && !authorized ? authenticationDeadline : nil
         let setup: TimeInterval? = candidate == nil ? nil : candidateDeadline
         let answer: TimeInterval? = negotiating && pendingProposal != nil ? proposalDeadline : nil
-        let retry: TimeInterval? = negotiating && idle ? nextDataRetryAt : nil
+        let retry: TimeInterval? = negotiating && dataIdle ? nextDataRetryAt : nil
         return Deadline.earliest(beat, graceEnd, recovery, authentication, setup, answer, retry)
     }
 
@@ -407,17 +399,8 @@ public struct SessionMachine<Random: RandomSource> {
             _ = heartbeat?.start(now: now)
             return [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
                     .send(.settings(SessionSettings(mode: mode)))]
-        case .peerAuthenticationFailed(let peer):
-            guard peer == target else { return [] }
-            var effects = teardownAll()
-            effects.append(.disconnectControl)
-            target = nil
-            controlUp = false
-            controlConnecting = false
-            authFailed = true
-            return effects
-        case .peerRevoked(let peer):
-            pairedPeers.remove(peer)
+        case .peerAuthenticationFailed(let peer), .peerRevoked(let peer):
+            if case .peerRevoked = event { pairedPeers.remove(peer) }
             guard peer == target else { return [] }
             var effects = teardownAll()
             effects.append(.disconnectControl)
@@ -441,7 +424,7 @@ public struct SessionMachine<Random: RandomSource> {
                 return dataFailed(.usb, now: now)
             }
             // Attachment never selects USB. It only lets an explicit USB-only choice proceed.
-            if attached, mode == .usbOnly, canNegotiate, active == nil, candidate == nil, pendingProposal == nil {
+            if attached, mode == .usbOnly, canNegotiate, dataIdle {
                 failedInMode = []
                 return proposeBest(now: now)
             }
@@ -459,6 +442,9 @@ public struct SessionMachine<Random: RandomSource> {
     // MARK: - Handlers
 
     private var canNegotiate: Bool { target != nil && controlUp && authorized && controlLostAt == nil }
+
+    /// No data path is active, coming up or being proposed.
+    private var dataIdle: Bool { active == nil && candidate == nil && pendingProposal == nil }
 
     private mutating func userConnect(_ peer: PeerID) -> [SessionEffect] {
         guard pairedPeers.contains(peer) else {
@@ -501,17 +487,22 @@ public struct SessionMachine<Random: RandomSource> {
         if let active = active, active != candidate { effects.append(.closeData(active)) }
         candidate = nil
         active = nil
-        authorized = false
-        pendingProposal = nil
+        endNegotiation()
         peerTransports = nil
         peerFeatures = nil
         cellularAvailable = nil
         controlLostAt = nil
         nextRecoveryAt = nil
         nextDataRetryAt = nil
+        return effects
+    }
+
+    /// What the authenticated link negotiated ends with it.
+    private mutating func endNegotiation() {
+        authorized = false
+        pendingProposal = nil
         heartbeat?.stop()
         reconnectOnAdvert = false
-        return effects
     }
 
     private mutating func selectMode(_ newMode: DataMode, now: TimeInterval) -> [SessionEffect] {
@@ -559,10 +550,7 @@ public struct SessionMachine<Random: RandomSource> {
         let wasAuthorized = authorized
         controlUp = false
         controlConnecting = false
-        authorized = false
-        pendingProposal = nil
-        heartbeat?.stop()
-        reconnectOnAdvert = false
+        endNegotiation()
         var effects: [SessionEffect] = []
         // A path still being negotiated cannot be completed without control.
         if let candidate = candidate {
@@ -635,21 +623,10 @@ public struct SessionMachine<Random: RandomSource> {
                 candidateDeadline = now + configuration.dataSetupDeadlines.seconds(for: pending.transport)
                 return [.openData(pending.transport)]
             }
-            failedInMode.insert(pending.transport)
-            if active == nil {
-                let next = proposeBest(now: now)
-                if next.isEmpty { offline = .peerRejectedMode(decision.reason) }
-                return next
-            }
-            if let active = active, !mode.allowedTransports.contains(active) {
-                // The working path stays only while a replacement the mode allows is negotiated.
-                let next = proposeBest(now: now)
-                if !next.isEmpty { return next }
-                let retired = retireDisallowedActive()
-                offline = .peerRejectedMode(decision.reason)
-                return retired
-            }
-            return []
+            if let next = replaceFailed(pending.transport, now: now) { return next }
+            let retired = retireDisallowedActive()
+            offline = .peerRejectedMode(decision.reason)
+            return retired
         case .gatewayStatus(let gateway):
             cellularAvailable = gateway.cellularAvailable
             return []
@@ -724,20 +701,7 @@ public struct SessionMachine<Random: RandomSource> {
         guard target != nil else { return [] }
         if candidate == kind {
             candidate = nil
-            failedInMode.insert(kind)
-            if let active = active {
-                if mode.allowedTransports.contains(active) { return [] }  // keep the working path
-                // The working path is one the mode no longer allows (D1.4): it stays only while a
-                // replacement is negotiated, otherwise it stops with a reason, as with no path.
-                let next = proposeBest(now: now)
-                if !next.isEmpty { return next }
-                let retired = retireDisallowedActive()
-                scheduleDataRetry(after: kind, now: now)
-                return retired
-            }
-            let next = proposeBest(now: now)
-            scheduleDataRetry(after: kind, now: now)
-            return next
+            return fallBack(after: kind, now: now)
         }
         guard active == kind else { return [] }
         active = nil
@@ -750,16 +714,36 @@ public struct SessionMachine<Random: RandomSource> {
         }
         // A path already being negotiated takes over when ready; a second proposal would
         // replace it or open the same transport twice (D1.4).
-        if pendingProposal != nil || candidate != nil { return [] }
+        guard dataIdle else { return [] }
         // Hard failure: try the next allowed transport at once (Auto: peer Wi-Fi → BLE).
         let next = proposeBest(now: now)
         if next.isEmpty { scheduleDataRetry(after: kind, now: now) }
         return next
     }
 
+    /// `kind` failed in this mode: rejected, unanswered (D1.6) or not ready (D1.5). Keeps a working
+    /// path the mode allows (`[]`), else proposes the next allowed transport. Nil when nothing was
+    /// proposed: a path the mode no longer allows stays only while its replacement is negotiated
+    /// (D1.4), so the caller retires it and says why.
+    private mutating func replaceFailed(_ kind: TransportKind, now: TimeInterval) -> [SessionEffect]? {
+        failedInMode.insert(kind)
+        if let active = active, mode.allowedTransports.contains(active) { return [] }  // keep the working path
+        let next = proposeBest(now: now)
+        return next.isEmpty ? nil : next
+    }
+
+    /// A failed or late candidate, or an unanswered proposal: `replaceFailed`, then with no
+    /// replacement a disallowed working path stops with a reason and a bounded data retry follows.
+    private mutating func fallBack(after kind: TransportKind, now: TimeInterval) -> [SessionEffect] {
+        if let next = replaceFailed(kind, now: now) { return next }
+        let retired = retireDisallowedActive()
+        scheduleDataRetry(after: kind, now: now)
+        return retired
+    }
+
     /// With nothing in flight and no path, shows why and schedules a bounded data retry.
     private mutating func scheduleDataRetry(after kind: TransportKind, now: TimeInterval) {
-        guard pendingProposal == nil, candidate == nil, active == nil else { return }
+        guard dataIdle else { return }
         if offline == nil || offline == .transportUnavailable(.allCandidatesFailed(mode)) {
             offline = .dataPathFailed(kind)
         }
@@ -788,7 +772,7 @@ public struct SessionMachine<Random: RandomSource> {
         effects += expireAuthentication(now: now)
         effects += expireCandidate(now: now)
         effects += expireProposal(now: now)
-        if let due = nextDataRetryAt, now >= due, canNegotiate, active == nil, candidate == nil, pendingProposal == nil {
+        if let due = nextDataRetryAt, now >= due, canNegotiate, dataIdle {
             nextDataRetryAt = nil
             failedInMode = []
             effects += proposeBest(now: now)
@@ -835,18 +819,7 @@ extension SessionMachine {
         lastProposalTimeout = pending.transport
         lastControlTimeout = .proposalAnswer
         guard pending.mode == mode else { return [] }
-        failedInMode.insert(pending.transport)
-        if let active = active {
-            if mode.allowedTransports.contains(active) { return [] }  // keep the working path
-            let next = proposeBest(now: now)
-            if !next.isEmpty { return next }
-            let retired = retireDisallowedActive()
-            scheduleDataRetry(after: pending.transport, now: now)
-            return retired
-        }
-        let next = proposeBest(now: now)
-        scheduleDataRetry(after: pending.transport, now: now)
-        return next
+        return fallBack(after: pending.transport, now: now)
     }
 
     /// W2.3 heartbeat: a ping when one is due, or control loss after the miss budget. Only
