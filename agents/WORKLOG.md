@@ -43,3 +43,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Fake-clock tests for exact boundaries, short bursts, saturation, backlog, latency, failed promotion, budget exhaustion, dwell, unhealthy BLE, USB and rapid fluctuation are written; not yet compiled or run.
 - Blockers: Same toolchain limit as B1. Real demand inputs need the data-plane counters from T1.
 - Next: Confirm CI results, then wire policy recommendations into the session adapter.
+
+## 2026-12-19 · B1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: First CI run of TopspotCore tests: the library compiled, the test target did not because Support.swift used TimeInterval without importing Foundation; the remaining errors cascaded from that file. Added the import. Also closed an unterminated code span in the board claim.
+- Evidence: Actions run 50429556076 on 1f44616, swift:6.2-noble container, Swift 6.2.4. Test step failed at compile with "cannot find type 'TimeInterval' in scope" in Support.swift lines 29 and 40. No tests executed in that run.
+- Blockers: none new.
+- Next: Read the next CI run and fix any test failures.

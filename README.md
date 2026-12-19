@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · B1 — First Linux CI build compiled the TopspotCore library; fixed a missing import in the test helpers. No tests had run yet.
+
 - 2026-12-19 · B1 — Added the Foundation-only TopspotCore session machine and BLE control messages with tests for mandatory control, authorization, USB-by-choice and control loss. Logic only; no Bluetooth adapter or device run.
 
 - 2026-12-19 · D1 — Added the Auto demand policy with bounded backoff and fake-clock threshold tests. Logic only; thresholds are untuned hypotheses.

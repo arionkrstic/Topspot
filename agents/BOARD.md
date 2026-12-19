@@ -3,7 +3,7 @@
 **Active:**
 - `A1.1 | Claude | claude/topspot-foundation-yctv24 | project.yml, Package.swift, Vendor/, scripts/, docs/UPSTREAM.md | graph recorded in docs/UPSTREAM.md (paused) | N1 target isolation on a Mac | no Swift toolchain in session; download.swift.org refused by network policy`
 - `L1.1 | Claude | claude/topspot-foundation-yctv24 | docs/DESIGN.md, docs/UPSTREAM.md | capability table recorded (paused) | L1.2 foreground echo on Personal Team | no Apple SDK or devices`
-- `B1.1 + D1.1 (logic only) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/, .github/workflows/topspot-core.yml | code and tests written, awaiting first CI run | TopspotCore tests workflow green on Linux, then CoreBluetooth adapters | no local Swift toolchain; CI is the compile signal
+- `B1.1 + D1.1 (logic only) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/, .github/workflows/topspot-core.yml | library compiles on Linux CI (Swift 6.2.4); test target fix pushed | TopspotCore tests workflow green on Linux, then CoreBluetooth adapters | no local Swift toolchain; CI is the compile signal`
 
 **Next:** A1.1 trace `project.yml` through Swift products, helper copy phases and vendor binaries. L1.1 document permitted phone hosts for each lifecycle before extension work.
 

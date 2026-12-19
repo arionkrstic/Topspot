@@ -1,3 +1,4 @@
+import Foundation
 import TopspotCore
 
 /// Deterministic jitter: always returns the same unit value.
