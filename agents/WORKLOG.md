@@ -157,3 +157,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: CI run 50434939108 on 0a9d85d: Executed 133 tests, with 0 failures. The procedure has not been run.
 - Blockers: Apple toolchain and the two devices.
 - Next: M1: carry mux stream states over BLE control so a transport change resumes streams instead of resetting them.
+
+## 2026-12-19 · M1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Implemented session continuity in source on top of the inherited Mux (D09, D11). Added ResumeRecord and StreamPosition to TopspotCore (bounded, duplicate-free stream positions matching MuxStreamState's field names) and a bridge in Topspot/Shared. Both apps now create resumable muxes named from the control session hash; detaching a link suspends the mux instead of closing it; the iPhone sends its positions first on the new link, the Mac resumes and answers through Mux's announce callback, and the iPhone resumes. Link loss on the Mac no longer ends the mux, so a BLE fallback can resume open streams. Rejected carrying positions over BLE control because they can exceed a few kilobytes and the bound data link already proves the session.
+- Evidence: ResumeRecordTests (3) added; Linux CI result in the next record. App wiring uncompiled. No byte-exact continuity test has run on a device.
+- Blockers: Apple toolchain and devices for the M1.2 transfer tests.
+- Next: Confirm CI. Then T1 instrumentation hooks (redacted, monotonic) in TopspotCore.

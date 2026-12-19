@@ -25,7 +25,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | P1 | Active | Pocket Mode | Explicit foreground fallback restores display state safely. |
 | B1 | Active | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
 | B2 | Active | Bluetooth forwarding | Real application bytes cross BLE with Wi-Fi and cable unavailable. |
-| M1 | Queued | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
+| M1 | Active | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
 | D1 | Active | Adaptive selection | Auto follows demand without flapping or silently using hotspot. |
 | U1 | Queued | Cable migration | Use USB by choice; test detach and explicit return to Auto. |
 | R1 | Queued | System routing and safety | Connect and disconnect leave no unintended network or power state. |
@@ -132,6 +132,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · M1 — Open streams now resume across a change of link in source: the inherited mux is kept, and both sides exchange stream positions on the new authenticated link. Position records tested on Linux; app wiring not yet compiled.
 
 - 2026-12-19 · W1 — Wrote the step-by-step procedure and pass criteria for the first device demonstration. Not run. Linux CI: 133 tests, 0 failures.
 

@@ -13,8 +13,11 @@ import TopspotSecurity
 /// Applications reach the iPhone through `LocalProxy` on 127.0.0.1:17890, carried by the
 /// inherited `Mux` over the active authenticated data link.
 ///
-/// Status: not yet compiled on an Apple SDK. A transport change currently starts a new
-/// mux, which resets open streams; resuming them is M1 (D09).
+/// A transport change keeps the mux: the old link is detached, the iPhone sends its
+/// stream positions as the first record of the new link, the Mac resumes with them and
+/// answers with its own, and open streams continue (M1, D09).
+///
+/// Status: not yet compiled on an Apple SDK.
 final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdapter, WakeScheduler {
     @Published private(set) var status: SessionStatus = .stopped
     @Published private(set) var mode: DataMode = .auto
@@ -35,6 +38,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var streams: [TransportKind: RecordByteStream] = [:]
     private var mux: Mux?
     private var muxTransport: TransportKind?
+    private var awaitingResume: TransportKind?
     private let proxy = LocalProxy()
     private let muxQueue = DispatchQueue(label: "topspot.mux")
     private var pairing: (initiator: PairingInitiator, confirmation: PairingConfirmation?)?
@@ -236,17 +240,25 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         case .usb:
             dataLinks.removeValue(forKey: .usb)?.close()
         }
+        // Detaching the link suspends a resumable mux; it ends only by timeout or Stop.
         streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
-        if muxTransport == kind { retireMux() }
+        if muxTransport == kind { muxTransport = nil }
+        if awaitingResume == kind { awaitingResume = nil }
     }
 
-    /// Runs the mux on the newly ready link. The previous link's mux ends (M1 will resume
-    /// its streams instead), after the new link is ready: make before break.
+    /// Runs the mux on the newly ready link, after it is ready (make before break). An
+    /// existing mux waits for the iPhone's positions and resumes; otherwise a new one starts.
     private func attachMux(to kind: TransportKind) {
-        guard let stream = streams[kind] else { return }
-        retireMux()
-        let newMux = Mux(transport: stream, isOpener: true, queue: muxQueue)
-        newMux.onClose = { [weak self] _ in DispatchQueue.main.async { if self?.muxTransport == kind { self?.retireMux() } } }
+        guard streams[kind] != nil, let sessionHash = secure?.sessionHash else { return }
+        if let mux, !mux.isClosed {
+            awaitingResume = kind
+            return
+        }
+        let newMux = Mux(transport: streams[kind]!, isOpener: true, queue: muxQueue,
+                         sessionID: MuxSession.id(for: sessionHash), resumable: true)
+        newMux.onClose = { [weak self, weak newMux] _ in
+            DispatchQueue.main.async { if let self, self.mux === newMux { self.retireMux() } }
+        }
         newMux.start()
         mux = newMux
         muxTransport = kind
@@ -254,10 +266,28 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         try? proxy.start()
     }
 
+    /// The first record of a link that continues the mux: the iPhone's stream positions.
+    private func resume(_ kind: TransportKind, with record: Data) {
+        awaitingResume = nil
+        guard let mux, let stream = streams[kind], let positions = try? ResumeRecord.decode(record) else {
+            retireMux()
+            return
+        }
+        let link = dataLinks[kind]
+        mux.resume(on: stream, peerStreams: positions.map(\.muxState)) { [weak self] mine in
+            guard let reply = try? ResumeRecord.encode(mine.map(StreamPosition.init)) else { return }
+            DispatchQueue.main.async {
+                if kind == .bluetooth { self?.sendBluetoothData(reply) } else { link?.send(reply) }
+            }
+        }
+        muxTransport = kind
+    }
+
     private func retireMux() {
         mux?.close()
         mux = nil
         muxTransport = nil
+        awaitingResume = nil
         proxy.mux = nil
     }
 
@@ -279,11 +309,13 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             driver.post(.dataReady(kind))
             if driver.machine.active == kind { attachMux(to: kind) }
         case .pathRejected, .closed:
+            // The mux suspends and waits for the fallback link to resume it.
             streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
-            if muxTransport == kind { retireMux() }
+            if muxTransport == kind { muxTransport = nil }
+            if awaitingResume == kind { awaitingResume = nil }
             if dataLinks.removeValue(forKey: kind) != nil { driver.post(.dataFailed(kind)) }
         case .data(let bytes):
-            streams[kind]?.deliver(bytes)
+            if awaitingResume == kind { resume(kind, with: bytes) } else { streams[kind]?.deliver(bytes) }
         }
     }
 
@@ -299,7 +331,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 driver.post(.dataReady(.bluetooth))
                 if driver.machine.active == .bluetooth { attachMux(to: .bluetooth) }
             }
-            records.forEach { streams[.bluetooth]?.deliver($0) }
+            for record in records {
+                if awaitingResume == .bluetooth { resume(.bluetooth, with: record) } else { streams[.bluetooth]?.deliver(record) }
+            }
         } catch {
             bleData = nil
             driver.post(.dataFailed(.bluetooth))

@@ -5,6 +5,7 @@
 - `B1.1 + D1.1 (logic) | Claude | same branch | Packages/TopspotCore/ | session, gateway, policy, framing, driver pass CI | compile TopspotBluetooth on a Mac, wire ControlCentral to SessionDriver | macOS runner declined for now`
 - `W1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotNetwork/, TopspotSecurity/SecureStreamSession.swift | stream protocol tested on Linux (127 tests at ee0851e); adapters, proxy and SOCKS wiring written, uncompiled | compile on a Mac, then run evidence/W1-first-demo-procedure.md | devices for AWDL path proof`
 - `N1.1 + P1.1 | Claude | same branch | Topspot.yml, Config/Topspot.xcconfig, Topspot/ | apps written, not compiled | xcodegen and build on a Mac; split PassthroughCore so SOCKS5/Mux/USBMux link without iroh | Apple toolchain`
+- `M1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotCore/ResumeRecord.swift, Topspot/ | resume protocol wired, uncompiled | M1.2 byte-exact transfers across Wi-Fi to BLE fallback on devices | Apple toolchain and devices`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
 **Next:** N1 Topspot app targets linking the Topspot packages without Vendor/VPNEngines (Mac needed). Linux-only fallback: pairing attempt limits and confirmation state machine. M1 per D09.

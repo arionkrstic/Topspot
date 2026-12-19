@@ -35,7 +35,9 @@ final class GatewayController: ObservableObject {
     private var dataLinks: [TransportKind: SecureConnection] = [:]
     private var bleData: SecureStreamSession?
     private var streams: [TransportKind: RecordByteStream] = [:]
-    private var muxes: [TransportKind: Mux] = [:]
+    private var mux: Mux?
+    private var muxTransport: TransportKind?
+    private var awaitingResume: TransportKind?
     private let muxQueue = DispatchQueue(label: "topspot.gateway.mux")
     private lazy var socks: SOCKS5Server = {
         var configuration = SOCKS5Server.Configuration()
@@ -82,6 +84,8 @@ final class GatewayController: ObservableObject {
     func stop() {
         apply(gateway.handle(.userStop, now: now))
         secure = nil
+        mux?.close()
+        mux = nil
         socks.stop()
         running = false
     }
@@ -231,36 +235,68 @@ final class GatewayController: ObservableObject {
                 self.apply(self.gateway.handle(.dataLinkBound(kind), now: self.now))
                 if self.gateway.active == kind { self.startMux(on: kind) }
             case .pathRejected, .closed:
-                self.endMux(on: kind)
+                self.detach(kind)
                 if self.dataLinks.removeValue(forKey: kind) != nil {
                     self.apply(self.gateway.handle(.dataLinkClosed(kind), now: self.now))
                 }
             case .data(let bytes):
-                self.streams[kind]?.deliver(bytes)
+                if self.awaitingResume == kind { self.resume(kind, with: bytes) } else { self.streams[kind]?.deliver(bytes) }
             }
         }
         if start { link.start() }
     }
 
+    /// Starts the mux on a newly bound link, or continues the existing one: detach the
+    /// old link, send this side's positions first, then resume when the Mac answers.
     private func startMux(on kind: TransportKind) {
-        guard let stream = streams[kind] else { return }
-        let mux = Mux(transport: stream, isOpener: false, queue: muxQueue)
-        mux.onOpen = { [weak self] port, muxStream in
+        guard let stream = streams[kind], let sessionHash = secure?.sessionHash else { return }
+        if let mux, !mux.isClosed {
+            if let old = muxTransport, old != kind { detach(old) }
+            awaitingResume = kind
+            mux.streamStates { [weak self] states in
+                guard let record = try? ResumeRecord.encode(states.map(StreamPosition.init)) else { return }
+                DispatchQueue.main.async { self?.sendRecord(record, on: kind) }
+            }
+            return
+        }
+        let newMux = Mux(transport: stream, isOpener: false, queue: muxQueue,
+                         sessionID: MuxSession.id(for: sessionHash), resumable: true)
+        newMux.onOpen = { [weak self] port, muxStream in
             // The Mac may only reach the SOCKS port; anything else is refused.
             guard port == LocalProxySOCKS.port, let self else { muxStream.cancel(); return }
             self.socks.accept(muxStream)
         }
-        mux.start()
-        muxes[kind] = mux
+        newMux.onClose = { [weak self, weak newMux] _ in
+            DispatchQueue.main.async { if let self, self.mux === newMux { self.mux = nil; self.muxTransport = nil } }
+        }
+        newMux.start()
+        mux = newMux
+        muxTransport = kind
     }
 
-    private func endMux(on kind: TransportKind) {
+    private func resume(_ kind: TransportKind, with record: Data) {
+        awaitingResume = nil
+        guard let mux, let stream = streams[kind], let positions = try? ResumeRecord.decode(record) else {
+            mux?.close()
+            return
+        }
+        mux.resume(on: stream, peerStreams: positions.map(\.muxState))
+        muxTransport = kind
+    }
+
+    private func sendRecord(_ record: Data, on kind: TransportKind) {
+        if kind == .bluetooth { sendBluetoothData(record) } else { dataLinks[kind]?.send(record) }
+    }
+
+    /// Detaching a link suspends the resumable mux; it ends by its own timeout or Stop.
+    private func detach(_ kind: TransportKind) {
         streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
-        muxes.removeValue(forKey: kind)?.close()
+        if muxTransport == kind { muxTransport = nil }
+        if awaitingResume == kind { awaitingResume = nil }
     }
 
     private func close(_ kind: TransportKind) {
-        endMux(on: kind)
+        detach(kind)
         switch kind {
         case .peerWiFi: dialer.stop()
         case .usb: usbListener.stop()
@@ -281,7 +317,9 @@ final class GatewayController: ObservableObject {
                 apply(gateway.handle(.dataLinkBound(.bluetooth), now: now))
                 if gateway.active == .bluetooth { startMux(on: .bluetooth) }
             }
-            records.forEach { streams[.bluetooth]?.deliver($0) }
+            for record in records {
+                if awaitingResume == .bluetooth { resume(.bluetooth, with: record) } else { streams[.bluetooth]?.deliver(record) }
+            }
         } catch {
             bleData = nil
             apply(gateway.handle(.dataLinkClosed(.bluetooth), now: now))
