@@ -1,5 +1,9 @@
 // Modified for Topspot (2026-12-19): adds the `listens` and `strictCellular`
 // configuration options. Defaults keep the upstream Passthrough behavior.
+// Modified for Topspot (2026-12-19): adds `logsDestinations` (keep every
+// destination, port and DNS server out of the log) and `localDNSFallback`
+// (never send a local DNS query to a public resolver). Defaults keep the
+// upstream Passthrough behavior. See docs/SOCKS-PRIVACY.md.
 import Foundation
 import Network
 
@@ -188,6 +192,14 @@ public final class SOCKS5Server: @unchecked Sendable {
         /// Topspot: every outbound socket requires the cellular interface, with no
         /// fallback to Wi-Fi or any other network. Connections wait or fail instead.
         public var strictCellular = false
+        /// Topspot: when false, no destination host, address or port and no
+        /// DNS server address reaches `ptLog` (so neither the unified log nor
+        /// the diagnostics ring or its file), in any build: those lines log
+        /// a fixed event and at most an error kind or counts.
+        public var logsDestinations = true
+        /// Topspot: where a DNS query the Mac aims at a local address goes
+        /// when this phone has no DNS server of its own (see `DNSRedirect`).
+        public var localDNSFallback: LocalDNSFallback = .inherited
         public var allowUDP = true
         public var udpIdleTimeout: TimeInterval = 60
         /// Destination ports whose UDP flows are a question and its answer
@@ -215,6 +227,16 @@ public final class SOCKS5Server: @unchecked Sendable {
         /// Refuse private/link-local/multicast destinations (never reachable via the uplink).
         public var refuseLocalDestinations = true
         public init() {}
+    }
+
+    /// Topspot: see `Configuration.localDNSFallback`.
+    public enum LocalDNSFallback: Sendable {
+        /// Passthrough: this phone's DNS server, else `DNSRedirect.fallback`.
+        case inherited
+        /// This phone's DNS server only. With none, a TCP query is answered
+        /// "network unreachable" and closed, and a UDP one gets a DNS REFUSED
+        /// answer (or is dropped when it is not a DNS question).
+        case deviceResolverOnly
     }
 
     public typealias Authenticator = @Sendable (_ user: String, _ password: String) -> Bool
@@ -455,13 +477,35 @@ public final class SOCKS5Server: @unchecked Sendable {
     private static func resolveInterface(_ name: String) -> NWInterface? { resolvedInterfaces[name] }
 
     /// Where a redirected DNS query goes (see `DNSRedirect`); logs when that changes.
-    fileprivate func dnsRedirectTarget(for address: SOCKS5.Address) -> NWEndpoint {
-        let server = DNSRedirect.server(from: DNSRedirect.systemServers())
+    /// Modified for Topspot (2026-12-19): nil when `localDNSFallback` is
+    /// `.deviceResolverOnly` and this phone has no DNS server; the caller
+    /// refuses the query. Logs no address unless `logsDestinations`.
+    fileprivate func dnsRedirectTarget(for address: SOCKS5.Address) -> NWEndpoint? {
+        let system = DNSRedirect.systemServers()
+        let server: String?
+        switch configuration.localDNSFallback {
+        case .inherited: server = DNSRedirect.server(from: system)
+        case .deviceResolverOnly: server = DNSRedirect.deviceServer(from: system)
+        }
         egressLock.lock()
-        let changed = server != lastDNSServer
-        lastDNSServer = server
+        let changed = (server ?? "") != lastDNSServer   // "" stands for "none"
+        lastDNSServer = server ?? ""
         egressLock.unlock()
-        if changed { ptLog(.info, "DNS sent to \(ptPrivate(address.host)) goes to this phone's DNS server \(server) instead") }
+        guard let server else {
+            if changed {
+                ptLog(.warning, configuration.logsDestinations
+                      ? "DNS sent to \(ptPrivate(address.host)) refused: this phone has no DNS server"
+                      : "Local DNS refused: this phone has no DNS server")
+            }
+            return nil
+        }
+        if changed {
+            if configuration.logsDestinations {
+                ptLog(.info, "DNS sent to \(ptPrivate(address.host)) goes to this phone's DNS server \(server) instead")
+            } else {
+                ptLog(.info, "Local DNS now goes to this phone's DNS server")
+            }
+        }
         return .hostPort(host: NWEndpoint.Host(server), port: NWEndpoint.Port(rawValue: DNSRedirect.port)!)
     }
 
@@ -657,10 +701,20 @@ private final class Session: @unchecked Sendable {
         case SOCKS5.Command.connect:
             if server.configuration.refuseLocalDestinations, address.isLocalOnly {
                 if DNSRedirect.applies(to: address) {
-                    connect(to: address, via: server.dnsRedirectTarget(for: address))
+                    // Modified for Topspot (2026-12-19): no target means no
+                    // device resolver under `.deviceResolverOnly`: refuse.
+                    guard let target = server.dnsRedirectTarget(for: address) else {
+                        write(SOCKS5.reply(SOCKS5.Reply.networkUnreachable)) { self.close(reason: "no device DNS server") }
+                        return
+                    }
+                    connect(to: address, via: target)
                     return
                 }
-                ptLog(.debug, "refused \(ptPrivate(address)): private/local address, not reachable via the phone")
+                if server.configuration.logsDestinations {
+                    ptLog(.debug, "refused \(ptPrivate(address)): private/local address, not reachable via the phone")
+                } else {
+                    ptLog(.debug, "Refused a private/local destination")
+                }
                 write(SOCKS5.reply(SOCKS5.Reply.networkUnreachable)) { self.close(reason: "local-only destination") }
                 return
             }
@@ -692,7 +746,11 @@ private final class Session: @unchecked Sendable {
             case .dns: code = SOCKS5.Reply.hostUnreachable
             default: code = SOCKS5.Reply.generalFailure
             }
-            ptLog(.debug, "connect to \(ptPrivate(address)) failed: \(Self.describe(error))")
+            if self.server.configuration.logsDestinations {
+                ptLog(.debug, "connect to \(ptPrivate(address)) failed: \(Self.describe(error))")
+            } else {
+                ptLog(.debug, "Connect failed: \(Self.describe(error))")
+            }
             self.write(SOCKS5.reply(code)) { self.close(reason: "connect failed") }
         }
         // A redirected DNS query goes to the phone's own resolver, which may well be private.
@@ -709,7 +767,11 @@ private final class Session: @unchecked Sendable {
                     // a byte of the Mac's traffic goes there.
                     remote.stateUpdateHandler = nil
                     remote.cancel()
-                    ptLog(.debug, "refused \(ptPrivate(address)): resolves to a private/local address")
+                    if self.server.configuration.logsDestinations {
+                        ptLog(.debug, "refused \(ptPrivate(address)): resolves to a private/local address")
+                    } else {
+                        ptLog(.debug, "Refused a name that resolves to a private/local address")
+                    }
                     self.write(SOCKS5.reply(SOCKS5.Reply.networkUnreachable)) { self.close(reason: "local-only destination") }
                     return
                 }
@@ -826,7 +888,11 @@ private final class Session: @unchecked Sendable {
     private func logStreamEnd(_ error: NWError?) {
         guard let error else { return }
         if case .posix(.ECANCELED) = error { return }
-        ptLog(.debug, "stream to \(ptPrivate(remoteLabel)) ended: \(Self.describe(error))")
+        if server.configuration.logsDestinations {
+            ptLog(.debug, "stream to \(ptPrivate(remoteLabel)) ended: \(Self.describe(error))")
+        } else {
+            ptLog(.debug, "Stream ended: \(Self.describe(error))")
+        }
     }
 
     /// One direction has ended and its end has been passed on.
@@ -861,8 +927,14 @@ private final class Session: @unchecked Sendable {
                         // Silently drop LAN/multicast probes; nothing on cellular can answer.
                         readDatagramFrame(); return
                     }
+                    // Modified for Topspot (2026-12-19): no peer means a local DNS
+                    // query with no device resolver (`.deviceResolverOnly`).
+                    guard let udpPeer = peer(for: address) else {
+                        refuseQuery(payload, from: address)
+                        readDatagramFrame(); return
+                    }
                     server.counter.addTx(payload.count)
-                    peer(for: address).send(payload)
+                    udpPeer.send(payload)
                     readDatagramFrame()
                 }
             }
@@ -887,7 +959,9 @@ private final class Session: @unchecked Sendable {
         }
     }
 
-    private func peer(for address: SOCKS5.Address) -> UDPPeer {
+    /// Modified for Topspot (2026-12-19): nil when `address` is a redirected
+    /// DNS query that has nowhere to go (see `dnsRedirectTarget`).
+    private func peer(for address: SOCKS5.Address) -> UDPPeer? {
         if let existing = udpPeers[address] {
             // Its activity is the datagram's to note (`send`), so a refused
             // peer still idles out.
@@ -898,15 +972,23 @@ private final class Session: @unchecked Sendable {
             existing.cancel()
             udpPeers[address] = nil
         }
+        // Modified for Topspot (2026-12-19): the redirect target is chosen
+        // before a peer is evicted for it, so a refused query evicts nothing.
+        let redirected = server.configuration.refuseLocalDestinations && DNSRedirect.applies(to: address)
+        var target: NWEndpoint?
+        if redirected {
+            guard let redirectTarget = server.dnsRedirectTarget(for: address) else { return nil }
+            target = redirectTarget
+        }
         if udpPeers.count >= server.configuration.maxUDPPeersPerSession, let oldest = udpPeers.min(by: { $0.value.lastActivity < $1.value.lastActivity }) {
             oldest.value.cancel()
             udpPeers[oldest.key] = nil
         }
         remoteLabel = "\(address)"
-        let redirected = server.configuration.refuseLocalDestinations && DNSRedirect.applies(to: address)
-        let peer = UDPPeer(address: address, target: redirected ? server.dnsRedirectTarget(for: address) : nil,
+        let peer = UDPPeer(address: address, target: target,
                            queryTimeout: server.configuration.udpQueryPorts.contains(address.port.rawValue) ? server.configuration.udpQueryTimeout : nil,
                            refuseLocal: server.configuration.refuseLocalDestinations,
+                           logsDestinations: server.configuration.logsDestinations,
                            parameters: server.remoteParameters(tcp: false), queue: queue,
                            waitTimeout: TimeInterval(server.configuration.connectTimeout)) { [weak self] datagram in
             guard let self, !self.closed else { return }
@@ -940,6 +1022,26 @@ private final class Session: @unchecked Sendable {
         }
         udpPeers[address] = peer
         return peer
+    }
+
+    /// Modified for Topspot (2026-12-19): answers a local DNS query that has
+    /// no resolver to go to with REFUSED, under the address the Mac asked,
+    /// so its resolver fails at once; drops anything that is not a DNS
+    /// question. Bounded by the same backlog limits as relayed datagrams.
+    private func refuseQuery(_ payload: Data, from address: SOCKS5.Address) {
+        guard let answer = DNSRedirect.refusal(for: payload) else { return }
+        let frame = SOCKS5.frameDatagram(address: address.raw, payload: answer)
+        let server = self.server
+        guard udpBacklog + frame.count <= Self.udpBacklogLimit, server.reserveUDPBacklog(frame.count) else { return }
+        udpBacklog += frame.count
+        client.send(frame, isComplete: false) { [weak self] error in
+            server.releaseUDPBacklog(frame.count)
+            guard let self else { return }
+            self.queue.async {
+                self.udpBacklog -= frame.count
+                if let error { self.close(reason: "write failed: \(error)") }
+            }
+        }
     }
 
     private func pruneIdlePeers() {
@@ -1074,6 +1176,8 @@ private final class UDPPeer: @unchecked Sendable {
     /// otherwise hard to place.
     private let verbose: Bool
     private let label: String
+    /// Topspot: `Configuration.logsDestinations`.
+    private let logsDestinations: Bool
     /// Set for a flow to a query port (`Configuration.udpQueryPorts`): while
     /// it is DNS (`UDPQueryFlow`) the peer ends once every question has been
     /// answered, or this long after the last question.
@@ -1083,11 +1187,15 @@ private final class UDPPeer: @unchecked Sendable {
 
     /// Datagrams go to `target` when given (a redirected DNS query), else to
     /// `address`, which `refuseLocal` refuses when it turns out to be private.
-    init(address: SOCKS5.Address, target: NWEndpoint?, queryTimeout: TimeInterval? = nil, refuseLocal: Bool, parameters: NWParameters, queue: DispatchQueue, waitTimeout: TimeInterval, onDatagram: @escaping (Data) -> Void) {
+    /// Modified for Topspot (2026-12-19): `logsDestinations` false keeps the
+    /// address out of its log lines, and drops the "flowing" line, which is
+    /// only logged for some ports and so would hint at the port.
+    init(address: SOCKS5.Address, target: NWEndpoint?, queryTimeout: TimeInterval? = nil, refuseLocal: Bool, logsDestinations: Bool = true, parameters: NWParameters, queue: DispatchQueue, waitTimeout: TimeInterval, onDatagram: @escaping (Data) -> Void) {
         self.onDatagram = onDatagram
         self.queryTimeout = queryTimeout
         self.label = "\(address)"
-        self.verbose = address.port.rawValue != 443 && address.port.rawValue != 53
+        self.logsDestinations = logsDestinations
+        self.verbose = logsDestinations && address.port.rawValue != 443 && address.port.rawValue != 53
         self.queue = queue
         self.waitTimeout = waitTimeout
         connection = NWConnection(to: target ?? .hostPort(host: address.host, port: address.port), using: parameters)
@@ -1098,7 +1206,11 @@ private final class UDPPeer: @unchecked Sendable {
             case .ready:
                 self.waitTimer?.cancel(); self.waitTimer = nil
                 if checkReached, SOCKS5.Address.isLocal(endpoint: self.connection.currentPath?.remoteEndpoint) {
-                    ptLog(.debug, "UDP to \(ptPrivate(self.label)) dropped: resolves to a private/local address")
+                    if self.logsDestinations {
+                        ptLog(.debug, "UDP to \(ptPrivate(self.label)) dropped: resolves to a private/local address")
+                    } else {
+                        ptLog(.debug, "UDP dropped: a name resolves to a private/local address")
+                    }
                     self.activity.refuse()
                     self.pending = []
                     self.connection.stateUpdateHandler = nil
@@ -1142,7 +1254,13 @@ private final class UDPPeer: @unchecked Sendable {
         waitTimer?.cancel(); waitTimer = nil
         queryTimer?.cancel(); queryTimer = nil
         pending = []
-        if let why { ptLog(.debug, "UDP to \(ptPrivate(label)) reset: \(why)") }
+        if let why {
+            if logsDestinations {
+                ptLog(.debug, "UDP to \(ptPrivate(label)) reset: \(why)")
+            } else {
+                ptLog(.debug, "UDP flow reset: \(why)")
+            }
+        }
         connection.cancel()
         onDead?()
     }
@@ -1198,8 +1316,13 @@ private final class UDPPeer: @unchecked Sendable {
         else if fromMacLastCheck >= 50, sentSinceCheck == 0, receivedSinceCheck == 0 { problem = "went quiet" }
         else if verbose, sentSinceCheck + receivedSinceCheck > 0 { problem = "flowing" }
         else { return }
-        ptLog(.info, "UDP \(ptPrivate(label)) \(problem), last \(Int(interval)) s: \(sentSinceCheck) from Mac, \(receivedSinceCheck) from server, "
-              + "\(relayedSinceCheck) to Mac, \(droppedSinceCheck) dropped, \(queuedToMac) B queued")
+        let counts = "last \(Int(interval)) s: \(sentSinceCheck) from Mac, \(receivedSinceCheck) from server, "
+            + "\(relayedSinceCheck) to Mac, \(droppedSinceCheck) dropped, \(queuedToMac) B queued"
+        if logsDestinations {
+            ptLog(.info, "UDP \(ptPrivate(label)) \(problem), " + counts)
+        } else {
+            ptLog(.info, "UDP flow \(problem), " + counts)
+        }
     }
 
     private func receiveLoop() {

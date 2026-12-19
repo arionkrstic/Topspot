@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>PassthroughID</key>
+	<string>$(TOPSPOT_ID)</string>
 	<key>CFBundleDisplayName</key>
 	<string>Topspot</string>
 	<key>CFBundleExecutable</key>

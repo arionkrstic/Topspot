@@ -103,4 +103,5 @@ Test-only tool outside the repository: Python `noiseprotocol` 0.3.1 (MIT) genera
 
 | File | Change | Date |
 |---|---|---|
-| `Packages/PassthroughCore/Sources/PassthroughCore/SOCKS5.swift` | Added `Configuration.listens` (skip the loopback listener) and `Configuration.strictCellular` (require cellular for every outbound socket). Defaults preserve Passthrough behavior. Marked in the file header. | 2026-12-19 |
+| `Packages/PassthroughCore/Sources/PassthroughCore/SOCKS5.swift` | Added `Configuration.listens` (skip the loopback listener) and `Configuration.strictCellular` (require cellular for every outbound socket). Added `Configuration.logsDestinations` (keep destinations, ports and the DNS server out of every log line) and `Configuration.localDNSFallback` (`.deviceResolverOnly`: never the public fallback resolver; refuse a local DNS query cleanly when the phone has no resolver). Defaults preserve Passthrough behavior. Marked in the file header and at each change. See [SOCKS-PRIVACY.md](SOCKS-PRIVACY.md). | 2026-12-19 |
+| `Packages/PassthroughCore/Sources/PassthroughCore/DNSRedirect.swift` | Added `deviceServer(from:)` (the phone's resolver or nil) and `refusal(for:)` (a DNS REFUSED answer). `server(from:)` result unchanged. Marked in the file header. | 2026-12-19 |

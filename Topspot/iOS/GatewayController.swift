@@ -81,6 +81,10 @@ final class GatewayController: ObservableObject {
         configuration.loopbackOnly = true
         configuration.strictCellular = true
         configuration.refuseLocalDestinations = true
+        // D05: no destination or DNS server in any log; never a public resolver
+        // for the Mac's local DNS (docs/SOCKS-PRIVACY.md).
+        configuration.logsDestinations = false
+        configuration.localDNSFallback = .deviceResolverOnly
         return SOCKS5Server(configuration: configuration, authenticator: nil)
     }()
     private var window = PairingWindow()

@@ -66,6 +66,8 @@ targets:
         CFBundleDisplayName: Topspot
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Read by inherited PassthroughCore (queue labels, log subsystem); it stops the app if missing.
+        PassthroughID: $(TOPSPOT_ID)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         LSApplicationCategoryType: public.app-category.utilities
         # TopspotMacApp has only a MenuBarExtra scene: no Dock icon or app menu.
@@ -135,6 +137,8 @@ targets:
         CFBundleDisplayName: Topspot
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Read by inherited PassthroughCore (queue labels, log subsystem); it stops the app if missing.
+        PassthroughID: $(TOPSPOT_ID)
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
