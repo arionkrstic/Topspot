@@ -85,23 +85,40 @@ struct CipherState {
     init(key: SymmetricKey? = nil) { self.key = key }
 
     mutating func encrypt(associated: Data, plaintext: Data) throws -> Data {
-        guard let key else { return plaintext }
+        guard key != nil else { return plaintext }
+        var output = Data()
+        try encrypt(associated: associated, plaintext: plaintext, appendingTo: &output)
+        return output
+    }
+
+    /// `encrypt(associated:plaintext:)` written straight after the last byte of `output`, so a
+    /// stream record is sealed into the outgoing buffer with no intermediate `Data`. Nothing is
+    /// appended if it throws. `plaintext` may be a slice; it is read, not copied.
+    mutating func encrypt(associated: Data, plaintext: Data, appendingTo output: inout Data) throws {
+        guard let key else {
+            output.append(plaintext)
+            return
+        }
         guard nonce < UInt64.max else { throw NoiseError.nonceExhausted }
         let box = try ChaChaPoly.seal(plaintext, using: key, nonce: try Self.nonce(nonce), authenticating: associated)
         nonce += 1
-        return box.ciphertext + box.tag
+        // Noise sends ciphertext then tag; both are views of the box, appended without a copy between.
+        output.append(box.ciphertext)
+        output.append(box.tag)
     }
 
-    /// On failure the nonce is not advanced, as the specification requires.
+    /// On failure the nonce is not advanced, as the specification requires. `ciphertext` may
+    /// be a slice (the stream codec passes one); body and tag are handed to swift-crypto as
+    /// views of it, so the only copy is the one `SealedBox` makes.
     mutating func decrypt(associated: Data, ciphertext: Data) throws -> Data {
         guard let key else { return ciphertext }
         guard nonce < UInt64.max else { throw NoiseError.nonceExhausted }
         guard ciphertext.count >= NoiseKK.tagLength else { throw NoiseError.decryptFailed }
-        let bytes = [UInt8](ciphertext)
-        let body = Data(bytes[..<(bytes.count - NoiseKK.tagLength)])
-        let tag = Data(bytes[(bytes.count - NoiseKK.tagLength)...])
+        let split = ciphertext.endIndex - NoiseKK.tagLength
         do {
-            let box = try ChaChaPoly.SealedBox(nonce: try Self.nonce(nonce), ciphertext: body, tag: tag)
+            let box = try ChaChaPoly.SealedBox(nonce: try Self.nonce(nonce),
+                                               ciphertext: ciphertext[ciphertext.startIndex..<split],
+                                               tag: ciphertext[split..<ciphertext.endIndex])
             let plaintext = try ChaChaPoly.open(box, using: key, authenticating: associated)
             nonce += 1
             return plaintext
@@ -110,10 +127,13 @@ struct CipherState {
         }
     }
 
-    /// 32 bits of zeros followed by the little-endian 64-bit counter.
+    /// 32 bits of zeros followed by the little-endian 64-bit counter. Twelve bytes fit
+    /// `Data`'s inline storage, so building the nonce takes no heap allocation.
     static func nonce(_ value: UInt64) throws -> ChaChaPoly.Nonce {
-        var bytes = [UInt8](repeating: 0, count: 4)
-        withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
+        var bytes = Data(count: 12)
+        for index in 0..<8 {
+            bytes[4 + index] = UInt8(truncatingIfNeeded: value >> (8 * index))
+        }
         return try ChaChaPoly.Nonce(data: bytes)
     }
 }
@@ -190,6 +210,13 @@ public struct NoiseTransport {
     public mutating func seal(_ plaintext: Data) throws -> Data {
         guard plaintext.count + NoiseKK.tagLength <= NoiseKK.maximumMessageLength else { throw NoiseError.messageTooLarge }
         return try sender.encrypt(associated: Data(), plaintext: plaintext)
+    }
+
+    /// `seal(_:)` appended to `output` (same bound, same bytes); nothing is appended if it
+    /// throws. Lets `SealedRecordCodec` seal straight into the stream buffer.
+    mutating func seal(_ plaintext: Data, appendingTo output: inout Data) throws {
+        guard plaintext.count + NoiseKK.tagLength <= NoiseKK.maximumMessageLength else { throw NoiseError.messageTooLarge }
+        try sender.encrypt(associated: Data(), plaintext: plaintext, appendingTo: &output)
     }
 
     public mutating func open(_ ciphertext: Data) throws -> Data {

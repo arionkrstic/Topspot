@@ -237,37 +237,6 @@ public struct BLEFlowMetrics: Equatable, Sendable {
     public var grantsReceived: Int
 }
 
-/// FIFO with a moving head; taken slots are cleared so their memory is released at once.
-private struct BLEFlowFIFO<Element: Sendable>: Sendable {
-    private var items: [Element?] = []
-    private var head = 0
-
-    var isEmpty: Bool { head == items.count }
-    var first: Element? { isEmpty ? nil : items[head] }
-
-    mutating func push(_ element: Element) { items.append(element) }
-
-    mutating func pop() -> Element? {
-        guard head < items.count else { return nil }
-        let element = items[head]
-        items[head] = nil
-        head += 1
-        if head == items.count {
-            items.removeAll(keepingCapacity: true)
-            head = 0
-        } else if head >= 32, head * 2 >= items.count {
-            items.removeFirst(head)
-            head = 0
-        }
-        return element
-    }
-
-    mutating func removeAll() {
-        items.removeAll()
-        head = 0
-    }
-}
-
 /// Flow control for one end of a BLE link, used identically by the Mac central and the
 /// iPhone peripheral. It performs no I/O and reads no clock: the adapter offers fragments to
 /// the radio when CoreBluetooth says the link can take one, feeds received fragments in, and
@@ -324,7 +293,7 @@ public struct BLEFlowEndpoint: Sendable {
     private var heldSealedLimit: UInt64?
 
     // Sending half.
-    private var pending = BLEFlowFIFO<Queued>()
+    private var pending = BLEQueue<Queued>()
     private var pendingBytes = 0
     private var releasedEnqueuedAt: TimeInterval?
     /// Payload bytes of the message in the outbox (0 if none), counted in `sentTotal` at release.
@@ -336,7 +305,7 @@ public struct BLEFlowEndpoint: Sendable {
     private var stalled = false
 
     // Receiving half.
-    private var inbox = BLEFlowFIFO<Data>()
+    private var inbox = BLEQueue<Data>()
     private var unreadBytes = 0
     private var receivedTotal: UInt64 = 0
     private var consumedTotal: UInt64 = 0
@@ -445,9 +414,7 @@ public struct BLEFlowEndpoint: Sendable {
             fail(.sealedCreditTooLarge(sealed.count))
             throw BLEFlowError.sealedCreditTooLarge(sealed.count)
         }
-        var envelope = Data([BLEControlKind.application])
-        envelope.append(sealed)
-        guard (try? outbox.enqueue(envelope, on: .control)) == true else {
+        guard (try? outbox.enqueue(Self.applicationEnvelope(sealed), on: .control)) == true else {
             fail(.sealedCreditRefused)
             throw BLEFlowError.sealedCreditRefused
         }
@@ -527,9 +494,7 @@ public struct BLEFlowEndpoint: Sendable {
         guard message.count <= configuration.maximumControlMessageLength else {
             throw BLEFlowError.controlMessageTooLarge(message.count)
         }
-        var envelope = Data([BLEControlKind.application])
-        envelope.append(message)
-        return try outbox.enqueue(envelope, on: .control)
+        return try outbox.enqueue(Self.applicationEnvelope(message), on: .control)
     }
 
     // MARK: Control room (B2.4)
@@ -585,9 +550,7 @@ public struct BLEFlowEndpoint: Sendable {
         guard sealed.count <= reservedLength, sealed.count <= configuration.maximumControlMessageLength else {
             throw BLEFlowError.sealedControlTooLarge(sealed.count)
         }
-        var envelope = Data([BLEControlKind.application])
-        envelope.append(sealed)
-        guard (try? outbox.enqueue(envelope, on: .control)) == true else {
+        guard (try? outbox.enqueue(Self.applicationEnvelope(sealed), on: .control)) == true else {
             throw BLEFlowError.sealedControlNotQueued
         }
     }
@@ -711,13 +674,14 @@ public struct BLEFlowEndpoint: Sendable {
         do {
             controlReassembler.expire(now: now)
             if dataReassembler.expire(now: now).contains(.data) { throw BLEFlowError.partialDataExpired }
-            if let flags = fragment.first, flags & 0x3F == BLEChannel.control.rawValue {
+            let channelBits = fragment.first.map { $0 & 0x3F }
+            if channelBits == BLEChannel.control.rawValue {
                 controlBytesReceived += UInt64(fragment.count)
             }
             // Data fragments go to the data reassembler; everything else, including empty
             // fragments and unknown channels, to the control one, which rejects them as before.
             let accepted: (BLEChannel, Data)?
-            if let flags = fragment.first, flags & 0x3F == BLEChannel.data.rawValue {
+            if channelBits == BLEChannel.data.rawValue {
                 accepted = try dataReassembler.accept(fragment, now: now)
             } else {
                 accepted = try controlReassembler.accept(fragment, now: now)
@@ -771,6 +735,14 @@ public struct BLEFlowEndpoint: Sendable {
         if reclaimable >= max(1, window / 4) || (unreadBytes == 0 && reclaimable > 0) {
             grantOwed = true
         }
+    }
+
+    /// `[BLEControlKind.application][message]`, allocated once at its final size.
+    private static func applicationEnvelope(_ message: Data) -> Data {
+        var envelope = Data(capacity: 1 + message.count)
+        envelope.append(BLEControlKind.application)
+        envelope.append(message)
+        return envelope
     }
 
     private mutating func append(_ message: Data, now: TimeInterval) {

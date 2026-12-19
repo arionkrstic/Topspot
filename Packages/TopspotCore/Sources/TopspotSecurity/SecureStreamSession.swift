@@ -100,7 +100,8 @@ public struct SecureStreamSession {
     /// gateway sends nothing before the client's key confirmation.
     public mutating func send(_ plaintext: Data) throws {
         guard case .established(var codec) = phase else { throw DataLinkError.notBound }
-        output.append(try codec.encode(plaintext))
+        // Sealed straight into `output`; on failure `output` and `phase` are unchanged.
+        try codec.encode(plaintext, appendingTo: &output)
         phase = .established(codec)
     }
 
@@ -139,10 +140,16 @@ public struct SecureStreamSession {
         case .failed:
             throw DataLinkError.wrongState
         case .established(var codec):
+            // `phase` is cleared while the codec decodes so that the codec's receive buffer has
+            // one owner: with the enum still holding a copy, appending to the buffer copied it
+            // whole on every read, O(n²) in a record split over many reads. A throw leaves the
+            // session failed either way (`receive`).
+            phase = .failed
             let records = try codec.decode(bytes)
             phase = .established(codec)
             return records
         case .responderAwaitingConfirmation(var codec):
+            phase = .failed // As above: one owner for the codec's buffer while it decodes.
             let records = try codec.decode(bytes)
             guard let first = records.first else {
                 phase = .responderAwaitingConfirmation(codec)
@@ -157,7 +164,7 @@ public struct SecureStreamSession {
             let link = try initiator.finish(message)
             var codec = SealedRecordCodec(link: link)
             // The key confirmation goes out before anything the app sends after `.ready`.
-            output.append(try codec.encode(DataLinkConfirmation.record))
+            try codec.encode(DataLinkConfirmation.record, appendingTo: &output)
             phase = .established(codec)
             return try passRemainder()
         case .responderAwaitingFirst(var responder):

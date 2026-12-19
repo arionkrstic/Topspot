@@ -113,16 +113,36 @@ public struct SealedRecordCodec {
     /// Splits plaintext into records no larger than the Noise limit.
     public mutating func encode(_ plaintext: Data) throws -> Data {
         var output = Data()
-        var offset = plaintext.startIndex
-        repeat {
-            let end = plaintext.index(offset, offsetBy: min(Self.maximumPlaintext, plaintext.endIndex - offset))
-            let sealed = try link.seal(Data(plaintext[offset..<end]))
-            output.append(UInt8(sealed.count >> 8))
-            output.append(UInt8(sealed.count & 0xFF))
-            output.append(sealed)
-            offset = end
-        } while offset < plaintext.endIndex
+        try encode(plaintext, appendingTo: &output)
         return output
+    }
+
+    /// `encode(_:)` appended to `output`, for a caller that keeps one outgoing buffer
+    /// (`SecureStreamSession`). Records are sealed in place: the buffer is sized once, each
+    /// plaintext chunk is a view of `plaintext`, and the length prefix is written in front of
+    /// the sealed bytes, so a record costs no intermediate `Data`. If it throws, `output` is
+    /// left exactly as it was.
+    mutating func encode(_ plaintext: Data, appendingTo output: inout Data) throws {
+        let mark = output.endIndex
+        let records = max(1, (plaintext.count + Self.maximumPlaintext - 1) / Self.maximumPlaintext)
+        output.reserveCapacity(output.count + plaintext.count + records * (2 + NoiseKK.tagLength))
+        do {
+            var offset = plaintext.startIndex
+            repeat {
+                let end = plaintext.index(offset, offsetBy: min(Self.maximumPlaintext, plaintext.endIndex - offset))
+                let lengthAt = output.endIndex
+                output.append(UInt8(0))
+                output.append(UInt8(0))
+                try link.seal(plaintext[offset..<end], appendingTo: &output)
+                let sealed = output.endIndex - lengthAt - 2
+                output[lengthAt] = UInt8(sealed >> 8)
+                output[lengthAt + 1] = UInt8(sealed & 0xFF)
+                offset = end
+            } while offset < plaintext.endIndex
+        } catch {
+            output.removeSubrange(mark..<output.endIndex)
+            throw error
+        }
     }
 
     /// Feeds received stream bytes; returns the plaintext of every complete record. The
@@ -139,19 +159,33 @@ public struct SealedRecordCodec {
         }
     }
 
+    /// Records are parsed in place behind a read index and opened from views of the input;
+    /// only the unparsed tail (less than one record) is kept, once per call. Each received
+    /// byte is therefore copied at most once into `buffer` and once out of it, instead of the
+    /// whole remainder being copied again after every record (O(n) per call, not O(n²)).
+    /// A read that starts on a record boundary is parsed straight from `bytes`.
     private mutating func decodeRecords(_ bytes: Data) throws -> [Data] {
         guard buffer.count + bytes.count <= maximumBuffered else { throw NoiseError.messageTooLarge }
-        buffer.append(bytes)
+        let fromBuffer = !buffer.isEmpty
+        if fromBuffer { buffer.append(bytes) }
+        let pending = fromBuffer ? buffer : bytes
+        var cursor = pending.startIndex
         var records: [Data] = []
-        while buffer.count >= 2 {
-            let start = buffer.startIndex
-            let length = Int(buffer[start]) << 8 | Int(buffer[start + 1])
+        while pending.endIndex - cursor >= 2 {
+            let length = Int(pending[cursor]) << 8 | Int(pending[cursor + 1])
             guard length >= 16 else { throw NoiseError.invalidMessage }
-            guard buffer.count >= 2 + length else { break }
-            let record = Data(buffer[(start + 2)..<(start + 2 + length)])
-            buffer = Data(buffer[(start + 2 + length)...])
-            records.append(try link.open(record))
+            guard pending.endIndex - cursor >= 2 + length else { break }
+            let next = cursor + 2 + length
+            records.append(try link.open(pending[(cursor + 2)..<next]))
+            cursor = next
         }
+        if cursor == pending.endIndex {
+            buffer = Data()
+        } else if cursor != pending.startIndex || !fromBuffer {
+            // A fresh copy of the tail alone: never retains the caller's buffer or parsed records.
+            buffer = Data(pending[cursor...])
+        }
+        // Otherwise nothing was parsed and `buffer` already holds exactly `pending`.
         return records
     }
 }

@@ -1,0 +1,188 @@
+import Foundation
+import TopspotCore
+import TopspotSecurity
+
+// topspot-bench: data-path throughput (P2.1, docs/PERFORMANCE.md). Not a test: it never runs in
+// `swift test`, asserts nothing about speed and needs no device. Run it optimised:
+//
+//     swift run -c release --package-path Packages/TopspotCore topspot-bench [seconds-per-case]
+//
+// Payloads are a fixed byte pattern, so every run moves the same bytes; only the keys are fresh
+// (`DeviceIdentity()`), which does not change the work per record. Each case runs for at least
+// `seconds-per-case` (default 0.25) after one untimed warm-up pass, checks that every byte
+// arrived, and prints one row. Numbers from a debug build are not meaningful.
+
+struct BenchFailure: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+let secondsPerCase: Double = {
+    let arguments = CommandLine.arguments.dropFirst()
+    guard let first = arguments.first else { return 0.25 }
+    guard let value = Double(first), value > 0, value <= 60 else {
+        FileHandle.standardError.write(Data("usage: topspot-bench [seconds-per-case, 0 < s <= 60]\n".utf8))
+        exit(2)
+    }
+    return value
+}()
+
+func pattern(_ count: Int, seed: Int = 0) -> Data {
+    Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ seed &* 7 &+ 11) })
+}
+
+func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+/// Runs `body` (one round, returning payload bytes and records moved) until the time budget is
+/// spent, after one untimed warm-up round. Returns totals and elapsed seconds.
+func run(_ body: () throws -> (bytes: Int, records: Int)) throws -> (bytes: Int, records: Int, seconds: Double) {
+    _ = try body()
+    var bytes = 0, records = 0
+    let start = now()
+    var elapsed = 0.0
+    repeat {
+        let round = try body()
+        bytes += round.bytes
+        records += round.records
+        elapsed = now() - start
+    } while elapsed < secondsPerCase
+    return (bytes, records, elapsed)
+}
+
+func pad(_ text: String, _ width: Int, right: Bool = false) -> String {
+    let fill = String(repeating: " ", count: max(0, width - text.count))
+    return right ? fill + text : text + fill
+}
+
+func row(_ name: String, _ parameter: String, _ result: (bytes: Int, records: Int, seconds: Double)) {
+    let recordsPerSecond = Double(result.records) / result.seconds
+    let megabytesPerSecond = Double(result.bytes) / result.seconds / 1_000_000
+    print(pad(name, 28) + pad(parameter, 12) + pad(String(result.records), 12, right: true)
+          + pad(String(format: "%.0f", recordsPerSecond), 14, right: true)
+          + pad(String(format: "%.2f", megabytesPerSecond), 12, right: true))
+}
+
+/// Both directions of one data link, from a real KK handshake.
+func linkPair() throws -> (client: NoiseTransport, gateway: NoiseTransport) {
+    let mac = DeviceIdentity(), phone = DeviceIdentity()
+    let sessionHash = pattern(32, seed: 3)
+    var initiator = try SecureDataInitiator(identity: mac, peerPublicKey: phone.publicKey,
+                                            sessionHash: sessionHash, transport: .peerWiFi)
+    var responder = try SecureDataResponder(identity: phone, clientPublicKey: mac.publicKey,
+                                            sessionHash: sessionHash, armed: .peerWiFi)
+    let (reply, gateway) = try responder.accept(try initiator.start())
+    return (try initiator.finish(reply), gateway)
+}
+
+/// SealedRecordCodec: encode on one end, decode on the other, one record per round.
+func codecCase(size: Int) throws {
+    let (client, gateway) = try linkPair()
+    var encoder = SealedRecordCodec(link: client)
+    var decoder = SealedRecordCodec(link: gateway)
+    let payload = pattern(size)
+    let result = try run {
+        let records = try decoder.decode(try encoder.encode(payload))
+        guard records.count == 1, records[0].count == size else { throw BenchFailure("codec lost bytes") }
+        return (size, 1)
+    }
+    row("codec encode+decode", "\(size) B", result)
+}
+
+/// SecureStreamSession end to end: handshake once, then send and receive `size` bytes per
+/// round, delivered in reads of `readSize` bytes (0: the whole output in one read).
+func streamCase(size: Int, readSize: Int) throws {
+    let mac = DeviceIdentity(), phone = DeviceIdentity()
+    let sessionHash = pattern(32, seed: 5)
+    var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey,
+                                         sessionHash: sessionHash, transport: .usb)
+    var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey,
+                                          sessionHash: sessionHash, armed: .usb)
+    _ = try gateway.receive(client.takeOutput())
+    _ = try client.receive(gateway.takeOutput())
+    _ = try gateway.receive(client.takeOutput())
+    guard client.isEstablished, gateway.isEstablished else { throw BenchFailure("stream handshake") }
+    let payload = pattern(size, seed: 1)
+    let records = (size + SealedRecordCodec.maximumPlaintext - 1) / SealedRecordCodec.maximumPlaintext
+    let result = try run {
+        try client.send(payload)
+        let wire = client.takeOutput()
+        var received = 0
+        if readSize == 0 {
+            for record in try gateway.receive(wire) { received += record.count }
+        } else {
+            var offset = wire.startIndex
+            while offset < wire.endIndex {
+                let end = min(offset + readSize, wire.endIndex)
+                for record in try gateway.receive(wire[offset..<end]) { received += record.count }
+                offset = end
+            }
+        }
+        guard received == size else { throw BenchFailure("stream lost bytes") }
+        return (size, records)
+    }
+    row("stream send+receive", "\(size)/\(readSize == 0 ? "all" : String(readSize))", result)
+}
+
+/// BLEFragmenter + BLEReassembler: one 4 KiB data message per round at a write length.
+func framingCase(writeLength: Int) throws {
+    let message = pattern(4096, seed: 2)
+    var reassembler = BLEReassembler()
+    var messageID: UInt8 = 0
+    let result = try run {
+        let fragments = try BLEFragmenter.fragments(of: message, channel: .data, messageID: messageID,
+                                                    maximumWriteLength: writeLength)
+        messageID &+= 1
+        var delivered: Data?
+        for fragment in fragments {
+            if case let (_, complete)? = try reassembler.accept(fragment, now: 0) { delivered = complete }
+        }
+        guard delivered?.count == message.count else { throw BenchFailure("framing lost bytes") }
+        return (message.count, fragments.count)
+    }
+    row("ble fragment+reassemble", "w=\(writeLength)", result)
+}
+
+/// BLEFlowEndpoint pair (plaintext credit, default bounds): 4 KiB data messages from one end,
+/// read at once on the other, grants flowing back. Rows count fragments as records.
+func flowCase(writeLength: Int) throws {
+    var sender = BLEFlowEndpoint(maximumWriteLength: writeLength, creditMode: .plaintext)
+    var receiver = BLEFlowEndpoint(maximumWriteLength: writeLength, creditMode: .plaintext)
+    let message = pattern(sender.configuration.maximumDataMessageLength, seed: 4)
+    let result = try run {
+        var queued = 0
+        while try sender.enqueueData(message, now: 0) { queued += message.count }
+        var delivered = 0, fragments = 0
+        var moved = true
+        while moved {
+            moved = false
+            while let fragment = sender.nextFragment() {
+                moved = true
+                fragments += 1
+                _ = try receiver.receive(fragment, now: 0)
+                while let data = receiver.readData() { delivered += data.count }
+            }
+            while let fragment = receiver.nextFragment() {
+                moved = true
+                _ = try sender.receive(fragment, now: 0)
+            }
+        }
+        guard delivered == queued else { throw BenchFailure("flow lost bytes") }
+        return (delivered, fragments)
+    }
+    row("ble flow send+receive", "w=\(writeLength)", result)
+}
+
+do {
+    print("topspot-bench · \(String(format: "%.2f", secondsPerCase)) s per case · records/s counts sealed records or BLE fragments")
+    print(pad("case", 28) + pad("size", 12) + pad("records", 12, right: true)
+          + pad("records/s", 14, right: true) + pad("MB/s", 12, right: true))
+    for size in [64, 1024, 16 * 1024, SealedRecordCodec.maximumPlaintext] { try codecCase(size: size) }
+    for (size, read) in [(1024, 0), (64 * 1024, 0), (64 * 1024, 1448), (256 * 1024, 16 * 1024)] {
+        try streamCase(size: size, readSize: read)
+    }
+    for length in [20, 185, 512] { try framingCase(writeLength: length) }
+    for length in [20, 185, 512] { try flowCase(writeLength: length) }
+} catch {
+    FileHandle.standardError.write(Data("topspot-bench failed: \(error)\n".utf8))
+    exit(1)
+}

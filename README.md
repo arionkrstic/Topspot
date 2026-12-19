@@ -140,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — Made the data path faster in logic: removed three places where cost grew with the square of message size (Bluetooth reassembly, stream receive buffering and record decoding), replaced an O(n) queue pop with O(1), and sealed and opened records without intermediate copies, with wire formats and every check unchanged. Added topspot-bench to measure throughput; no numbers yet. Written by a parallel worker; CI result in the next record.
+
 - 2026-12-19 · Q1 — Simplified the trace, recovery, transport and pairing code: those sources went from 5,136 to 5,006 lines with formats and behaviour unchanged, plus a new test pinning which transports each mode allows. Written by a parallel worker; CI result in the next record.
 
 - 2026-12-19 · S1 — The iPhone's inherited SOCKS server now keeps sites, addresses, ports and DNS servers out of every log line in Topspot, and never sends a local DNS lookup to a public resolver (it refuses cleanly if the iPhone has no DNS server). Passthrough's defaults are unchanged. Also fixed a crash in waiting: neither Topspot app set the PassthroughID key that inherited code needs at startup. Not compiled yet.

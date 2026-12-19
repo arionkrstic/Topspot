@@ -18,6 +18,8 @@ let package = Package(
         .library(name: "TopspotNetwork", targets: ["TopspotNetwork"]),
         // Offline W2 trace analysis on the Mac or Linux; see evidence/tools.md.
         .executable(name: "topspot-trace", targets: ["topspot-trace"]),
+        // Data-path throughput, run by hand in release; see docs/PERFORMANCE.md. Never part of `swift test`.
+        .executable(name: "topspot-bench", targets: ["topspot-bench"]),
     ],
     dependencies: [
         // Apple's swift-crypto, Apache-2.0. Approved 2026-12-19; see docs/UPSTREAM.md.
@@ -29,6 +31,7 @@ let package = Package(
         .target(name: "TopspotSecurity", dependencies: ["TopspotCore", .product(name: "Crypto", package: "swift-crypto")]),
         .target(name: "TopspotNetwork", dependencies: ["TopspotCore", "TopspotSecurity"]),
         .executableTarget(name: "topspot-trace", dependencies: ["TopspotCore"]),
+        .executableTarget(name: "topspot-bench", dependencies: ["TopspotCore", "TopspotSecurity"]),
         .testTarget(name: "TopspotCoreTests", dependencies: ["TopspotCore"]),
         .testTarget(name: "TopspotSecurityTests", dependencies: [
             "TopspotCore",
