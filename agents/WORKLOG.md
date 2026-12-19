@@ -769,3 +769,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Portable source-linked Swift fixtures covered three transports, absent cellular, reconnect and store read/write failures. Both iOS Simulator and generic iPhone SDK builds passed unsigned on Xcode 27.2. No radio, device Keychain or restoration-on-lock claim.
 - Blockers: App is not installed or signed. Late restoration and pairing-ledger follow-ups remain distinct.
 - Next: On signed authorized hardware verify explicit start and foreground pairing, then W1 controlled relay. Revert this commit if startup gating shows a regression.
+
+## 2026-12-19 · W1.1 · Mac client · feature/topspot-continuation · active
+- Work: Guard the actual discovery handler after cancel. Stop access before deleting a saved pairing; keep a failed removal visible, blocked for this run and explicitly retryable. Preserve unrelated peer attempts.
+- Evidence: Synthetic actual-handler checks passed ten discovery/refusal cases and locked-store removal, retry, and unrelated-peer checks. Final unsigned Xcode 27.2 Mac build and actual loopback fixture passed.
+- Blockers: No physical BLE or Keychain failure test. In-process block is not a durable removal.
+- Next: After owner authorization, verify both devices agree after enrolling a fresh test pairing and ensure removal drops active data. Revert this commit to roll back.

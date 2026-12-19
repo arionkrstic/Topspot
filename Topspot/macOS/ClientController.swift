@@ -27,6 +27,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     @Published private(set) var status: SessionStatus = .stopped
     @Published private(set) var mode: DataMode = .auto
     @Published private(set) var pairedPhones: [PeerID] = []
+    // Failed durable removals stay visible for an explicit retry, never as usable phones.
+    @Published private(set) var pendingRemovals: Set<PeerID> = []
+    var availablePhones: [PeerID] { pairedPhones.filter { !pendingRemovals.contains($0) } }
     @Published var selectedPhone: PeerID?
     /// The iPhone this session was started with. The picker can change mid-session, so
     /// control and data events use this, never `selectedPhone`.
@@ -86,6 +89,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private let usb = USBLink()
     @Published private(set) var usbNote: String?
     private let muxQueue = DispatchQueue(label: "topspot.mux")
+    private var confirmingPhone: PeerID?
     private var pairing: (initiator: PairingInitiator, confirmation: PairingConfirmation?)?
     /// True from Pair an iPhone… until the pairing ends, times out or is cancelled. Published so
     /// the menu can offer Cancel (R1).
@@ -156,7 +160,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private func makeDriver(pairedPeers: Set<PeerID>) -> SessionDriver<SystemRandomSource> {
         var configuration = SessionConfiguration()
         configuration.recovery = Self.recovery  // heartbeat, BLE trigger and the trace label
-        let machine = SessionMachine<SystemRandomSource>(pairedPeers: pairedPeers, localTransports: [.bluetooth, .peerWiFi, .usb],
+        let machine = SessionMachine<SystemRandomSource>(pairedPeers: pairedPeers.subtracting(pendingRemovals), localTransports: [.bluetooth, .peerWiFi, .usb],
                                                          mode: mode, configuration: configuration)
         let driver = SessionDriver(machine: machine, random: SystemRandomSource(), control: self, data: self, scheduler: self,
                                    clock: { ProcessInfo.processInfo.systemUptime })
@@ -178,7 +182,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     // MARK: User actions
 
     func connect() {
-        guard let phone = selectedPhone else { return }
+        guard let phone = selectedPhone, availablePhones.contains(phone) else { return }
         // R1: Connect during pairing ends the pairing first, so the next link starts control,
         // not a pairing exchange.
         cancelPairing()
@@ -366,29 +370,29 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         confirm { $0.userAnswered(codesMatch: matches, now: now) }
     }
 
-    /// Removes a paired iPhone (the menu's Remove…, after the user confirms).
+    /// The user confirmed Remove. End local access before touching storage, even if the
+    /// Keychain is locked. Only its successful deletion is durable across process restarts.
     func revoke(_ phone: PeerID) {
-        // N1.5: nothing was removed, so say so rather than hide a pairing that still works.
-        guard (try? store.revoke(phone)) != nil else {
-            pairingMessage = "Topspot couldn't remove that iPhone. Try again."
-            return
-        }
-        record(.lifecycle("pairingRevoked"))
+        guard pairedPhones.contains(phone) else { return }
+        pendingRemovals.insert(phone)
         lastAuthenticated[phone] = nil
-        // N1.5: a session with the removed iPhone ends as Disconnect ends one, so its data
-        // links, mux, proxy, sampling and keep-awake stop too, not only BLE control (gap 7).
-        if phone == sessionPhone, driver.machine.isStarted { disconnect() }
-        knownGateway = nil
-        driver.post(.peerRevoked(phone))
-        // A live session with the removed iPhone ends now, not at the next reconnect (gap 7).
-        let remaining = ((try? store.pairedKeys()) ?? []).filter { DeviceIdentity.peerID(for: $0) != phone }
-        if case .ended? = secure?.replaceAllowedKeys(remaining) {
-            disconnect()
+        if confirmingPhone == phone { cancelPairing() }
+        // A single control initiator belongs to exactly one phone. Removing an unrelated
+        // phone must not tear down a working link, even if its Keychain read would fail.
+        let ownsControl = secure?.peer == phone
+        if ownsControl { _ = secure?.replaceAllowedKeys([]) }
+        if ownsControl || driver.machine.target == phone || (!pairingMode && sessionPhone == phone) {
+            disconnect()  // includes active data, mux, proxy, sampler and sleep assertion
             disconnectControl()
         }
+        driver.post(.peerRevoked(phone))
         if sessionPhone == phone { sessionPhone = nil }
+        if selectedPhone == phone { selectedPhone = availablePhones.first }
+        // Leave its retry row and process-local block intact when persistence fails.
+        guard (try? store.revoke(phone)) != nil else { return }
         pairedPhones.removeAll { $0 == phone }
-        if selectedPhone == phone { selectedPhone = pairedPhones.first }
+        pendingRemovals.remove(phone)
+        record(.lifecycle("pairingRevoked"))
     }
 
     // MARK: Bluetooth
@@ -523,7 +527,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// A peripheral advertising the Topspot service. Identity is proven by Noise (or pairing),
     /// never by the advertisement: this only chooses which peripheral to try first.
     private func discovered(_ device: UUID) {
-        guard gatewayDevice == nil else { return }
+        // A discovery already queued when a scan stopped must not reconnect an idle Mac.
+        guard gatewayDevice == nil, pairingMode || driver.machine.controlConnecting else { return }
         if pairingMode {
             // R2: an iPhone that just refused this pairing is skipped for a while.
             if let until = pairingRefusals[device], now < until { return }
@@ -600,7 +605,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     }
 
     func authenticate(_ peer: PeerID) {
-        guard let key = try? store.publicKey(for: peer),
+        guard !pendingRemovals.contains(peer), let key = try? store.publicKey(for: peer),
               var link = try? SecureControlInitiator(identity: identity, peerPublicKey: key),
               let first = try? link.start() else { return driver.post(.peerAuthenticationFailed(peer)) }
         secure = link
@@ -663,7 +668,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     // MARK: DataPathAdapter
 
     func openData(_ kind: TransportKind) {
-        guard let sessionHash = secure?.sessionHash, let phone = sessionPhone,
+        guard let sessionHash = secure?.sessionHash, let phone = sessionPhone, !pendingRemovals.contains(phone),
               let key = try? store.publicKey(for: phone) else { return driver.post(.dataFailed(kind)) }
         switch kind {
         case .peerWiFi:
@@ -929,6 +934,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 return endPairing("Pairing failed.")
             }
             let (reveal, outcome) = result
+            let phone = DeviceIdentity.peerID(for: outcome.remoteStatic)
+            guard !pendingRemovals.contains(phone) else {
+                sendPairing(.abort)
+                return endPairing("Finish removing this iPhone before pairing with it again.")
+            }
+            confirmingPhone = phone
             current.confirmation = PairingConfirmation(outcome: outcome, now: now, timeout: Self.pairingTimeout)
             pairing = current
             // R1: nothing else calls the confirmation's tick; its deadline runs from here.
@@ -954,13 +965,18 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             case .sendConfirmation(let tag):
                 sendPairing(.confirm(tag))
             case .store(let remoteStatic):
+                let peer = DeviceIdentity.peerID(for: remoteStatic)
+                guard !pendingRemovals.contains(peer) else {
+                    sendPairing(.abort)
+                    endPairing("Finish removing this iPhone before pairing with it again.")
+                    continue
+                }
                 // As on the iPhone: a pairing the Keychain refused is not kept or used.
                 guard (try? store.addPaired(publicKey: remoteStatic)) != nil else {
                     sendPairing(.abort)
                     endPairing("Pairing could not be saved on this Mac. Nothing was paired.")
                     continue
                 }
-                let peer = DeviceIdentity.peerID(for: remoteStatic)
                 if !pairedPhones.contains(peer) { pairedPhones.append(peer) }
                 selectedPhone = peer
                 // Rebuild the authorized peer set, not the live connection. CoreBluetooth
@@ -982,6 +998,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     ///   when the BLE flow itself failed.
     private func endPairing(_ message: String?, flush: Bool = true) {
         pairingMode = false
+        confirmingPhone = nil
         pairingGeneration &+= 1
         pairingDeadlineToken &+= 1
         pairingRefusals = [:]

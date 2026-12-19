@@ -59,24 +59,36 @@ struct MenuView: View {
             if client.pairedPhones.isEmpty {
                 Button("Pair an iPhone…") { client.startPairing() }
             } else {
-                Picker("iPhone", selection: $client.selectedPhone) {
-                    ForEach(client.pairedPhones, id: \.self) { phone in
-                        Text(Self.phoneName(phone)).tag(Optional(phone))
+                if !client.availablePhones.isEmpty {
+                    Picker("iPhone", selection: $client.selectedPhone) {
+                        ForEach(client.availablePhones, id: \.self) { phone in
+                            Text(Self.phoneName(phone)).tag(Optional(phone))
+                        }
                     }
                 }
-                // N1.5: each paired iPhone can be removed here, after a confirmation.
                 ForEach(client.pairedPhones, id: \.self) { phone in
-                    HStack {
-                        Text(Self.phoneName(phone)).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Remove…") { phoneToRemove = phone }
-                            .controlSize(.small)
-                            .accessibilityLabel("Remove " + Self.phoneName(phone))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(Self.phoneName(phone)).font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            if client.pendingRemovals.contains(phone) {
+                                Button("Retry removal") { client.revoke(phone) }.controlSize(.small)
+                            } else {
+                                Button("Remove…") { phoneToRemove = phone }
+                                    .controlSize(.small)
+                                    .accessibilityLabel("Remove " + Self.phoneName(phone))
+                            }
+                        }
+                        if client.pendingRemovals.contains(phone) {
+                            Text("Blocked until Topspot quits. Keychain removal failed; unlock your Mac and retry.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 HStack {
                     if client.status == .stopped || StatusPresentation(client.status).tone == .problem {
                         Button("Connect") { client.connect() }.keyboardShortcut(.defaultAction)
+                            .disabled(client.selectedPhone == nil)
                     } else {
                         Button("Disconnect") { client.disconnect() }
                     }

@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1.1 — Canceled Mac discovery no longer reconnects late; removal stops local access even if secure storage is unavailable.
+
 - 2026-12-19 · I1.1 — Aligned phone status with confirmed cellular availability and blocked sharing when the device identity cannot be loaded safely.
 
 - 2026-12-19 · W1.1 — Preserved current Bluetooth availability and selected mode after pairing; blocked startup on unavailable persistent identity.
