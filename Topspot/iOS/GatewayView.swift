@@ -59,7 +59,7 @@ struct GatewayView: View {
         Section {
             LabeledContent("Status", value: describe(gateway.status))
             LabeledContent("Mac", value: clientText)
-            LabeledContent("Data link", value: gateway.activeTransport.map(Self.title) ?? "None")
+            LabeledContent("Data link", value: gateway.activeTransport.map(GatewayActivity.title) ?? "None")
             LabeledContent("Bluetooth control", value: bluetoothText)
             LabeledContent("Cellular", value: gateway.cellularAvailable ? "Available" : "Unavailable")
             if gateway.running {
@@ -183,11 +183,6 @@ struct GatewayView: View {
         case .serving(_, let kind): return "Sharing over " + StatusPresentation.name(kind)
         case .controlRecovering: return "Reconnecting Bluetooth"
         }
-    }
-
-    static func title(_ kind: TransportKind) -> String {
-        let name = StatusPresentation.name(kind)
-        return name.prefix(1).uppercased() + name.dropFirst()
     }
 
     static func label(_ client: PeerID) -> String { "Mac " + String(client.raw.prefix(6)) }

@@ -70,11 +70,14 @@ final class GatewayActivity {
         }
     }
 
+    /// A transport's name for a title or the Live Activity: "Peer-to-peer Wi-Fi", "Bluetooth", "USB".
+    static func title(_ kind: TransportKind) -> String {
+        let name = StatusPresentation.name(kind)
+        return name.prefix(1).uppercased() + name.dropFirst()
+    }
+
     private static func content(_ summary: GatewaySummary) -> GatewayActivityAttributes.ContentState {
-        let transport = summary.transport.map { kind in
-            let name = StatusPresentation.name(kind)
-            return name.prefix(1).uppercased() + name.dropFirst()
-        } ?? "None"
+        let transport = summary.transport.map(title) ?? "None"
         let health: String
         switch summary.health {
         case .serving: health = "Serving"

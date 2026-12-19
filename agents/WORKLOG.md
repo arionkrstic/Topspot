@@ -391,3 +391,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: wc -l BLE 2014 to 1952 (adapters 837 to 632, plus 168 in BLELinkCore); network 1143 to 1097. No test file changed. TopspotBluetooth and TopspotNetwork are Apple-only and uncompiled; BLEFlow, BLEFraming, PeerCandidates and PathClassifier run in CI; result in the next record.
 - Blockers: Apple build of BLELinkCore (double-optional patterns, implicit self) and the generic PendingLinks.
 - Next: Integrator runs CI; first Xcode build checks these files first.
+
+## 2026-12-19 · P2 · Claude worker AK · claude/topspot-foundation-yctv24 · active
+- Work: Parallel worker AK simplified the apps (P2.3). Shared helpers in Topspot/Shared: RecordByteStream(link:) and forBluetoothSession (keeps the only-the-current-stream check), SealedBacklog (same 1 MiB bound, running byte count instead of summing the queue per append and sample), WakeTimer (one pending wake, 1 ms margin), RecoverySettings.forThisBuild, BLEFlowTraceGate.recommended and MuxSession.socksPort (the 7890 port was defined twice). DeviceConditions uses ObserverTokens; the capitalised transport name lives in GatewayActivity.title; local helpers in each controller. Security checks, trace events, strings and timers are meant to be unchanged; docs/SIMPLIFY.md lists each change with call sites. The integrator noted in docs/POWER.md that WakeTimer now holds the single wake.
+- Evidence: wc -l under Topspot/ 3533 to 3523; ClientController 962 to 921, GatewayController 1071 to 1020, with +64 and +30 in shared helpers. Nothing compiled (no Apple SDK); every public package API the apps call was checked by grep.
+- Blockers: First Xcode build; likely compile questions are generic closure inference in forBluetoothSession, implicit self in non-escaping closures and static stored properties in extensions of package types.
+- Next: xcodegen generate and build both apps on a Mac, fixing the shared helpers first.

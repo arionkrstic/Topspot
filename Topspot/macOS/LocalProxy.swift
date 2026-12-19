@@ -16,7 +16,6 @@ import PassthroughCore
 /// Status: not yet compiled on an Apple SDK.
 final class LocalProxy {
     static let defaultPort: UInt16 = 17890
-    static let gatewaySOCKSPort: UInt16 = 7890
 
     /// A consistent snapshot of the proxy's traffic.
     struct Counters: Equatable {
@@ -91,7 +90,7 @@ final class LocalProxy {
         // No mux means no authenticated data link: refuse rather than queue.
         guard let mux, !mux.isClosed else { connection.cancel(); return }
         let client = ConnectionStream(connection, queue: queue)
-        let remote = mux.open(port: Self.gatewaySOCKSPort)
+        let remote = mux.open(port: MuxSession.socksPort)
         var key: ObjectIdentifier?
         let splice = Splice(client, remote, queue: queue, onBytes: { [weak self] up, count in
             let bytes = UInt64(max(0, count))

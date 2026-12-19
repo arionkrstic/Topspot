@@ -15,7 +15,7 @@ final class DeviceConditions: ObservableObject {
     @Published private(set) var batteryLevel: Float?
     @Published private(set) var batteryState: UIDevice.BatteryState = .unknown
 
-    private let observers = ConditionObservers()
+    private let observers = ObserverTokens()
 
     /// Nonisolated so a view can create it in a `@StateObject` initializer.
     nonisolated init() {}
@@ -56,18 +56,5 @@ final class DeviceConditions: ObservableObject {
         let device = UIDevice.current
         batteryState = device.batteryState
         batteryLevel = device.batteryLevel >= 0 ? device.batteryLevel : nil
-    }
-}
-
-/// Removes its observers when released, so no isolated state is touched from `deinit`.
-private final class ConditionObservers {
-    private var tokens: [NSObjectProtocol] = []
-
-    var isEmpty: Bool { tokens.isEmpty }
-
-    func add(_ token: NSObjectProtocol) { tokens.append(token) }
-
-    deinit {
-        tokens.forEach { NotificationCenter.default.removeObserver($0) }
     }
 }

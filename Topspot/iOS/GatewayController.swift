@@ -91,10 +91,9 @@ final class GatewayController: ObservableObject {
     private let activity = GatewayActivity()
     private var meter = TrafficMeter(windowSize: 2)
     private var sampler: Timer?
-    /// T1.4: BLE flow counters are traced at most this often while they change
-    /// (evidence/B2.2-ble-procedure.md recommends 2 s).
-    private static let bleFlowTraceInterval: TimeInterval = 2
-    private var bleFlowGate = BLEFlowTraceGate(interval: GatewayController.bleFlowTraceInterval)
+    private var bleFlowGate = BLEFlowTraceGate.recommended
+    /// Sealed BLE data waiting for room in the flow controller (bounded; see `SealedBacklog`).
+    private let bluetoothBacklog = SealedBacklog()
     private var pairing: (responder: PairingResponder, confirmation: PairingConfirmation?)?
     /// Counts pairing exchanges, so a timeout scheduled for one never ends a later one.
     private var pairingAttempt = 0
@@ -118,21 +117,14 @@ final class GatewayController: ObservableObject {
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     /// The single pending machine wake (P2.2) and the current sampler period.
-    private var pendingWake: DispatchWorkItem?
+    private let wake = WakeTimer()
     private var samplerInterval: TimeInterval = 1
     /// Wall-clock seconds for the pairing window and its persisted ledger (gap 4): uptime
     /// restarts at boot, so a lockout measured in uptime would end early after a restart.
     private var wallClock: TimeInterval { Date().timeIntervalSince1970 }
 
-    /// W2.3 recovery switches, from a debug-only setting (docs/RECOVERY.md). Release builds
-    /// always run the control, which is today's behaviour.
-    static let recovery: RecoverySettings = {
-        #if DEBUG
-        return RecoverySettings.fromDebugSetting(UserDefaults.standard.string(forKey: RecoverySettings.debugSettingKey))
-        #else
-        return .control
-        #endif
-    }()
+    /// W2.3 recovery switches (`RecoverySettings.forThisBuild`): the control in release builds.
+    static let recovery = RecoverySettings.forThisBuild
 
     init(store: DeviceStore = KeychainDeviceStore(service: (Bundle.main.bundleIdentifier ?? "topspot") + ".keys")) {
         self.store = store
@@ -231,11 +223,7 @@ final class GatewayController: ObservableObject {
     }
 
     func answerPairingCode(matches: Bool) {
-        guard var current = pairing, var confirmation = current.confirmation else { return }
-        let actions = confirmation.userAnswered(codesMatch: matches, now: now)
-        current.confirmation = confirmation
-        pairing = current
-        perform(actions)
+        confirm { $0.userAnswered(codesMatch: matches, now: now) }
     }
 
     /// Removes a Mac: its stored key, any live or held session, its data links and its mux.
@@ -245,11 +233,7 @@ final class GatewayController: ObservableObject {
         // Live access ends even if the Keychain refused, and the machine no longer
         // accepts this Mac for the rest of this run.
         // Replacing the responder's keys ends a live session with this Mac at once (gap 7).
-        let allowed = ((try? store.pairedKeys()) ?? []).filter {
-            let peer = DeviceIdentity.peerID(for: $0)
-            return peer != client && gateway.pairedClients.contains(peer)
-        }
-        let wasControlPeer = secure?.replaceAllowedKeys(allowed) == .ended(client)
+        let wasControlPeer = secure?.replaceAllowedKeys(allowedKeys(excluding: client)) == .ended(client)
         let wasCurrentClient = gateway.client == client
         apply(gateway.handle(.clientRevoked(client), now: now))
         if muxOwner == client { endMux() }
@@ -314,10 +298,7 @@ final class GatewayController: ObservableObject {
             // the grace then covers only a data link that is really still up (peer Wi-Fi
             // or USB), and BLE's stream, backlog and arm do not linger through it. With
             // BLE active and nothing else, the machine ends the session at once.
-            if self.hasPath(.bluetooth) {
-                self.close(.bluetooth)
-                self.apply(self.gateway.handle(.dataLinkClosed(.bluetooth), now: self.now))
-            }
+            if self.hasPath(.bluetooth) { self.closeAndReport(.bluetooth) }
             // A radio loss keeps the machine's bounded grace for live data.
             self.apply(self.gateway.handle(.controlLost, now: self.now))
         }
@@ -340,10 +321,16 @@ final class GatewayController: ObservableObject {
         return sealed
     }
 
+    /// Stored keys of Macs the machine still takes as paired (none revoked in this run), less `removed`.
+    private func allowedKeys(excluding removed: PeerID? = nil) -> [Data] {
+        ((try? store.pairedKeys()) ?? []).filter {
+            let peer = DeviceIdentity.peerID(for: $0)
+            return peer != removed && gateway.pairedClients.contains(peer)
+        }
+    }
+
     private func beginControlSession() {
-        let paired = (try? store.pairedKeys()) ?? []
-        let allowed = paired.filter { gateway.pairedClients.contains(DeviceIdentity.peerID(for: $0)) }
-        secure = SecureControlResponder(identity: identity, pairedPublicKeys: allowed)
+        secure = SecureControlResponder(identity: identity, pairedPublicKeys: allowedKeys())
         controlProven = false
         apply(gateway.handle(.controlConnected, now: now))
     }
@@ -406,10 +393,7 @@ final class GatewayController: ObservableObject {
         if pairing != nil { endPairing("Pairing failed.", failed: true) }
         record(.status(.offline(.controlLost)))
         // The control failure is the cause; the links are not recorded as failed.
-        for kind in TransportKind.allCases where hasPath(kind) {
-            close(kind)
-            apply(gateway.handle(.dataLinkClosed(kind), now: now))
-        }
+        for kind in TransportKind.allCases where hasPath(kind) { closeAndReport(kind) }
         apply(gateway.handle(.controlLost, now: now))
         endMux()
         // B2.4: the loss is reported above, so the peripheral must not report it again.
@@ -432,10 +416,7 @@ final class GatewayController: ObservableObject {
         secure = nil
         controlProven = false
         if pairing != nil { endPairing("The Mac disconnected.", failed: true) }
-        if hasPath(.bluetooth) {
-            close(.bluetooth)
-            apply(gateway.handle(.dataLinkClosed(.bluetooth), now: now))
-        }
+        if hasPath(.bluetooth) { closeAndReport(.bluetooth) }
         bleData = nil
         peripheral.markClientLossReported()
         bluetoothCentral = nil
@@ -518,8 +499,7 @@ final class GatewayController: ObservableObject {
             case .wake(let time):
                 // P2.2: the gateway's latest request is always its earliest deadline, so a new
                 // wake replaces the pending one.
-                pendingWake?.cancel()
-                let item = DispatchWorkItem { [weak self] in
+                wake.schedule(at: time, now: now) { [weak self] in
                     guard let self else { return }
                     let missed = self.gateway.dataSetupTimeouts
                     let unauthenticated = self.gateway.authenticationTimeouts
@@ -532,8 +512,6 @@ final class GatewayController: ObservableObject {
                     }
                     self.apply(effects)
                 }
-                pendingWake = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + max(0, time - now) + 0.001, execute: item)
             }
         }
         // A mux carries one client's streams; any change of client, or the end of the
@@ -573,11 +551,18 @@ final class GatewayController: ObservableObject {
         stopSampling()
         bleFlowGate.reset()
         meter.record(socks.counter.snapshot())
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.sample() }
-        timer.tolerance = 0.25
+        startSampler(every: 1)
+    }
+
+    /// P2.2: a repeating sampler at `interval`, replacing any earlier one. Tolerance stays at or
+    /// below 0.5 s so an idle reading stays inside the gateway's 5 s gap rule.
+    private func startSampler(every interval: TimeInterval) {
+        sampler?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.sample() }
+        timer.tolerance = interval > 1 ? 0.5 : 0.25
         RunLoop.main.add(timer, forMode: .common)
         sampler = timer
-        samplerInterval = 1
+        samplerInterval = interval
     }
 
     private func stopSampling() {
@@ -595,17 +580,9 @@ final class GatewayController: ObservableObject {
         // T1.4: cumulative BLE flow counters, only when they changed (BLEFlowTraceGate).
         let flowSample = BLEFlowSample(peripheral.flowMetrics)
         if bleFlowGate.shouldRecord(flowSample, now: now) { record(.bleFlow(flowSample)) }
-        // P2.2: read every 4 s while the gateway is idle or no report can go out. Tolerance stays
-        // at or below 0.5 s so an idle reading stays inside the gateway's 5 s gap rule.
+        // P2.2: read every 4 s while the gateway is idle or no report can go out.
         let next = gateway.recommendedSampleInterval
-        if next != samplerInterval, sampler != nil {
-            sampler?.invalidate()
-            let timer = Timer(timeInterval: next, repeats: true) { [weak self] _ in self?.sample() }
-            timer.tolerance = next > 1 ? 0.5 : 0.25
-            RunLoop.main.add(timer, forMode: .common)
-            sampler = timer
-            samplerInterval = next
-        }
+        if next != samplerInterval, sampler != nil { startSampler(every: next) }
     }
 
     /// Reports what only the gateway sees (D18): cumulative bytes from the Internet and the
@@ -617,7 +594,7 @@ final class GatewayController: ObservableObject {
         var oldest: TimeInterval = 0
         if gateway.active == .bluetooth {
             let flow = peripheral.flowMetrics
-            queued = flow.queuedDataBytes + bluetoothBacklog.reduce(0) { $0 + $1.count }
+            queued = flow.queuedDataBytes + bluetoothBacklog.byteCount
             oldest = flow.oldestQueuedAge
         }
         // Peer Wi-Fi and USB socket buffers are not visible here, so their queue reads as empty.
@@ -640,9 +617,7 @@ final class GatewayController: ObservableObject {
             // The dialer tries every advertisement carrying the session tag until one completes
             // the bound handshake, so a copied advertisement cannot block peer Wi-Fi.
             dialer.onBound = { [weak self] link in self?.adopt(link, kind: .peerWiFi) }
-            dialer.onAttemptFailed = { [weak self] _, observed in
-                if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) }
-            }
+            dialer.onAttemptFailed = { [weak self] _, observed in if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) } }
             dialer.onExhausted = { [weak self] _ in self?.linkFailed(.peerWiFi) }
             let identity = self.identity
             dialer.start(sessionHash: sessionHash) {
@@ -652,9 +627,7 @@ final class GatewayController: ObservableObject {
             // Up to four loopback handshakes at once; the first whose key confirmation opens
             // binds (S1.4), so another app's stalled connection cannot hold the USB slot.
             usbListener.onBound = { [weak self] link in self?.adopt(link, kind: .usb) }
-            usbListener.onAttemptFailed = { [weak self] _, observed in
-                if let observed { self?.record(.pathObserved(observed, for: .usb)) }
-            }
+            usbListener.onAttemptFailed = { [weak self] _, observed in if let observed { self?.record(.pathObserved(observed, for: .usb)) } }
             // A listener that fails before any link bound leaves the arm with nothing to bind.
             usbListener.onFailure = { [weak self] _ in
                 guard let self, self.dataLinks[.usb] == nil else { return }
@@ -668,9 +641,7 @@ final class GatewayController: ObservableObject {
                 }
             } catch {
                 record(.lifecycle("listenerFailed"))
-                record(.dataLinkFailed(.usb))
-                close(.usb)
-                apply(gateway.handle(.dataLinkClosed(.usb), now: now))
+                linkFailed(.usb)
             }
         case .bluetooth:
             // There is only one BLE data session: a new arm replaces any earlier one (a Mac
@@ -693,24 +664,11 @@ final class GatewayController: ObservableObject {
             bleData = session
             bluetoothArm &+= 1
             let generation = bluetoothArm
-            // Only the stream made here may use or close the BLE path: a mux still holding an
-            // older, detached stream must not write into, or close, a newer BLE session.
-            weak var made: RecordByteStream? = nil
-            let stream = RecordByteStream(sendRecord: { [weak self] bytes in
-                DispatchQueue.main.async {
-                    guard let self, let made, self.streams[.bluetooth] === made else { return }
-                    self.sendBluetoothData(bytes)
-                }
-                return true
-            }, closeLink: { [weak self] in
-                DispatchQueue.main.async {
-                    // Like a peer Wi-Fi or USB link closing under the mux: close and report it.
-                    guard let self, let made, self.streams[.bluetooth] === made else { return }
-                    self.linkFailed(.bluetooth)
-                }
-            })
-            made = stream
-            streams[.bluetooth] = stream
+            // Only this stream may use or close the BLE path. Its close is like a peer Wi-Fi or
+            // USB link closing under the mux: close and report it.
+            streams[.bluetooth] = RecordByteStream.forBluetoothSession(
+                owner: self, current: { $0.streams[.bluetooth] },
+                send: { $0.sendBluetoothData($1) }, close: { $0.linkFailed(.bluetooth) })
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.bluetoothReadyTimeout) { [weak self] in
                 guard let self, self.bluetoothArm == generation, let session = self.bleData, !session.isEstablished else { return }
                 self.linkFailed(.bluetooth)
@@ -727,7 +685,13 @@ final class GatewayController: ObservableObject {
     private func adopt(_ link: SecureConnection, kind: TransportKind) {
         guard dataLinks[kind] == nil else { return link.cancel() }
         wire(link, kind: kind)
-        if let path = link.acceptedPath { record(.pathAccepted(path, for: kind)) }  // T1.4
+        linkReady(kind, path: link.acceptedPath)
+    }
+
+    /// A data link finished its bound handshake: trace it, tell the machine, and run the mux
+    /// on it if it is the active link.
+    private func linkReady(_ kind: TransportKind, path: ObservedPath? = nil) {
+        if let path { record(.pathAccepted(path, for: kind)) }  // T1.4
         record(.dataLinkReady(kind))
         apply(gateway.handle(.dataLinkBound(kind), now: now))
         if gateway.active == kind { startMux(on: kind) }
@@ -735,19 +699,13 @@ final class GatewayController: ObservableObject {
 
     private func wire(_ link: SecureConnection, kind: TransportKind) {
         dataLinks[kind] = link
-        streams[kind] = RecordByteStream(sendRecord: { [weak link] bytes in
-            DispatchQueue.main.async { link?.send(bytes) }
-            return link != nil
-        }, closeLink: { [weak link] in DispatchQueue.main.async { link?.close() } })
+        streams[kind] = RecordByteStream(link: link)
         link.onEvent = { [weak self, weak link] event in
             guard let self else { return }
             switch event {
             case .ready:
                 guard let link, self.dataLinks[kind] === link else { return }
-                if let path = link.acceptedPath { self.record(.pathAccepted(path, for: kind)) }  // T1.4
-                self.record(.dataLinkReady(kind))
-                self.apply(self.gateway.handle(.dataLinkBound(kind), now: self.now))
-                if self.gateway.active == kind { self.startMux(on: kind) }
+                self.linkReady(kind, path: link.acceptedPath)
             case .pathRejected(let observed):
                 // Wrong interface (for example infrastructure Wi-Fi instead of AWDL).
                 guard let link, self.dataLinks[kind] === link else { return }
@@ -757,15 +715,25 @@ final class GatewayController: ObservableObject {
                 // Our own `close` removes the link first, so only an unexpected end counts.
                 if let link, self.dataLinks[kind] === link { self.linkFailed(kind) }
             case .data(let bytes):
-                if self.awaitingResume == kind { self.resume(kind, with: bytes) } else { self.streams[kind]?.deliver(bytes) }
+                self.deliver(bytes, on: kind)
             }
         }
+    }
+
+    /// A record for the mux, or the Mac's stream positions when a resume is awaited.
+    private func deliver(_ record: Data, on kind: TransportKind) {
+        if awaitingResume == kind { resume(kind, with: record) } else { streams[kind]?.deliver(record) }
     }
 
     /// A data link failed or broke protocol: close it, tell the machine, and leave the
     /// mux suspended for a resume on the next agreed link.
     private func linkFailed(_ kind: TransportKind) {
         record(.dataLinkFailed(kind))
+        closeAndReport(kind)
+    }
+
+    /// Closes a data path and tells the machine it is gone.
+    private func closeAndReport(_ kind: TransportKind) {
         close(kind)
         apply(gateway.handle(.dataLinkClosed(kind), now: now))
     }
@@ -788,7 +756,7 @@ final class GatewayController: ObservableObject {
                          sessionID: MuxSession.id(for: sessionHash), resumable: true)
         newMux.onOpen = { [weak self] port, muxStream in
             // The Mac may only reach the SOCKS port; anything else is refused.
-            guard port == LocalProxySOCKS.port, let self else { muxStream.cancel(); return }
+            guard port == MuxSession.socksPort, let self else { muxStream.cancel(); return }
             self.socks.accept(muxStream)
         }
         newMux.onClose = { [weak self, weak newMux] _ in
@@ -869,14 +837,10 @@ final class GatewayController: ObservableObject {
             let output = session.takeOutput()
             bleData = session
             queueBluetooth(output)
-            if !wasEstablished && session.isEstablished {
-                record(.dataLinkReady(.bluetooth))
-                apply(gateway.handle(.dataLinkBound(.bluetooth), now: now))
-                if gateway.active == .bluetooth { startMux(on: .bluetooth) }
-            }
+            if !wasEstablished && session.isEstablished { linkReady(.bluetooth) }
             for record in records {
                 guard bleData != nil else { return }
-                if awaitingResume == .bluetooth { resume(.bluetooth, with: record) } else { streams[.bluetooth]?.deliver(record) }
+                deliver(record, on: .bluetooth)
             }
         } catch {
             // Failed handshake, tampering or replay on the BLE data path.
@@ -897,27 +861,14 @@ final class GatewayController: ObservableObject {
 
     // MARK: BLE data backpressure
 
-    /// Sealed bytes waiting for room in the BLE flow controller. Dropping them would
-    /// corrupt the encrypted stream, so they wait, bounded, and the path fails if the
-    /// bound is reached.
-    private var bluetoothBacklog: [Data] = []
-    private static let bluetoothBacklogLimit = 1 << 20
-
     private func queueBluetooth(_ bytes: Data) {
         guard !bytes.isEmpty else { return }
-        bluetoothBacklog.append(bytes)
-        if bluetoothBacklog.reduce(0, { $0 + $1.count }) > Self.bluetoothBacklogLimit {
-            bluetoothBacklog.removeAll()
-            return linkFailed(.bluetooth)
-        }
+        guard bluetoothBacklog.append(bytes) else { return linkFailed(.bluetooth) }
         drainBluetooth()
     }
 
     private func drainBluetooth() {
-        while let next = bluetoothBacklog.first {
-            guard (try? peripheral.send(next, on: .data)) == true else { return }
-            bluetoothBacklog.removeFirst()
-        }
+        bluetoothBacklog.drain { (try? peripheral.send($0, on: .data)) == true }
     }
 
     // MARK: Trace
@@ -956,10 +907,7 @@ final class GatewayController: ObservableObject {
         guard let message = try? PairingMessage(decoding: bytes) else { return }
         switch message {
         case .commit(let commitment):
-            guard pairing == nil, window.beginAttempt(now: wallClock) else {
-                _ = try? peripheral.send(PairingMessage.abort.encoded(), on: .control)
-                return
-            }
+            guard pairing == nil, window.beginAttempt(now: wallClock) else { return sendPairing(.abort) }
             saveLedger()
             var responder = PairingResponder(localStatic: identity.privateKey)
             guard let offer = try? responder.respond(toCommitment: commitment) else { return endPairing("Pairing failed.", failed: true) }
@@ -969,7 +917,7 @@ final class GatewayController: ObservableObject {
             apply(gateway.handle(.pairingInProgress(true), now: now))
             pairingAttempt &+= 1
             schedulePairingTimeout()
-            _ = try? peripheral.send(PairingMessage.offer(offer).encoded(), on: .control)
+            sendPairing(.offer(offer))
         case .reveal(let reveal):
             guard var current = pairing, current.confirmation == nil else { return }
             guard let outcome = try? current.responder.finish(reveal: reveal) else {
@@ -982,11 +930,7 @@ final class GatewayController: ObservableObject {
             pairingCode = outcome.code
             pairingMessage = "Check that your Mac shows the same code."
         case .confirm(let tag):
-            guard var current = pairing, var confirmation = current.confirmation else { return }
-            let actions = confirmation.receivedPeerConfirmation(tag, now: now)
-            current.confirmation = confirmation
-            pairing = current
-            perform(actions)
+            confirm { $0.receivedPeerConfirmation(tag, now: now) }
         case .abort:
             endPairing("Pairing was cancelled on the Mac.", failed: true)
         case .offer:
@@ -1003,27 +947,37 @@ final class GatewayController: ObservableObject {
     private func schedulePairingTimeout() {
         let attempt = pairingAttempt
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.pairingTimeout + 1) { [weak self] in
-            guard let self, self.pairingAttempt == attempt, var current = self.pairing else { return }
-            guard var confirmation = current.confirmation else {
-                _ = try? self.peripheral.send(PairingMessage.abort.encoded(), on: .control)
+            guard let self, self.pairingAttempt == attempt, let current = self.pairing else { return }
+            guard current.confirmation != nil else {
+                self.sendPairing(.abort)
                 return self.endPairing("Pairing timed out. Nothing was saved.", failed: true)
             }
             // Does nothing before the confirmation's own deadline (a step started later).
-            let actions = confirmation.tick(now: self.now)
-            current.confirmation = confirmation
-            self.pairing = current
-            self.perform(actions)
+            self.confirm { $0.tick(now: self.now) }
         }
+    }
+
+    private func sendPairing(_ message: PairingMessage) {
+        _ = try? peripheral.send(message.encoded(), on: .control)
+    }
+
+    /// Runs one step of the code confirmation and performs what it asks for.
+    private func confirm(_ step: (inout PairingConfirmation) -> [PairingConfirmation.Action]) {
+        guard var current = pairing, var confirmation = current.confirmation else { return }
+        let actions = step(&confirmation)
+        current.confirmation = confirmation
+        pairing = current
+        perform(actions)
     }
 
     private func perform(_ actions: [PairingConfirmation.Action]) {
         for action in actions {
             switch action {
             case .sendConfirmation(let tag):
-                _ = try? peripheral.send(PairingMessage.confirm(tag).encoded(), on: .control)
+                sendPairing(.confirm(tag))
             case .store(let remoteStatic):
                 guard (try? store.addPaired(publicKey: remoteStatic)) != nil else {
-                    _ = try? peripheral.send(PairingMessage.abort.encoded(), on: .control)
+                    sendPairing(.abort)
                     endPairing("Pairing could not be saved on this iPhone. Nothing was paired.", failed: true)
                     continue
                 }
@@ -1034,7 +988,7 @@ final class GatewayController: ObservableObject {
                 saveLedger()
                 endPairing("Paired.", failed: false)
             case .abort:
-                _ = try? peripheral.send(PairingMessage.abort.encoded(), on: .control)
+                sendPairing(.abort)
                 endPairing("Pairing failed. Nothing was saved.", failed: true)
             }
         }
@@ -1063,9 +1017,4 @@ struct GatewayTraffic: Equatable {
     var downloaded: Int64 = 0
     var uploaded: Int64 = 0
     var openConnections = 0
-}
-
-/// The only mux port the gateway serves: its SOCKS5 server.
-enum LocalProxySOCKS {
-    static let port: UInt16 = 7890
 }

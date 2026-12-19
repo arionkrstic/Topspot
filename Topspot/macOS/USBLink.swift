@@ -48,8 +48,7 @@ final class USBLink {
         /// Plain text for the menu, or nil when there is nothing to say.
         var note: String? {
             switch self {
-            case .none: return nil
-            case .one: return nil
+            case .none, .one: return nil
             case .several: return "More than one iPhone is connected by cable. Leave only the iPhone running Topspot connected to use USB only."
             case .unavailable: return "Topspot can't reach the Mac's USB device service, so USB only is unavailable."
             }

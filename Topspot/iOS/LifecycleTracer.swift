@@ -76,9 +76,10 @@ final class LifecycleTracer {
     }
 }
 
-/// Holds observer tokens and removes them when released, so a tracer that is dropped
-/// without `stop()` leaves no observers behind.
-private final class ObserverTokens {
+/// Holds observer tokens and removes them when released, so an owner that is dropped
+/// without `stop()` leaves no observers behind and no isolated state is touched from its
+/// `deinit` (`LifecycleTracer`, `DeviceConditions`).
+final class ObserverTokens {
     private var tokens: [NSObjectProtocol] = []
 
     var isEmpty: Bool { tokens.isEmpty }

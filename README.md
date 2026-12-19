@@ -140,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — Simplified both apps: the code the Mac and iPhone controllers shared (link streams, the Bluetooth backlog, the wake timer and a few constants) now lives once in Topspot/Shared, and the Bluetooth backlog keeps a running byte count instead of re-adding its queue on every sample. Behaviour is meant to be unchanged; not compiled.
+
 - 2026-12-19 · P2 — Simplified the Bluetooth and network link code: the Mac and iPhone Bluetooth adapters now share one copy of the flow logic (BLELinkCore), and the two data-link listeners and the dialer share one pending-handshake helper. The old unauthenticated USB connection path, which nothing used, is removed, and the iPhone's dialer now stops Wi-Fi browsing as soon as it can dial nothing more. Not compiled on Apple yet; CI result in the next record.
 
 - 2026-12-19 · P2 — First throughput numbers from CI (Linux runner, release build): sealed records at 155 MB/s for 1 KiB and 748 MB/s for 16 KiB, the encrypted stream at 240-390 MB/s, and Bluetooth fragmentation well beyond any real radio rate. Simplified the session and gateway state machines (3,683 to 3,585 lines) by merging three copies of the fallback logic and four of the client teardown. Behaviour is unchanged; CI result in the next record.

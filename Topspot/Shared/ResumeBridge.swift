@@ -15,4 +15,8 @@ enum MuxSession {
     static func id(for sessionHash: Data) -> String {
         sessionHash.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
+
+    /// The only mux port the gateway serves: its SOCKS5 server. The Mac opens every stream
+    /// to it.
+    static let socksPort: UInt16 = 7890
 }

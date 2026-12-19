@@ -53,6 +53,8 @@ With the current apps, which schedule one `asyncAfter` per wake and never cancel
 
 ## 4 · App edits for the integrator (applied in source 2026-12-19, not yet compiled)
 
+Since P2.3 the single wake timer lives in `WakeTimer` (Topspot/Shared/SessionSupport.swift), used by both apps; the snippets below show the logic it replaced.
+
 **Mac, `Topspot/macOS/ClientController.swift`.** Keep one wake timer, so a later request replaces the earlier one. Add a 1 ms margin so the tick never runs before the deadline on the driver's clock:
 
 ```swift
