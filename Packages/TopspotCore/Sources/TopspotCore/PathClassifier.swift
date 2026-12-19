@@ -15,19 +15,19 @@ public enum ObservedPath: String, Equatable, Sendable {
 }
 
 public enum PathClassifier {
+    /// Interface name prefixes, checked in order.
+    private static let prefixes: [(String, ObservedPath)] = [
+        ("awdl", .peerToPeer), ("llw", .peerToPeer), ("anpi", .usb), ("bridge", .personalHotspot),
+        ("ap", .personalHotspot), ("pdp_ip", .cellular), ("lo", .loopback), ("en", .infrastructureWiFi),
+    ]
+
     /// - Parameters:
     ///   - interfaceNames: names from the path, first is the one in use.
     ///   - addresses: local and remote IPv4 addresses as dotted strings, if known.
     public static func classify(interfaceNames: [String], addresses: [String] = []) -> ObservedPath {
         if addresses.contains(where: isHotspotAddress) { return .personalHotspot }
         guard let name = interfaceNames.first else { return .unknown }
-        if name.hasPrefix("awdl") || name.hasPrefix("llw") { return .peerToPeer }
-        if name.hasPrefix("anpi") { return .usb }
-        if name.hasPrefix("bridge") || name.hasPrefix("ap") { return .personalHotspot }
-        if name.hasPrefix("pdp_ip") { return .cellular }
-        if name.hasPrefix("lo") { return .loopback }
-        if name.hasPrefix("en") { return .infrastructureWiFi }
-        return .unknown
+        return prefixes.first { name.hasPrefix($0.0) }?.1 ?? .unknown
     }
 
     /// As `classify(interfaceNames:addresses:)`, cross-checked against the interfaces the
@@ -39,10 +39,8 @@ public enum PathClassifier {
                                 scopedInterfaceNames: [String]) -> ObservedPath {
         let observed = classify(interfaceNames: interfaceNames, addresses: addresses)
         guard observed != .personalHotspot else { return observed }
-        for scope in scopedInterfaceNames where !scope.isEmpty {
-            if classify(interfaceNames: [scope]) != observed { return .unknown }
-        }
-        return observed
+        let disagrees = scopedInterfaceNames.contains { !$0.isEmpty && classify(interfaceNames: [$0]) != observed }
+        return disagrees ? .unknown : observed
     }
 
     /// Whether an interface must never carry the peer Wi-Fi link: everything that is not

@@ -37,16 +37,13 @@ public final class ControlPeripheral: NSObject {
     public var onMessage: ((BLEChannel, Data) -> Void)?
     /// Framing, credit or envelope violation. The flow is failed; drop the client.
     public var onProtocolError: ((BLEFlowError) -> Void)?
-    /// Called when buffered data may have drained or credit arrived, so a caller whose
-    /// `send(_:on: .data)` returned false can try again with the same bytes.
+    /// Buffered data may have drained or credit arrived: retry a refused `send(_:on: .data)`.
     public var onDataSpace: (() -> Void)?
-    /// Seals a credit grant's plaintext in the authenticated control session, returning the
-    /// sealed control message, or nil while there is no session (the grant stays owed). Called
-    /// only under sealed credit, from inside this peripheral's write pump: it must seal and
-    /// return, and must not call back into this peripheral.
+    /// Seals a grant's plaintext in the control session, or nil while there is none. Called only
+    /// under sealed credit, from inside the write pump: it must seal and return, and must not
+    /// call back into this peripheral (`BLELinkCore`).
     public var sealCredit: ((Data) -> Data?)?
 
-    private let queue: DispatchQueue
     private var manager: CBPeripheralManager!
     private var characteristics: [BLEChannel: CBMutableCharacteristic] = [:]
     private var client: CBCentral?
@@ -54,14 +51,13 @@ public final class ControlPeripheral: NSObject {
     /// The app has declared the current client's control lost: no `onClientGone` for it, and
     /// nothing more is read from it. Queued control (a goodbye) still drains to it.
     private var clientLossReported = false
-    private var flow = BLEFlowEndpoint(maximumWriteLength: BLEFragmenter.minimumWriteLength,
-                                       creditMode: .awaitingAuthentication)
-    private let clock: () -> TimeInterval
+    var flow = BLEFlowEndpoint(maximumWriteLength: BLEFragmenter.minimumWriteLength,
+                               creditMode: .awaitingAuthentication)
+    let clock: () -> TimeInterval
     private var wantsAdvertising = false
 
     public init(queue: DispatchQueue, restoreIdentifier: String? = nil,
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.queue = queue
         self.clock = clock
         super.init()
         var options: [String: Any] = [:]
@@ -88,86 +84,49 @@ public final class ControlPeripheral: NSObject {
         dropClient()
     }
 
-    /// Queues a message. Data is a byte stream, split into flow-sized messages and queued
-    /// all or nothing. Returns false when the send buffer or control queue is full. A control
-    /// message sealed before this call should check `canQueueControl(byteCount:)` first, or go
-    /// through `sendSealedControl`.
+    /// Queues a message: data as a byte stream split into flow-sized messages, all or nothing;
+    /// control ahead of all data. False is backpressure (send buffer or control queue full). A
+    /// control message sealed before this call should check `canQueueControl(byteCount:)` first,
+    /// or go through `sendSealedControl`.
     @discardableResult
-    public func send(_ message: Data, on channel: BLEChannel) throws -> Bool {
-        let queued: Bool
-        switch channel {
-        case .control: queued = try flow.sendControl(message)
-        case .data: queued = try flow.enqueueDataStream(message, now: clock())
-        }
-        pump()
-        return queued
-    }
+    public func send(_ message: Data, on channel: BLEChannel) throws -> Bool { try linkSend(message, on: channel) }
 
-    /// Whether `send(_:on: .control)` would queue a `byteCount`-byte control message now.
-    /// Exact and cheap; for a message sealed by the control session pass
-    /// `BLESealedControl.sealedLength(plaintextLength:)` (plaintext + 1 + 16). Stays true until
-    /// something is queued or the write length changes, both only on this peripheral's queue.
+    /// Whether `send(_:on: .control)` would queue a `byteCount`-byte control message now; for a
+    /// sealed one pass `BLESealedControl.sealedLength(plaintextLength:)` (plaintext + 1 + 16).
+    /// Exact and cheap; holds until something is queued or the write length changes, both only
+    /// on this peripheral's queue.
     public func canQueueControl(byteCount: Int) -> Bool { flow.canQueueControl(byteCount: byteCount) }
 
     /// Checks room, seals and queues one control message with nothing in between, so no Noise
-    /// nonce is ever spent on a message the queue refuses. Room is reserved for
-    /// `BLESealedControl.sealedLength(plaintextLength:)` bytes. Returns false, without calling
-    /// `seal`, when the control queue lacks room (backpressure, nothing spent: not control loss),
-    /// and false when `seal` returns nil (nothing sealed). Throws `controlMessageTooLarge` before
-    /// sealing if the message can never fit, rethrows `seal`'s error, and throws
-    /// `sealedControlTooLarge` or `sealedControlNotQueued` if the sealed message could not be
-    /// queued after sealing: then a nonce was spent and control is lost. `seal` runs outside this
-    /// peripheral's flow access and may store the session it advanced; it must not call back
-    /// into this peripheral. After queuing, the pump may seal an owed credit grant through
-    /// `sealCredit`, which sees the session `seal` stored.
+    /// nonce is spent on a message the queue refuses. False without calling `seal` when there is
+    /// no room (backpressure, not control loss). A throw after sealing means control is lost.
+    /// `seal` must not call back into this peripheral. Full contract:
+    /// `BLELinkCore.linkSendSealedControl(plaintextLength:seal:)`.
     @discardableResult
     public func sendSealedControl(plaintextLength: Int, seal: () throws -> Data?) throws -> Bool {
-        let reserved = BLESealedControl.sealedLength(plaintextLength: plaintextLength)
-        guard reserved <= flow.configuration.maximumControlMessageLength else {
-            throw BLEFlowError.controlMessageTooLarge(reserved)
-        }
-        guard flow.canQueueControl(byteCount: reserved) else { return false }
-        guard let sealed = try seal() else { return false }
-        try flow.queueSealedControl(sealed, reservedLength: reserved)
-        pump()
-        return true
+        try linkSendSealedControl(plaintextLength: plaintextLength, seal: seal)
     }
 
-    /// Drops data not yet released to the radio (`BLEFlowEndpoint.cancelPendingData()`) and
-    /// returns its size. A message already being sent finishes, so the Mac's reassembly and
-    /// both credit counts stay whole without any boundary. Use it when a BLE data session ends
-    /// with no agreed boundary (a failure, a close); the Mac app drops the finished message
-    /// because its own session for it is gone or refuses it.
+    /// Drops data not yet released to the radio and returns its size
+    /// (`BLEFlowEndpoint.cancelPendingData()`). A message already being sent finishes, so the
+    /// Mac's reassembly and both credit counts stay whole: for a data session that ends with no
+    /// agreed boundary; the Mac app drops the finished message its own session refuses.
     @discardableResult
-    public func cancelPendingData() -> Int {
-        let dropped = flow.cancelPendingData()
-        pump()
-        return dropped
-    }
+    public func cancelPendingData() -> Int { pumping { flow.cancelPendingData() } }
 
-    /// Cuts this end's BLE data stream at an agreed boundary (`BLEFlowEndpoint.cutPendingData()`):
-    /// every data byte not yet sent is dropped, a message part-sent included; control is never
-    /// touched; credit for dropped bytes is refunded, so the next data session starts with all
-    /// the credit the Mac granted. Call it just before queuing the control message that marks
-    /// the boundary; the Mac must call `discardInboundData()` when it reads that message, or a
-    /// part-sent message fails its flow (fail closed). May seal an owed grant through `sealCredit`.
+    /// Cuts this end's data stream at an agreed boundary (`BLEFlowEndpoint.cutPendingData()`):
+    /// unsent data is dropped, a part-sent message included, and its credit refunded; control is
+    /// untouched. Call it just before queuing the control message that marks the boundary; the
+    /// Mac must call `discardInboundData()` when it reads that message, or a part-sent message
+    /// fails its flow (fail closed). May seal an owed grant through `sealCredit`.
     @discardableResult
-    public func cutPendingData() -> BLEDataCut {
-        let cut = flow.cutPendingData()
-        pump()
-        return cut
-    }
+    public func cutPendingData() -> BLEDataCut { pumping { flow.cutPendingData() } }
 
-    /// Drops a partly received data message and any unread data at the Mac's boundary
-    /// (`BLEFlowEndpoint.discardInboundData()`), returning their credit. Call it when the control
-    /// message that marks the Mac's boundary is read, before any later data fragment is.
-    /// May seal an owed credit grant through `sealCredit`.
+    /// At the Mac's boundary control message, before any later data fragment is read: drops a
+    /// partly received data message and unread data, returning their credit
+    /// (`BLEFlowEndpoint.discardInboundData()`). May seal an owed grant through `sealCredit`.
     @discardableResult
-    public func discardInboundData() -> Int {
-        let dropped = flow.discardInboundData()
-        pump()
-        return dropped
-    }
+    public func discardInboundData() -> Int { pumping { flow.discardInboundData() } }
 
     /// The app has already declared this client's control lost (a protocol failure, a goodbye,
     /// Stop, a revoked or replaced client): `onClientGone` will not fire for it, whether it
@@ -191,33 +150,11 @@ public final class ControlPeripheral: NSObject {
     /// Call once the Mac's capability advert has opened under the control session: `sealed`
     /// if it advertised `ControlFeatures.sealedCredit`. Only the first call per client counts.
     /// A violation fails the flow and is reported through `onProtocolError`.
-    public func negotiateCredit(sealed: Bool) {
-        do {
-            try flow.negotiateCredit(sealed: sealed)
-        } catch let failure as BLEFlowError {
-            onProtocolError?(failure)
-            return
-        } catch {}
-        pump()
-        onDataSpace?()
-    }
+    public func negotiateCredit(sealed: Bool) { linkNegotiateCredit(sealed: sealed) }
 
     /// A grant the control session opened (`BLECreditGrant.isGrant`). A violation fails the
     /// flow and is reported through `onProtocolError`.
-    public func receiveSealedCredit(_ plaintext: Data) {
-        let inbound: BLEFlowInbound?
-        do {
-            inbound = try flow.receiveSealedGrant(plaintext)
-        } catch let failure as BLEFlowError {
-            onProtocolError?(failure)
-            return
-        } catch {
-            return
-        }
-        guard inbound == .creditGranted else { return }
-        pump()
-        onDataSpace?()
-    }
+    public func receiveSealedCredit(_ plaintext: Data) { linkReceiveSealedCredit(plaintext) }
 
     private func publishIfReady() {
         guard manager.state == .poweredOn, wantsAdvertising else { return }
@@ -252,42 +189,19 @@ public final class ControlPeripheral: NSObject {
         client = nil
         subscribed = []
         clientLossReported = false
-        flow = BLEFlowEndpoint(configuration: flow.configuration,
-                               maximumWriteLength: BLEFragmenter.minimumWriteLength,
-                               creditMode: .awaitingAuthentication)
+        resetFlow()
     }
+}
 
-    /// Under sealed credit, seals the grant this end owes and queues it ahead of data. The
-    /// endpoint reserved room first, so a sealed grant is never dropped after it spent a
-    /// control-session nonce; if queuing still fails the flow is failed and reported.
-    private func stageSealedGrant() {
-        guard let grant = flow.sealedGrantDue(), let sealed = sealCredit?(grant.encoded()) else { return }
-        do {
-            try flow.queueSealedGrant(grant, sealed: sealed)
-        } catch let failure as BLEFlowError {
-            onProtocolError?(failure)
-        } catch {}
-    }
+extension ControlPeripheral: BLELinkCore {
+    var isLinkOpen: Bool { client != nil && subscribed.count == BLEChannel.allCases.count }
+    /// `updateValue` itself says when the transmit queue is full.
+    var canWrite: Bool { true }
 
-    private func pump() {
-        guard client != nil, subscribed.count == BLEChannel.allCases.count else { return }
-        stageSealedGrant()
-        // A sealed grant that failed to queue reports the failure, and the app may drop the client.
-        guard let client, subscribed.count == BLEChannel.allCases.count else { return }
-        while let fragment = flow.peekFragment() {
-            // Dropping a fragment would desynchronise reassembly and credit, so wait instead.
-            guard let channel = BLEChannel(rawValue: fragment[fragment.startIndex] & 0x3F),
-                  let characteristic = characteristics[channel] else { return }
-            // false means the transmit queue is full; resume in peripheralManagerIsReady.
-            guard manager.updateValue(fragment, for: characteristic, onSubscribedCentrals: [client]) else { return }
-            flow.commitFragment(fragment)
-        }
-    }
-
-    /// Hands every received data message up; reading returns credit, sent by `pump`.
-    private func deliverData() {
-        while let message = flow.readData() { onMessage?(.data, message) }
-        pump()
+    func write(_ fragment: Data, on channel: BLEChannel) -> Bool {
+        guard let client, let characteristic = characteristics[channel] else { return false }
+        // false means the transmit queue is full; resume in peripheralManagerIsReady.
+        return manager.updateValue(fragment, for: characteristic, onSubscribedCentrals: [client])
     }
 }
 
@@ -346,28 +260,12 @@ extension ControlPeripheral: CBPeripheralManagerDelegate {
             guard !clientLossReported, request.central.identifier == client?.identifier,
                   let expected = TopspotGATT.channel(for: request.characteristic.uuid),
                   let value = request.value else { continue }
-            if let flags = value.first, flags & 0x3F != expected.rawValue {
-                onProtocolError?(.framing(.unknownChannel(flags & 0x3F)))
-                continue
-            }
-            do {
-                switch try flow.receive(value, now: clock()) {
-                case .control(let message)?: onMessage?(.control, message)
-                case .dataAvailable?: deliverData()
-                case .creditGranted?:
-                    pump()
-                    onDataSpace?()
-                case nil: break
-                }
-            } catch let failure as BLEFlowError {
-                onProtocolError?(failure)
-            } catch {}
+            linkReceive(value, on: expected)
         }
     }
 
     public func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
-        pump()
-        onDataSpace?()
+        linkWritable()
     }
 }
 #endif

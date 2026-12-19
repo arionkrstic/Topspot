@@ -56,9 +56,7 @@ public enum BLEFragmenter {
             let room = maximumWriteLength - header
             let end = message.index(offset, offsetBy: min(room, message.endIndex - offset))
             let isLast = end == message.endIndex
-            var flags = channel.rawValue
-            if first { flags |= 0x80 }
-            if isLast { flags |= 0x40 }
+            let flags = channel.rawValue | (first ? 0x80 : 0) | (isLast ? 0x40 : 0)
             var fragment = Data(capacity: header + (end - offset))
             fragment.append(flags)
             fragment.append(messageID)
@@ -282,11 +280,9 @@ public struct BLEOutbox: Sendable {
             controlBytes -= fragment.count
             return fragment
         }
-        if let fragment = data.pop() {
-            dataBytes -= fragment.count
-            return fragment
-        }
-        return nil
+        guard let fragment = data.pop() else { return nil }
+        dataBytes -= fragment.count
+        return fragment
     }
 
     /// Drops queued data, for example on cancellation or migration away from BLE.

@@ -83,7 +83,7 @@ What an attacker can still do: recognise a Topspot gateway by its fixed service 
 
 ## USB
 
-See [USB.md](USB.md). Since S1.4, `USBDataListener.start(port:makeSession:)` mirrors `PeerWiFiListener`: up to 4 loopback connections run the bound handshake at once, each for at most 5 s; the first whose key confirmation opens goes to the app through `onBound`, every other attempt is cancelled and new connections are refused until `stop`. Another iPhone app that connects first, or a replayed message 1, costs a slot for seconds instead of holding the USB link (gap 8). The iPhone app arms USB with this call (`GatewayController`). The older `start(port:)` with `onConnection`, which hands over every raw connection, is kept in the package for compatibility but no Topspot app uses it. The iPhone counts a USB link ready only after the key confirmation. Not yet compiled or tested on devices.
+See [USB.md](USB.md). Since S1.4, `USBDataListener.start(port:makeSession:)` mirrors `PeerWiFiListener`: up to 4 loopback connections run the bound handshake at once, each for at most 5 s; the first whose key confirmation opens goes to the app through `onBound`, every other attempt is cancelled and new connections are refused until `stop`. Another iPhone app that connects first, or a replayed message 1, costs a slot for seconds instead of holding the USB link (gap 8). The iPhone app arms USB with this call (`GatewayController`). The older `start(port:)` with `onConnection`, which handed over every raw connection, was removed in P2.3. The iPhone counts a USB link ready only after the key confirmation. Not yet compiled or tested on devices.
 
 ## Device trials
 

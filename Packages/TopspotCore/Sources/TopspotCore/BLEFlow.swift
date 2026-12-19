@@ -370,17 +370,12 @@ public struct BLEFlowEndpoint: Sendable {
     public mutating func negotiateCredit(sealed: Bool) throws -> BLEFlowInbound? {
         guard failure == nil, creditMode == .awaitingAuthentication else { return nil }
         let heldLimit = sealed ? heldSealedLimit : heldPlaintextLimit
-        if !sealed, heldSealedLimit != nil {
-            fail(.sealedCreditRefused)
-            throw BLEFlowError.sealedCreditRefused
-        }
+        if !sealed, heldSealedLimit != nil { throw failing(.sealedCreditRefused) }
         creditMode = sealed ? .sealed : .plaintext
         heldPlaintextLimit = nil
         heldSealedLimit = nil
-        guard let limit = heldLimit, limit > creditLimit else { return nil }
-        creditLimit = limit
-        grantsReceived += 1
-        return .creditGranted
+        guard let limit = heldLimit else { return nil }
+        return raiseCredit(to: limit)
     }
 
     /// In sealed mode, the grant this end owes the peer now, for the caller to seal in the
@@ -388,12 +383,7 @@ public struct BLEFlowEndpoint: Sendable {
     /// is owed, in any other mode, after a failure, or while the control queue lacks room for
     /// a sealed grant (it stays owed; ask again on the next offer).
     public mutating func sealedGrantDue() -> BLECreditGrant? {
-        guard creditMode == .sealed, grantOwed, failure == nil else { return nil }
-        let limit = consumedTotal + UInt64(configuration.receiveWindow)
-        guard limit > advertisedLimit else {
-            grantOwed = false
-            return nil
-        }
+        guard let limit = grantDue(in: .sealed) else { return nil }
         let room = BLEFlowConfiguration.worstCaseWireLength(1 + BLECreditGrant.maximumSealedLength)
         guard outbox.queuedControlBytes + room <= configuration.controlQueueLimit else { return nil }
         return BLECreditGrant(limit: limit)
@@ -405,19 +395,14 @@ public struct BLEFlowEndpoint: Sendable {
     /// grant from going out fails the endpoint and throws: the link must be reset.
     public mutating func queueSealedGrant(_ grant: BLECreditGrant, sealed: Data) throws {
         if let failure { throw failure }
-        let current = consumedTotal + UInt64(configuration.receiveWindow)
+        let current = grantCeiling
         guard creditMode == .sealed, grant.limit > advertisedLimit, grant.limit <= current else {
-            fail(.sealedCreditRefused)
-            throw BLEFlowError.sealedCreditRefused
+            throw failing(.sealedCreditRefused)
         }
         guard sealed.count <= BLECreditGrant.maximumSealedLength else {
-            fail(.sealedCreditTooLarge(sealed.count))
-            throw BLEFlowError.sealedCreditTooLarge(sealed.count)
+            throw failing(.sealedCreditTooLarge(sealed.count))
         }
-        guard (try? outbox.enqueue(Self.applicationEnvelope(sealed), on: .control)) == true else {
-            fail(.sealedCreditRefused)
-            throw BLEFlowError.sealedCreditRefused
-        }
+        guard (try? enqueueApplicationControl(sealed)) == true else { throw failing(.sealedCreditRefused) }
         advertisedLimit = grant.limit
         if grant.limit == current { grantOwed = false }
         grantsSent += 1
@@ -431,22 +416,9 @@ public struct BLEFlowEndpoint: Sendable {
     public mutating func receiveSealedGrant(_ plaintext: Data) throws -> BLEFlowInbound? {
         if let failure { throw failure }
         do {
-            let grant = try BLECreditGrant.decode(plaintext)
-            switch creditMode {
-            case .awaitingAuthentication:
-                heldSealedLimit = max(heldSealedLimit ?? 0, grant.limit)
-                return nil
-            case .plaintext:
-                throw BLEFlowError.sealedCreditRefused
-            case .sealed:
-                guard grant.limit > creditLimit else { return nil }
-                creditLimit = grant.limit
-                grantsReceived += 1
-                return .creditGranted
-            }
+            return try applyGrant(BLECreditGrant.decode(plaintext), sealed: true)
         } catch let error as BLEFlowError {
-            fail(error)
-            throw error
+            throw failing(error)
         }
     }
 
@@ -461,10 +433,7 @@ public struct BLEFlowEndpoint: Sendable {
     @discardableResult
     public mutating func enqueueData(_ message: Data, now: TimeInterval) throws -> Bool {
         if let failure { throw failure }
-        guard !message.isEmpty else { throw BLEFlowError.emptyDataMessage }
-        guard message.count <= configuration.maximumDataMessageLength else {
-            throw BLEFlowError.dataMessageTooLarge(message.count)
-        }
+        try checkDataMessage(message)
         guard message.count <= freeSendBufferBytes else { return false }
         append(message, now: now)
         return true
@@ -494,7 +463,7 @@ public struct BLEFlowEndpoint: Sendable {
         guard message.count <= configuration.maximumControlMessageLength else {
             throw BLEFlowError.controlMessageTooLarge(message.count)
         }
-        return try outbox.enqueue(Self.applicationEnvelope(message), on: .control)
+        return try enqueueApplicationControl(message)
     }
 
     // MARK: Control room (B2.4)
@@ -550,9 +519,7 @@ public struct BLEFlowEndpoint: Sendable {
         guard sealed.count <= reservedLength, sealed.count <= configuration.maximumControlMessageLength else {
             throw BLEFlowError.sealedControlTooLarge(sealed.count)
         }
-        guard (try? outbox.enqueue(Self.applicationEnvelope(sealed), on: .control)) == true else {
-            throw BLEFlowError.sealedControlNotQueued
-        }
+        guard (try? enqueueApplicationControl(sealed)) == true else { throw BLEFlowError.sealedControlNotQueued }
     }
 
     // MARK: Cancelling data
@@ -560,13 +527,7 @@ public struct BLEFlowEndpoint: Sendable {
     /// Drops data not yet released to the link and returns its size. A message already being
     /// written finishes, so the peer's reassembly and both credit counts stay consistent.
     @discardableResult
-    public mutating func cancelPendingData() -> Int {
-        let dropped = pendingBytes
-        pending.removeAll()
-        pendingBytes = 0
-        stalled = false
-        return dropped
-    }
+    public mutating func cancelPendingData() -> Int { dropUnreleased() }
 
     /// Ends this end's outgoing data stream at a boundary, for a data session being abandoned
     /// while the link stays up (B2.4): nothing written after this call belongs to the old
@@ -593,19 +554,14 @@ public struct BLEFlowEndpoint: Sendable {
     @discardableResult
     public mutating func cutPendingData() -> BLEDataCut {
         guard failure == nil else { return BLEDataCut() }
-        var cut = BLEDataCut(droppedUnreleasedBytes: pendingBytes)
-        pending.removeAll()
-        pendingBytes = 0
-        stalled = false
+        var cut = BLEDataCut(droppedUnreleasedBytes: dropUnreleased())
         if outbox.queuedDataBytes > 0 {
             cut.droppedReleasedBytes = releasedLength
             cut.cutMessageInFlight = releasedWritten
             sentTotal -= UInt64(releasedLength)
             outbox.discardData()
         }
-        releasedLength = 0
-        releasedWritten = false
-        releasedEnqueuedAt = nil
+        clearReleased()
         return cut
     }
 
@@ -645,13 +601,7 @@ public struct BLEFlowEndpoint: Sendable {
         if flags & 0x3F == BLEChannel.data.rawValue {
             let header = flags & 0x80 != 0 ? BLEFragmenter.firstHeaderLength : BLEFragmenter.continuationHeaderLength
             dataBytesSent += UInt64(taken.count - header)
-            if outbox.queuedDataBytes == 0 {
-                releasedEnqueuedAt = nil
-                releasedLength = 0
-                releasedWritten = false
-            } else {
-                releasedWritten = true
-            }
+            if outbox.queuedDataBytes == 0 { clearReleased() } else { releasedWritten = true }
         } else {
             controlBytesSent += UInt64(taken.count)
         }
@@ -675,28 +625,20 @@ public struct BLEFlowEndpoint: Sendable {
             controlReassembler.expire(now: now)
             if dataReassembler.expire(now: now).contains(.data) { throw BLEFlowError.partialDataExpired }
             let channelBits = fragment.first.map { $0 & 0x3F }
-            if channelBits == BLEChannel.control.rawValue {
-                controlBytesReceived += UInt64(fragment.count)
-            }
+            if channelBits == BLEChannel.control.rawValue { controlBytesReceived += UInt64(fragment.count) }
             // Data fragments go to the data reassembler; everything else, including empty
             // fragments and unknown channels, to the control one, which rejects them as before.
-            let accepted: (BLEChannel, Data)?
-            if channelBits == BLEChannel.data.rawValue {
-                accepted = try dataReassembler.accept(fragment, now: now)
-            } else {
-                accepted = try controlReassembler.accept(fragment, now: now)
-            }
+            let accepted = try channelBits == BLEChannel.data.rawValue
+                ? dataReassembler.accept(fragment, now: now) : controlReassembler.accept(fragment, now: now)
             guard case let (channel, message)? = accepted else { return nil }
             switch channel {
             case .control: return try acceptControl(message)
             case .data: return try acceptData(message)
             }
         } catch let error as BLEFlowError {
-            fail(error)
-            throw error
+            throw failing(error)
         } catch let error as BLEFramingError {
-            fail(.framing(error))
-            throw BLEFlowError.framing(error)
+            throw failing(.framing(error))
         }
     }
 
@@ -713,36 +655,91 @@ public struct BLEFlowEndpoint: Sendable {
         if let head = pending.first { oldest = min(oldest ?? head.enqueuedAt, head.enqueuedAt) }
         return BLEFlowMetrics(queuedDataBytes: pendingBytes + outbox.queuedDataBytes,
                               oldestQueuedAge: oldest.map { max(0, now - $0) } ?? 0,
-                              dataBytesSent: dataBytesSent,
-                              dataBytesReceived: dataBytesReceived,
-                              controlBytesSent: controlBytesSent,
-                              controlBytesReceived: controlBytesReceived,
-                              creditStalls: creditStalls,
-                              isCreditStalled: stalled,
-                              availableCredit: creditLimit - sentTotal,
-                              unreadDataBytes: unreadBytes,
-                              grantsSent: grantsSent,
-                              grantsReceived: grantsReceived)
+                              dataBytesSent: dataBytesSent, dataBytesReceived: dataBytesReceived,
+                              controlBytesSent: controlBytesSent, controlBytesReceived: controlBytesReceived,
+                              creditStalls: creditStalls, isCreditStalled: stalled,
+                              availableCredit: creditLimit - sentTotal, unreadDataBytes: unreadBytes,
+                              grantsSent: grantsSent, grantsReceived: grantsReceived)
     }
 
     // MARK: Internals
+
+    /// The cumulative limit this end can grant now: everything read plus the receive window.
+    private var grantCeiling: UInt64 { consumedTotal + UInt64(configuration.receiveWindow) }
 
     /// Counts `count` received bytes as read and owes a grant once enough credit is reclaimable.
     private mutating func consumed(_ count: Int) {
         consumedTotal += UInt64(count)
         let window = UInt64(configuration.receiveWindow)
-        let reclaimable = consumedTotal + window - advertisedLimit
+        let reclaimable = grantCeiling - advertisedLimit
         if reclaimable >= max(1, window / 4) || (unreadBytes == 0 && reclaimable > 0) {
             grantOwed = true
         }
     }
 
-    /// `[BLEControlKind.application][message]`, allocated once at its final size.
-    private static func applicationEnvelope(_ message: Data) -> Data {
+    /// The limit owed to the peer when grants travel in `mode`, or nil (none owed, another
+    /// mode, or failed). A grant owed but no higher than the last one is no longer owed.
+    private mutating func grantDue(in mode: BLECreditMode) -> UInt64? {
+        guard creditMode == mode, grantOwed, failure == nil else { return nil }
+        let limit = grantCeiling
+        guard limit > advertisedLimit else {
+            grantOwed = false
+            return nil
+        }
+        return limit
+    }
+
+    /// Plaintext grants are staged only in plaintext mode; sealed ones go through the caller.
+    private mutating func stageGrant() {
+        // A full control queue leaves the grant owed; the next offer retries it.
+        guard let limit = grantDue(in: .plaintext),
+              (try? outbox.enqueue(BLECreditGrant(limit: limit).encoded(), on: .control)) == true else { return }
+        advertisedLimit = limit
+        grantOwed = false
+        grantsSent += 1
+    }
+
+    /// Applies a grant from the peer, received `sealed` (opened by the control session) or as a
+    /// plaintext flow message. Before negotiation it is unauthenticated, an older peer's initial
+    /// grant or a forgery, so it is only held, and applied if negotiation allows it. Afterwards a
+    /// grant that travelled the other way than the negotiated mode fails the endpoint.
+    private mutating func applyGrant(_ grant: BLECreditGrant, sealed: Bool) throws -> BLEFlowInbound? {
+        if creditMode == .awaitingAuthentication {
+            if sealed {
+                heldSealedLimit = max(heldSealedLimit ?? 0, grant.limit)
+            } else {
+                heldPlaintextLimit = max(heldPlaintextLimit ?? 0, grant.limit)
+            }
+            return nil
+        }
+        guard creditMode == (sealed ? BLECreditMode.sealed : .plaintext) else {
+            throw sealed ? BLEFlowError.sealedCreditRefused : BLEFlowError.plaintextCreditRefused
+        }
+        return raiseCredit(to: grant.limit)
+    }
+
+    /// Cumulative limits: a repeated or lower grant changes nothing.
+    private mutating func raiseCredit(to limit: UInt64) -> BLEFlowInbound? {
+        guard limit > creditLimit else { return nil }
+        creditLimit = limit
+        grantsReceived += 1
+        return .creditGranted
+    }
+
+    /// Queues `[BLEControlKind.application][message]` ahead of all data, the envelope allocated
+    /// once at its final size.
+    private mutating func enqueueApplicationControl(_ message: Data) throws -> Bool {
         var envelope = Data(capacity: 1 + message.count)
         envelope.append(BLEControlKind.application)
         envelope.append(message)
-        return envelope
+        return try outbox.enqueue(envelope, on: .control)
+    }
+
+    private func checkDataMessage(_ message: Data) throws {
+        guard !message.isEmpty else { throw BLEFlowError.emptyDataMessage }
+        guard message.count <= configuration.maximumDataMessageLength else {
+            throw BLEFlowError.dataMessageTooLarge(message.count)
+        }
     }
 
     private mutating func append(_ message: Data, now: TimeInterval) {
@@ -750,19 +747,20 @@ public struct BLEFlowEndpoint: Sendable {
         pendingBytes += message.count
     }
 
-    /// Plaintext grants are staged only in plaintext mode; sealed ones go through the caller.
-    private mutating func stageGrant() {
-        guard creditMode == .plaintext, grantOwed, failure == nil else { return }
-        let limit = consumedTotal + UInt64(configuration.receiveWindow)
-        guard limit > advertisedLimit else {
-            grantOwed = false
-            return
-        }
-        // A full control queue leaves the grant owed; the next offer retries it.
-        guard (try? outbox.enqueue(BLECreditGrant(limit: limit).encoded(), on: .control)) == true else { return }
-        advertisedLimit = limit
-        grantOwed = false
-        grantsSent += 1
+    /// Drops data not yet released to the link, returning its size.
+    private mutating func dropUnreleased() -> Int {
+        let dropped = pendingBytes
+        pending.removeAll()
+        pendingBytes = 0
+        stalled = false
+        return dropped
+    }
+
+    /// Forgets the released message once it is fully written or dropped.
+    private mutating func clearReleased() {
+        releasedEnqueuedAt = nil
+        releasedLength = 0
+        releasedWritten = false
     }
 
     private mutating func releaseData() {
@@ -799,31 +797,14 @@ public struct BLEFlowEndpoint: Sendable {
             }
             return .control(Data(message.dropFirst()))
         case BLEControlKind.credit:
-            let grant = try BLECreditGrant.decode(message)
-            switch creditMode {
-            case .awaitingAuthentication:
-                // Unauthenticated: an older peer's initial grant, or a forgery. Applied only if
-                // negotiation finds an older peer; dropped under sealed credit.
-                heldPlaintextLimit = max(heldPlaintextLimit ?? 0, grant.limit)
-                return nil
-            case .sealed:
-                throw BLEFlowError.plaintextCreditRefused
-            case .plaintext:
-                guard grant.limit > creditLimit else { return nil }
-                creditLimit = grant.limit
-                grantsReceived += 1
-                return .creditGranted
-            }
+            return try applyGrant(BLECreditGrant.decode(message), sealed: false)
         default:
             throw BLEFlowError.unknownControlKind(kind)
         }
     }
 
     private mutating func acceptData(_ message: Data) throws -> BLEFlowInbound? {
-        guard !message.isEmpty else { throw BLEFlowError.emptyDataMessage }
-        guard message.count <= configuration.maximumDataMessageLength else {
-            throw BLEFlowError.dataMessageTooLarge(message.count)
-        }
+        try checkDataMessage(message)
         // Checked against the latest grant this end staged; the peer holds that one or less.
         let total = receivedTotal + UInt64(message.count)
         guard total <= advertisedLimit else {
@@ -836,14 +817,12 @@ public struct BLEFlowEndpoint: Sendable {
         return .dataAvailable
     }
 
-    private mutating func fail(_ error: BLEFlowError) {
+    /// Fails the endpoint (see `failure`) and returns `error` for the caller to throw.
+    private mutating func failing(_ error: BLEFlowError) -> BLEFlowError {
         failure = error
-        pending.removeAll()
-        pendingBytes = 0
-        stalled = false
+        _ = dropUnreleased()
         outbox.discardData()
-        releasedEnqueuedAt = nil
-        releasedLength = 0
-        releasedWritten = false
+        clearReleased()
+        return error
     }
 }

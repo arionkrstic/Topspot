@@ -126,11 +126,6 @@ public struct PeerCandidates<ID: Hashable> {
         var retryAt: TimeInterval?
     }
 
-    private enum Outcome {
-        case bound(ID)
-        case exhausted(PeerCandidateExhaustion)
-    }
-
     public let configuration: PeerCandidateConfiguration
     public let startedAt: TimeInterval
     public private(set) var attemptsMade = 0
@@ -140,7 +135,8 @@ public struct PeerCandidates<ID: Hashable> {
     private var rejected: [ID] = []
     private var rejectedSet: Set<ID> = []
     private var nextOrder = 0
-    private var outcome: Outcome?
+    /// `.bound` or `.exhausted` once the search is over; `next` then returns it for good.
+    private var outcome: PeerCandidateDecision<ID>?
 
     public init(configuration: PeerCandidateConfiguration = PeerCandidateConfiguration(), startedAt now: TimeInterval) {
         self.configuration = configuration
@@ -174,25 +170,20 @@ public struct PeerCandidates<ID: Hashable> {
         var arrival: [ID] = []
         for advertisement in advertisements {
             guard let scope = PeerCandidateScope.of(interfaceName: advertisement.interfaceName) else { continue }
-            if let existing = current[advertisement.id] {
-                current[advertisement.id] = min(existing, scope)
-            } else {
-                current[advertisement.id] = scope
-                arrival.append(advertisement.id)
-            }
+            let known = current[advertisement.id]
+            if known == nil { arrival.append(advertisement.id) }
+            current[advertisement.id] = min(known ?? scope, scope)
         }
-        for (id, entry) in entries where current[id] == nil {
-            if entry.inFlightSince == nil {
-                entries[id] = nil
-            } else {
-                entries[id]?.advertised = false
-            }
+        for (id, var entry) in entries where current[id] == nil {
+            entry.advertised = false
+            entries[id] = entry.inFlightSince == nil ? nil : entry
         }
         for id in arrival where !rejectedSet.contains(id) {
             let scope = current[id]!
-            if let existing = entries[id] {
-                entries[id]?.advertised = true
-                entries[id]?.scope = min(existing.scope, scope)
+            if var entry = entries[id] {
+                entry.advertised = true
+                entry.scope = min(entry.scope, scope)
+                entries[id] = entry
             } else if entries.count < configuration.maximumTracked {
                 entries[id] = Entry(id: id, scope: scope, order: nextOrder)
                 nextOrder += 1
@@ -202,22 +193,15 @@ public struct PeerCandidates<ID: Hashable> {
 
     /// The next step. Call repeatedly until it returns `.wait`, `.exhausted` or `.bound`.
     public mutating func next(now: TimeInterval) -> PeerCandidateDecision<ID> {
-        switch outcome {
-        case .bound(let id)?: return .bound(id)
-        case .exhausted(let reason)?: return .exhausted(reason)
-        case nil: break
-        }
+        if let outcome { return outcome }
         if let late = entries.values
             .filter({ $0.inFlightSince.map { now >= $0 + configuration.attemptTimeout } ?? false })
             .min(by: Self.precedes) {
             record(late.id, .timedOut, now: now)
             return .abandon(late.id)
         }
-        if now >= deadlineTime {
-            outcome = .exhausted(.deadline)
-            return .exhausted(.deadline)
-        }
-        let flying = entries.values.filter { $0.inFlightSince != nil }.count
+        if now >= deadlineTime { return finish(.exhausted(.deadline)) }
+        let flying = entries.values.lazy.filter { $0.inFlightSince != nil }.count
         if flying < configuration.maximumConcurrent, attemptsMade < configuration.maximumAttempts,
            let pick = entries.values.filter({ isEligible($0, now: now) }).min(by: Self.precedes) {
             entries[pick.id]?.inFlightSince = now
@@ -226,10 +210,7 @@ public struct PeerCandidates<ID: Hashable> {
             attemptsMade += 1
             return .dial(pick.id)
         }
-        if attemptsMade >= configuration.maximumAttempts, flying == 0 {
-            outcome = .exhausted(.attempts)
-            return .exhausted(.attempts)
-        }
+        if attemptsMade >= configuration.maximumAttempts, flying == 0 { return finish(.exhausted(.attempts)) }
         var wake = deadlineTime
         for entry in entries.values {
             if let since = entry.inFlightSince { wake = min(wake, since + configuration.attemptTimeout) }
@@ -255,6 +236,11 @@ public struct PeerCandidates<ID: Hashable> {
         for other in others { entries[other]?.inFlightSince = nil }
         entries[id]?.inFlightSince = nil
         return others
+    }
+
+    private mutating func finish(_ decision: PeerCandidateDecision<ID>) -> PeerCandidateDecision<ID> {
+        outcome = decision
+        return decision
     }
 
     private mutating func record(_ id: ID, _ failure: PeerCandidateFailure, now: TimeInterval) {
