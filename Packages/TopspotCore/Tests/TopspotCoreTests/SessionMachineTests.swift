@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 import TopspotCore
 
@@ -394,5 +395,39 @@ final class SessionMachineTests: XCTestCase {
         _ = machine.handle(.received(.goodbye), now: 5)
         XCTAssertEqual(machine.status, .offline(.gatewayStopped))
         XCTAssertEqual(machine.handle(.tick, now: 500), [])
+    }
+
+    // MARK: Optional control features (D16)
+
+    func testPeerFeaturesComeFromTheAuthenticatedAdvertAndEndWithTheSession() {
+        var machine = makeMachine()
+        machine.establishControl()
+        XCTAssertEqual(machine.peerFeatures, ControlFeatures.supported)
+        XCTAssertTrue(machine.peerMessagesAccepted)
+
+        // An older gateway's advert has no features: it supports none of the additions.
+        _ = machine.handle(.received(.capabilities(CapabilityAdvert(dataTransports: everything, features: []))), now: 1)
+        XCTAssertEqual(machine.peerFeatures, ControlFeatures())
+
+        _ = machine.handle(.controlLost, now: 2)
+        XCTAssertFalse(machine.peerMessagesAccepted, "nothing received counts while control is recovered")
+        _ = machine.handle(.userDisconnect, now: 3)
+        XCTAssertNil(machine.peerFeatures)
+    }
+
+    func testDemandMessagesLeaveTheSessionUnchanged() {
+        var machine = makeMachine()
+        machine.establishControl()
+        machine.acceptPendingAndReady()
+        let report = GatewayDemandReport(queuedBytes: 70_000, oldestQueuedAgeMilliseconds: 900,
+                                         bytesFromInternet: 1 << 40, spanMilliseconds: 1_000)
+        let messages: [ControlMessage] = [.gatewayDemand(report), .ping(ControlPing(id: 1)), .pong(ControlPing(id: 1))]
+        for message in messages {
+            var copy = machine
+            XCTAssertEqual(copy.handle(.received(message), now: 5), [], "\(message)")
+            XCTAssertEqual(copy.status, machine.status)
+            XCTAssertEqual(copy.active, machine.active)
+            XCTAssertEqual(copy.pendingProposal, machine.pendingProposal)
+        }
     }
 }

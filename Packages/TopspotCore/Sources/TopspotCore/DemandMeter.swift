@@ -42,9 +42,15 @@ public struct DemandMeasurement: Equatable, Sendable {
     public var oldestQueuedAge: TimeInterval
     /// True when a counter restarted inside this window.
     public var counterReset: Bool
+    /// True when a fresh gateway report contributed: its queue and age always, and its
+    /// Internet-side download rate when it had one.
+    public var includesGatewayReport: Bool
+    /// The gateway's queue toward this client included in `sample.queuedBytes`.
+    public var gatewayQueuedBytes: Int
 
     public init(sample: DemandSample, uplinkBytesPerSecond: Double, downlinkBytesPerSecond: Double,
-                bytes: UInt64, window: TimeInterval, oldestQueuedAge: TimeInterval, counterReset: Bool) {
+                bytes: UInt64, window: TimeInterval, oldestQueuedAge: TimeInterval, counterReset: Bool,
+                includesGatewayReport: Bool = false, gatewayQueuedBytes: Int = 0) {
         self.sample = sample
         self.uplinkBytesPerSecond = uplinkBytesPerSecond
         self.downlinkBytesPerSecond = downlinkBytesPerSecond
@@ -52,6 +58,8 @@ public struct DemandMeasurement: Equatable, Sendable {
         self.window = window
         self.oldestQueuedAge = oldestQueuedAge
         self.counterReset = counterReset
+        self.includesGatewayReport = includesGatewayReport
+        self.gatewayQueuedBytes = gatewayQueuedBytes
     }
 }
 
@@ -65,11 +73,16 @@ public struct DemandMeterConfiguration: Equatable, Sendable {
     /// oldest queue age counts as observed interactive delay (D03 "unacceptable interactive
     /// delay"). A hypothesis to calibrate, like the policy's thresholds.
     public var queueAgeCountsAsDelay = true
+    /// A gateway report received longer ago than this, on the reading's clock, is stale and
+    /// ignored: the sample falls back to the Mac's own counters and queue.
+    public var gatewayReportMaximumAge: TimeInterval = 3
 
-    public init(interval: TimeInterval = 1, maximumGap: TimeInterval = 5, queueAgeCountsAsDelay: Bool = true) {
+    public init(interval: TimeInterval = 1, maximumGap: TimeInterval = 5, queueAgeCountsAsDelay: Bool = true,
+                gatewayReportMaximumAge: TimeInterval = 3) {
         self.interval = interval
         self.maximumGap = maximumGap
         self.queueAgeCountsAsDelay = queueAgeCountsAsDelay
+        self.gatewayReportMaximumAge = gatewayReportMaximumAge
     }
 }
 
@@ -85,12 +98,30 @@ public struct DemandMeterConfiguration: Equatable, Sendable {
 ///
 /// Offered rate is (uplink + downlink bytes offered in the window) / window length.
 /// `queuedBytes` is the latest reading's, not an average: a backlog is acted on as it stands.
+///
+/// Gateway reports (`noteGatewayReport`) close the Mac's blind spots: the Mac's download
+/// counter cannot exceed what the current link delivers, and the Mac cannot see what waits on
+/// the iPhone. While the latest report is fresh (received at most
+/// `gatewayReportMaximumAge` before the reading), the downlink rate is the gateway's
+/// Internet-side rate when the report has one (counter difference to the previous report over
+/// the report's own gateway-clock span, so the two clocks are never compared), and the
+/// gateway's queue and its age are added to the Mac's. A stale report counts for nothing.
+///
+/// Interactive latency comes from `noteInteractiveLatency`, which `TransportCoordinator` feeds
+/// with BLE control round trips while BLE carries data, and from the oldest queue age.
 public struct DemandMeter: Sendable {
     public let configuration: DemandMeterConfiguration
     /// Counter restarts seen (each counter separately); each restarted counter counts from zero.
     public private(set) var counterResets = 0
     /// Readings that started a new baseline after a gap or a clock that went backwards.
     public private(set) var gaps = 0
+    /// Gateway reports taken in.
+    public private(set) var gatewayReports = 0
+
+    private var gatewayReport: GatewayDemandReport?
+    private var gatewayReportAt: TimeInterval?
+    /// Internet-side bytes per second from the latest report and the one before it.
+    private var gatewayDownlinkRate: Double?
 
     private var previous: DemandReading?
     private var windowStart: TimeInterval = 0
@@ -104,15 +135,44 @@ public struct DemandMeter: Sendable {
         var configuration = configuration
         if !(configuration.interval > 0) || !configuration.interval.isFinite { configuration.interval = 1 }
         if !(configuration.maximumGap >= configuration.interval) { configuration.maximumGap = configuration.interval }
+        if !(configuration.gatewayReportMaximumAge >= 0) || !configuration.gatewayReportMaximumAge.isFinite {
+            configuration.gatewayReportMaximumAge = 3
+        }
         self.configuration = configuration
     }
 
     private var tolerance: TimeInterval { configuration.interval / 4 }
 
-    /// Forgets the baseline; the next reading starts a new one. Counts are kept.
+    /// Forgets the baseline and any gateway report; the next reading starts a new one.
+    /// Counts are kept.
     public mutating func reset() {
         previous = nil
         clearWindow()
+        forgetGatewayReports()
+    }
+
+    /// Takes in one gateway report, stamped with the time it was received on the reading
+    /// clock. Its rate, if any, is relative to the previous report taken in since the last
+    /// `forgetGatewayReports()`; call that whenever the control session ends, so a report
+    /// from a new session is never compared with an old one.
+    public mutating func noteGatewayReport(_ report: GatewayDemandReport, receivedAt time: TimeInterval) {
+        guard time.isFinite else { return }
+        if let previous = gatewayReport, report.spanMilliseconds > 0,
+           report.bytesFromInternet >= previous.bytesFromInternet {
+            gatewayDownlinkRate = Double(report.bytesFromInternet - previous.bytesFromInternet) / report.span
+        } else {
+            gatewayDownlinkRate = nil
+        }
+        gatewayReport = report
+        gatewayReportAt = time
+        gatewayReports += 1
+    }
+
+    /// Drops gateway reports; samples use the Mac's counters until the next one arrives.
+    public mutating func forgetGatewayReports() {
+        gatewayReport = nil
+        gatewayReportAt = nil
+        gatewayDownlinkRate = nil
     }
 
     /// A measured round trip of an interactive exchange. The window keeps its largest.
@@ -144,16 +204,29 @@ public struct DemandMeter: Sendable {
         let window = reading.time - windowStart
         guard window > 0 else { return nil }
         let up = Double(windowUp) / window
-        let down = Double(windowDown) / window
-        let queued = max(0, reading.queuedBytes)
-        let age = queued > 0 ? max(0, reading.oldestQueuedAge.isFinite ? reading.oldestQueuedAge : 0) : 0
+        var down = Double(windowDown) / window
+        var queued = max(0, reading.queuedBytes)
+        var age = queued > 0 ? max(0, reading.oldestQueuedAge.isFinite ? reading.oldestQueuedAge : 0) : 0
+        var gatewayQueued = 0
+        var includesGateway = false
+        if let report = gatewayReport, let at = gatewayReportAt,
+           abs(reading.time - at) <= configuration.gatewayReportMaximumAge {
+            includesGateway = true
+            if let rate = gatewayDownlinkRate { down = rate }
+            gatewayQueued = Int(report.queuedBytes)
+            if gatewayQueued > 0 {
+                queued = queued > Int.max - gatewayQueued ? Int.max : queued + gatewayQueued
+                age = max(age, report.oldestQueuedAge)
+            }
+        }
         var latency = windowLatency
         if configuration.queueAgeCountsAsDelay, age > 0 { latency = max(latency ?? 0, age) }
         let measurement = DemandMeasurement(
             sample: DemandSample(time: reading.time, offeredBytesPerSecond: up + down,
                                  queuedBytes: queued, interactiveLatency: latency),
             uplinkBytesPerSecond: up, downlinkBytesPerSecond: down,
-            bytes: windowUp &+ windowDown, window: window, oldestQueuedAge: age, counterReset: windowReset)
+            bytes: windowUp &+ windowDown, window: window, oldestQueuedAge: age, counterReset: windowReset,
+            includesGatewayReport: includesGateway, gatewayQueuedBytes: gatewayQueued)
 
         windowStart = reading.time
         // The first later grid point this reading is not already due for.
@@ -190,5 +263,89 @@ public struct DemandMeter: Sendable {
         counterResets += 1
         windowReset = true
         return new
+    }
+}
+
+public struct ControlProbeConfiguration: Equatable, Sendable {
+    /// Pings are at least this far apart (less a twentieth, for timer jitter).
+    public var interval: TimeInterval = 5
+    /// A ping unanswered this long is given up. The wait so far is reported as a round trip of
+    /// at least this long, because control that slow is itself unacceptable interactive delay.
+    public var timeout: TimeInterval = 5
+
+    public init(interval: TimeInterval = 5, timeout: TimeInterval = 5) {
+        self.interval = interval
+        self.timeout = timeout
+    }
+}
+
+/// Paces BLE control round-trip probes and turns answers into round-trip times. Pure: the
+/// caller supplies times from one monotonic clock and sends the pings it returns.
+///
+/// One ping is outstanding at a time. A pong counts only if it answers that ping; a late,
+/// repeated or forged identifier is ignored. `TransportCoordinator` asks for a ping only in
+/// Auto, while BLE carries data, data is flowing and the gateway advertised
+/// `ControlFeatures.controlPing`; it resets the probe whenever control is lost.
+///
+/// What this measures: BLE control round-trip time, with control prioritized over data on
+/// the link. While BLE carries data that is a proxy for interactive latency on the BLE path:
+/// it includes the radio's connection interval and retransmissions but not time spent behind
+/// queued data, which the queue age covers. It says nothing about peer Wi-Fi or USB latency,
+/// so it is never used while another transport carries data.
+public struct ControlLatencyProbe: Sendable {
+    public let configuration: ControlProbeConfiguration
+    public private(set) var pingsSent = 0
+    public private(set) var answered = 0
+    public private(set) var timedOut = 0
+    private var nextID: UInt32 = 1
+    private var outstanding: ControlPing?
+    private var outstandingSince: TimeInterval = 0
+    private var lastSentAt: TimeInterval?
+
+    public init(configuration: ControlProbeConfiguration = ControlProbeConfiguration()) {
+        var configuration = configuration
+        if !(configuration.interval > 0) || !configuration.interval.isFinite { configuration.interval = 5 }
+        if !(configuration.timeout > 0) || !configuration.timeout.isFinite { configuration.timeout = 5 }
+        self.configuration = configuration
+    }
+
+    /// True while a ping waits for its answer.
+    public var awaitingAnswer: Bool { outstanding != nil }
+
+    /// Forgets the outstanding ping and the pacing, for example when control is lost.
+    /// Identifiers keep counting, so an answer from an earlier link never matches.
+    public mutating func reset() {
+        outstanding = nil
+        lastSentAt = nil
+    }
+
+    /// Gives up a ping unanswered for `timeout`; returns how long it has waited.
+    public mutating func expire(now: TimeInterval) -> TimeInterval? {
+        guard outstanding != nil, now.isFinite, now - outstandingSince >= configuration.timeout else { return nil }
+        outstanding = nil
+        timedOut += 1
+        return now - outstandingSince
+    }
+
+    /// A ping to send now, if `eligible` and one is due.
+    public mutating func pingIfDue(now: TimeInterval, eligible: Bool) -> ControlPing? {
+        guard eligible, now.isFinite, outstanding == nil else { return nil }
+        if let last = lastSentAt, now >= last, now - last < configuration.interval - configuration.interval / 20 { return nil }
+        let ping = ControlPing(id: nextID)
+        nextID &+= 1
+        if nextID == 0 { nextID = 1 }
+        outstanding = ping
+        outstandingSince = now
+        lastSentAt = now
+        pingsSent += 1
+        return ping
+    }
+
+    /// The round-trip time when `pong` answers the outstanding ping.
+    public mutating func pongReceived(_ pong: ControlPing, now: TimeInterval) -> TimeInterval? {
+        guard let waiting = outstanding, waiting == pong, now.isFinite, now >= outstandingSince else { return nil }
+        outstanding = nil
+        answered += 1
+        return now - outstandingSince
     }
 }

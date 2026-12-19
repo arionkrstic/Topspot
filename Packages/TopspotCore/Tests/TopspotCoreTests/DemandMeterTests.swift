@@ -220,4 +220,134 @@ final class DemandMeterTests: XCTestCase {
             return XCTFail("the policy must see the demand behind a slow link: \(recommendations[0])")
         }
     }
+
+    // MARK: - Gateway reports (D16)
+
+    private func gatewayReport(_ internet: UInt64, span: UInt32 = 1_000, queued: UInt32 = 0,
+                               ageMilliseconds: UInt32 = 0) -> GatewayDemandReport {
+        GatewayDemandReport(queuedBytes: queued, oldestQueuedAgeMilliseconds: ageMilliseconds,
+                            bytesFromInternet: internet, spanMilliseconds: span)
+    }
+
+    func testFreshGatewayReportGivesTheDownlinkRateAndAddsTheGatewayQueue() throws {
+        var meter = DemandMeter()
+        _ = meter.record(reading(0, up: 0, down: 0))
+        meter.noteGatewayReport(gatewayReport(1_000_000, span: 0), receivedAt: 0.2)
+        let first = try XCTUnwrap(meter.record(reading(1, up: 2_000, down: 5_000, queued: 1_000, age: 0.1)))
+        XCTAssertTrue(first.includesGatewayReport)
+        XCTAssertEqual(first.downlinkBytesPerSecond, 5_000, accuracy: 1e-9, "no rate from a lone report: the Mac's own")
+
+        // 120 000 bytes over the gateway's 2 s span; the gateway holds 50 000 bytes, the oldest 0.4 s.
+        meter.noteGatewayReport(gatewayReport(1_120_000, span: 2_000, queued: 50_000, ageMilliseconds: 400), receivedAt: 1.5)
+        let m = try XCTUnwrap(meter.record(reading(2, up: 4_000, down: 10_000, queued: 1_000, age: 0.1)))
+        XCTAssertTrue(m.includesGatewayReport)
+        XCTAssertEqual(m.downlinkBytesPerSecond, 60_000, accuracy: 1e-9, "the gateway's Internet-side rate")
+        XCTAssertEqual(m.uplinkBytesPerSecond, 2_000, accuracy: 1e-9)
+        XCTAssertEqual(m.sample.offeredBytesPerSecond, 62_000, accuracy: 1e-9)
+        XCTAssertEqual(m.sample.queuedBytes, 51_000, "both ends' queues")
+        XCTAssertEqual(m.gatewayQueuedBytes, 50_000)
+        XCTAssertEqual(m.oldestQueuedAge, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(m.sample.interactiveLatency), 0.4, accuracy: 1e-9)
+        XCTAssertEqual(m.bytes, 7_000, "bytes still count what the Mac's applications saw")
+        XCTAssertEqual(meter.gatewayReports, 2)
+    }
+
+    func testGatewayReportOlderThanThreeSecondsIsIgnored() throws {
+        var meter = DemandMeter()
+        _ = meter.record(reading(2.5, up: 0))
+        meter.noteGatewayReport(gatewayReport(0, span: 0), receivedAt: 0)
+        meter.noteGatewayReport(gatewayReport(90_000, queued: 70_000, ageMilliseconds: 800), receivedAt: 0.5)
+        // Received at 0.5: still fresh at 3.5, exactly 3 s later; stale at 4.5.
+        let fresh = try XCTUnwrap(meter.record(reading(3.5, up: 0, down: 500)))
+        XCTAssertTrue(fresh.includesGatewayReport)
+        XCTAssertEqual(fresh.downlinkBytesPerSecond, 90_000, accuracy: 1e-9)
+        XCTAssertEqual(fresh.sample.queuedBytes, 70_000)
+        XCTAssertEqual(try XCTUnwrap(fresh.sample.interactiveLatency), 0.8, accuracy: 1e-9)
+        let stale = try XCTUnwrap(meter.record(reading(4.5, up: 0, down: 1_500)))
+        XCTAssertFalse(stale.includesGatewayReport)
+        XCTAssertEqual(stale.downlinkBytesPerSecond, 1_000, accuracy: 1e-9, "the Mac's own counter")
+        XCTAssertEqual(stale.sample.queuedBytes, 0)
+        XCTAssertNil(stale.sample.interactiveLatency, "a stale queue age is not delay")
+
+        var strict = DemandMeter(configuration: DemandMeterConfiguration(gatewayReportMaximumAge: 1))
+        _ = strict.record(reading(0, up: 0))
+        strict.noteGatewayReport(gatewayReport(5, queued: 10), receivedAt: 0)
+        XCTAssertTrue(try XCTUnwrap(strict.record(reading(1, up: 0))).includesGatewayReport)
+        XCTAssertFalse(try XCTUnwrap(strict.record(reading(2, up: 0))).includesGatewayReport, "configurable")
+    }
+
+    func testGatewayRateNeedsAPreviousReportASpanAndACounterThatDidNotRestart() throws {
+        var meter = DemandMeter()
+        _ = meter.record(reading(0, up: 0))
+        meter.noteGatewayReport(gatewayReport(50_000), receivedAt: 0.5)
+        XCTAssertEqual(try XCTUnwrap(meter.record(reading(1, up: 0, down: 700))).downlinkBytesPerSecond, 700,
+                       accuracy: 1e-9, "a first report has nothing to compare with, whatever its span")
+        meter.noteGatewayReport(gatewayReport(90_000), receivedAt: 1.5)
+        XCTAssertEqual(try XCTUnwrap(meter.record(reading(2, up: 0, down: 1_400))).downlinkBytesPerSecond, 40_000,
+                       accuracy: 1e-9)
+        meter.noteGatewayReport(gatewayReport(95_000, span: 0), receivedAt: 2.5)
+        XCTAssertEqual(try XCTUnwrap(meter.record(reading(3, up: 0, down: 2_100))).downlinkBytesPerSecond, 700,
+                       accuracy: 1e-9, "no span: the gateway cannot say when the bytes arrived")
+        meter.noteGatewayReport(gatewayReport(10, span: 1_000), receivedAt: 3.5)
+        XCTAssertEqual(try XCTUnwrap(meter.record(reading(4, up: 0, down: 2_800))).downlinkBytesPerSecond, 700,
+                       accuracy: 1e-9, "the gateway's counter restarted: a new series")
+        meter.noteGatewayReport(gatewayReport(20_010, span: 500), receivedAt: 4.5)
+        XCTAssertEqual(try XCTUnwrap(meter.record(reading(5, up: 0, down: 3_500))).downlinkBytesPerSecond, 40_000,
+                       accuracy: 1e-9)
+    }
+
+    func testForgettingOrResettingDropsGatewayReports() throws {
+        var meter = DemandMeter()
+        _ = meter.record(reading(0, up: 0))
+        meter.noteGatewayReport(gatewayReport(0, span: 0), receivedAt: 0)
+        meter.noteGatewayReport(gatewayReport(60_000, queued: 1_000, ageMilliseconds: 10), receivedAt: 0.5)
+        meter.forgetGatewayReports()
+        let m = try XCTUnwrap(meter.record(reading(1, up: 0, down: 900)))
+        XCTAssertFalse(m.includesGatewayReport)
+        XCTAssertEqual(m.downlinkBytesPerSecond, 900, accuracy: 1e-9)
+
+        // A report after forgetting starts a new series: no rate against the forgotten one.
+        meter.noteGatewayReport(gatewayReport(120_000), receivedAt: 1.5)
+        XCTAssertEqual(try XCTUnwrap(meter.record(reading(2, up: 0, down: 1_800))).downlinkBytesPerSecond, 900,
+                       accuracy: 1e-9)
+
+        meter.noteGatewayReport(gatewayReport(180_000), receivedAt: 2.5)
+        meter.reset()
+        _ = meter.record(reading(3, up: 0, down: 0))
+        let after = try XCTUnwrap(meter.record(reading(4, up: 0, down: 300)))
+        XCTAssertFalse(after.includesGatewayReport, "reset forgets gateway reports too")
+        meter.noteGatewayReport(gatewayReport(1, span: 1_000), receivedAt: .nan)
+        XCTAssertEqual(meter.gatewayReports, 4, "a report without a finite receive time is dropped")
+    }
+
+    // MARK: - Control latency probe
+
+    func testProbePacesPingsAndMatchesOnlyTheOutstandingOne() throws {
+        var probe = ControlLatencyProbe()
+        XCTAssertNil(probe.pingIfDue(now: 0, eligible: false))
+        let first = try XCTUnwrap(probe.pingIfDue(now: 1, eligible: true))
+        XCTAssertNil(probe.pingIfDue(now: 1.5, eligible: true), "one outstanding at a time")
+        XCTAssertNil(probe.pongReceived(ControlPing(id: first.id &+ 1), now: 1.2), "not the outstanding ping")
+        XCTAssertEqual(try XCTUnwrap(probe.pongReceived(first, now: 1.3)), 0.3, accuracy: 1e-9)
+        XCTAssertNil(probe.pongReceived(first, now: 1.4), "a repeated answer counts once")
+        XCTAssertNil(probe.pingIfDue(now: 5.7, eligible: true), "at most every 5 s")
+        let second = try XCTUnwrap(probe.pingIfDue(now: 5.75, eligible: true), "a timer a little early still probes")
+        XCTAssertNotEqual(second.id, first.id)
+        XCTAssertEqual(probe.pingsSent, 2)
+        XCTAssertEqual(probe.answered, 1)
+    }
+
+    func testUnansweredPingTimesOutAsAtLeastItsWait() throws {
+        var probe = ControlLatencyProbe()
+        let ping = try XCTUnwrap(probe.pingIfDue(now: 10, eligible: true))
+        XCTAssertNil(probe.expire(now: 14.9))
+        XCTAssertEqual(try XCTUnwrap(probe.expire(now: 15.5)), 5.5, accuracy: 1e-9)
+        XCTAssertNil(probe.pongReceived(ping, now: 15.6), "too late: already given up")
+        XCTAssertEqual(probe.timedOut, 1)
+        XCTAssertNotNil(probe.pingIfDue(now: 15.6, eligible: true))
+
+        probe.reset()
+        XCTAssertFalse(probe.awaitingAnswer)
+        XCTAssertNotNil(probe.pingIfDue(now: 15.7, eligible: true), "reset clears the pacing with the outstanding ping")
+    }
 }

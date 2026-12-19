@@ -36,10 +36,16 @@ private final class ControlPlane {
     let phoneIdentity = DeviceIdentity()
     var pairedOnPhone: [Data]
     lazy var client = ClientLink(plane: self)
+    /// The Mac's monotonic clock; the simulation moves it by hand.
+    var now: TimeInterval = 0
+    /// Always coordinated: the driver has no machine-only path, so a non-system random source
+    /// is passed explicitly (until 2026-12-19 this used the old initializer, which silently ran
+    /// the machine without a coordinator for any source but `SystemRandomSource`).
     lazy var driver = SessionDriver(machine: SessionMachine(pairedPeers: [phoneIdentity.peerID],
                                                             localTransports: [.bluetooth, .peerWiFi],
                                                             random: Jitterless()),
-                                    control: client, data: client, scheduler: client, clock: { 0 })
+                                    random: Jitterless(),
+                                    control: client, data: client, scheduler: client, clock: { [unowned self] in self.now })
     var gateway: GatewayMachine
     var gatewaySecure: SecureControlResponder
     var gatewayArmed: [TransportKind] = []
@@ -102,17 +108,23 @@ private final class ControlPlane {
                 toClient(reply)
                 apply(gateway.handle(.clientAuthenticated(gatewaySecure.peer!), now: 0))
             case .control(let plaintext):
-                apply(gateway.handle(.received(try ControlCodec.decode(plaintext)), now: 0))
+                let message = try ControlCodec.decode(plaintext)
+                gatewayReceived.append(message)
+                apply(gateway.handle(.received(message), now: now))
             }
         } catch {
             gatewayErrors.append(error)
         }
     }
 
+    private(set) var gatewaySent: [ControlMessage] = []
+    private(set) var gatewayReceived: [ControlMessage] = []
+
     func apply(_ effects: [GatewayEffect]) {
         for effect in effects {
             switch effect {
             case .send(let message):
+                gatewaySent.append(message)
                 toClient(try! gatewaySecure.seal(try! ControlCodec.encode(message)))
             case .armData(let kind):
                 gatewayArmed.append(kind)
@@ -148,6 +160,59 @@ final class ControlPlaneSimulationTests: XCTestCase {
         plane.driver.post(.dataReady(.peerWiFi))
         XCTAssertEqual(plane.driver.status, .online(.peerWiFi))
         XCTAssertEqual(plane.gateway.status, .serving(plane.macIdentity.peerID, .peerWiFi))
+    }
+
+    /// On BLE in Auto, the gateway's demand reports and the Mac's BLE control pings cross the
+    /// encrypted control channel in 20-byte fragments: the report reaches the Mac's meter and
+    /// the pong's round trip becomes interactive latency.
+    func testGatewayDemandAndControlPingsCrossEncryptedFramedControl() throws {
+        let plane = ControlPlane()
+        plane.apply(plane.gateway.handle(.userStart, now: 0))
+        _ = plane.gateway.handle(.cellularChanged(true), now: 0)
+        plane.driver.post(.bluetoothChanged(.poweredOn))
+        plane.driver.post(.userSelectMode(.bluetoothOnly))
+        plane.driver.post(.userConnect(plane.phoneIdentity.peerID))
+        _ = plane.gateway.handle(.controlConnected, now: 0)
+        plane.driver.post(.controlConnected(plane.phoneIdentity.peerID))
+        plane.settle()
+        XCTAssertTrue(plane.gatewayErrors.isEmpty, "\(plane.gatewayErrors)")
+        XCTAssertEqual(plane.gateway.clientFeatures, .supported, "the Mac advertised its features over control")
+        XCTAssertEqual(plane.driver.machine.peerFeatures, ControlFeatures.supported)
+        XCTAssertEqual(plane.client.opened, [.bluetooth])
+        _ = plane.gateway.handle(.dataLinkBound(.bluetooth), now: 0)
+        plane.driver.post(.dataReady(.bluetooth))
+        plane.driver.post(.userSelectMode(.auto))
+        plane.settle()
+        XCTAssertEqual(plane.driver.status, .online(.bluetooth))
+
+        // The iPhone samples its counters; the gateway machine sends a report to its client.
+        plane.apply(plane.gateway.handle(.demandSampled(GatewayDemandReading(time: 10, bytesFromInternet: 0)), now: 10))
+        plane.settle()
+        plane.apply(plane.gateway.handle(.demandSampled(GatewayDemandReading(time: 11, bytesFromInternet: 8_000,
+                                                                             queuedBytes: 3_000, oldestQueuedAge: 0.1)),
+                                         now: 11))
+        plane.settle()
+        XCTAssertEqual(plane.driver.coordinator.meter.gatewayReports, 2)
+
+        // The Mac samples; data flows on BLE, so a ping goes out and the gateway answers.
+        plane.now = 1
+        XCTAssertNil(plane.driver.record(DemandReading(time: 1, bytesFromApps: 0, bytesForApps: 0)))
+        plane.now = 2
+        let first = try XCTUnwrap(plane.driver.record(DemandReading(time: 2, bytesFromApps: 500, bytesForApps: 2_000)))
+        XCTAssertTrue(first.includesGatewayReport)
+        XCTAssertEqual(first.sample.queuedBytes, 3_000)
+        XCTAssertEqual(first.downlinkBytesPerSecond, 8_000, accuracy: 1e-9, "the gateway's rate, not the Mac's 2 000")
+        plane.now = 2.25  // the round trip completes a quarter of a second later
+        plane.settle()
+        guard case .ping(let ping)? = plane.gatewayReceived.last else {
+            return XCTFail("no ping reached the gateway")
+        }
+        XCTAssertEqual(plane.gatewaySent.last, .pong(ping))
+        XCTAssertEqual(try XCTUnwrap(plane.driver.coordinator.lastControlRoundTrip), 0.25, accuracy: 1e-9)
+        plane.now = 3
+        let next = try XCTUnwrap(plane.driver.record(DemandReading(time: 3, bytesFromApps: 1_000, bytesForApps: 4_000)))
+        XCTAssertEqual(try XCTUnwrap(next.sample.interactiveLatency), 0.25, accuracy: 1e-9)
+        XCTAssertTrue(plane.gatewayErrors.isEmpty, "\(plane.gatewayErrors)")
     }
 
     func testUnpairedMacGetsNoAnswerAndNoDataPath() {

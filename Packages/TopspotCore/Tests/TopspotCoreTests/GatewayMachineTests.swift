@@ -158,4 +158,86 @@ final class GatewayMachineTests: XCTestCase {
         var gateway = GatewayMachine(pairedClients: [mac], localTransports: [.peerWiFi])
         XCTAssertEqual(gateway.handle(.controlConnected, now: 0), [.disconnectControl])
     }
+
+    // MARK: - Gateway demand reports and control pings (D16)
+
+    private func sample(_ time: TimeInterval, _ internet: UInt64, queued: Int = 0, age: TimeInterval = 0) -> GatewayEvent {
+        .demandSampled(GatewayDemandReading(time: time, bytesFromInternet: internet, queuedBytes: queued, oldestQueuedAge: age))
+    }
+
+    private func report(_ effects: [GatewayEffect]) -> GatewayDemandReport? {
+        for effect in effects { if case .send(.gatewayDemand(let r)) = effect { return r } }
+        return nil
+    }
+
+    func testDemandReportsGoOnlyToTheAuthenticatedClientThatAdvertisedThem() throws {
+        var stopped = GatewayMachine(pairedClients: [mac], localTransports: [.bluetooth])
+        XCTAssertEqual(stopped.handle(sample(0, 0), now: 0), [], "not running")
+        _ = stopped.handle(.userStart, now: 0)
+        _ = stopped.handle(.controlConnected, now: 0)
+        XCTAssertEqual(stopped.handle(sample(0, 0), now: 0), [], "not authenticated")
+
+        var gateway = connected()
+        XCTAssertEqual(gateway.handle(sample(1, 0), now: 1), [], "the client has not advertised the feature yet")
+        _ = gateway.handle(.received(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth], features: []))), now: 1)
+        XCTAssertEqual(gateway.handle(sample(2, 0), now: 2), [], "an older client: never sent what it cannot decode")
+
+        _ = gateway.handle(.received(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth]))), now: 2)
+        XCTAssertEqual(gateway.clientFeatures, .supported)
+        XCTAssertEqual(gateway.handle(sample(3, 100), now: 3),
+                       [.send(.gatewayDemand(GatewayDemandReport(queuedBytes: 0, oldestQueuedAgeMilliseconds: 0,
+                                                                 bytesFromInternet: 100, spanMilliseconds: 0)))])
+        let second = try XCTUnwrap(report(gateway.handle(sample(4, 40_100, queued: 9_000, age: 0.25), now: 4)))
+        XCTAssertEqual(second.bytesFromInternet, 40_100)
+        XCTAssertEqual(second.spanMilliseconds, 1_000)
+        XCTAssertEqual(second.queuedBytes, 9_000)
+        XCTAssertEqual(second.oldestQueuedAgeMilliseconds, 250)
+
+        // Control drops: nothing goes out, and a reconnected link inherits nothing.
+        _ = gateway.handle(.controlLost, now: 5)
+        XCTAssertEqual(gateway.handle(sample(5, 80_100), now: 5), [])
+        _ = gateway.handle(.controlConnected, now: 6)
+        XCTAssertEqual(gateway.clientFeatures, [])
+        XCTAssertEqual(gateway.handle(sample(6, 90_000), now: 6), [], "not re-authenticated")
+        _ = gateway.handle(.clientAuthenticated(mac), now: 7)
+        XCTAssertEqual(gateway.handle(sample(7, 95_000), now: 7), [], "features are per control link")
+        _ = gateway.handle(.received(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth]))), now: 7)
+        let restarted = try XCTUnwrap(report(gateway.handle(sample(8, 99_000), now: 8)))
+        XCTAssertEqual(restarted.spanMilliseconds, 0, "a new series: no rate against the old link's report")
+
+        // Another client takes over: it gets nothing of the first client's series.
+        _ = gateway.handle(.clientAuthenticated(other), now: 9)
+        XCTAssertNil(gateway.client)
+        XCTAssertEqual(gateway.handle(sample(9, 100_000), now: 9), [])
+    }
+
+    func testPingsAreAnsweredAfterAuthenticationAtMostOncePerSecond() {
+        var waiting = GatewayMachine(pairedClients: [mac], localTransports: [.bluetooth])
+        _ = waiting.handle(.userStart, now: 0)
+        _ = waiting.handle(.controlConnected, now: 0)
+        XCTAssertEqual(waiting.handle(.received(.ping(ControlPing(id: 1))), now: 0), [], "not authenticated")
+
+        var gateway = connected()
+        XCTAssertEqual(gateway.handle(.received(.ping(ControlPing(id: 1))), now: 1), [.send(.pong(ControlPing(id: 1)))])
+        XCTAssertEqual(gateway.handle(.received(.ping(ControlPing(id: 2))), now: 1.5), [], "too soon")
+        XCTAssertEqual(gateway.handle(.received(.ping(ControlPing(id: 3))), now: 2), [.send(.pong(ControlPing(id: 3)))])
+        _ = gateway.handle(.controlLost, now: 2.1)
+        _ = gateway.handle(.controlConnected, now: 2.2)
+        _ = gateway.handle(.clientAuthenticated(mac), now: 2.2)
+        XCTAssertEqual(gateway.handle(.received(.ping(ControlPing(id: 4))), now: 2.3), [.send(.pong(ControlPing(id: 4)))],
+                       "pacing is per control link")
+    }
+
+    func testClientBoundMessagesFromTheClientChangeNothing() {
+        var gateway = connected()
+        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
+        let before = gateway
+        let report = GatewayDemandReport(queuedBytes: 1, oldestQueuedAgeMilliseconds: 1, bytesFromInternet: 1, spanMilliseconds: 1)
+        for message: ControlMessage in [.gatewayDemand(report), .pong(ControlPing(id: 1))] {
+            XCTAssertEqual(gateway.handle(.received(message), now: 2), [])
+            XCTAssertEqual(gateway.status, before.status)
+            XCTAssertEqual(gateway.armed, before.armed)
+            XCTAssertEqual(gateway.clientFeatures, before.clientFeatures)
+        }
+    }
 }

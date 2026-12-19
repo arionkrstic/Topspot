@@ -123,6 +123,8 @@ public struct SessionMachine<Random: RandomSource> {
     public private(set) var controlConnecting = false
     public private(set) var authorized = false
     public private(set) var peerTransports: Set<TransportKind>?
+    /// Optional control features the authenticated peer advertised with its transports.
+    public private(set) var peerFeatures: ControlFeatures?
     public private(set) var pendingProposal: ModeProposal?
     public private(set) var candidate: TransportKind?
     public private(set) var active: TransportKind?
@@ -159,6 +161,10 @@ public struct SessionMachine<Random: RandomSource> {
     }
 
     public var isStarted: Bool { target != nil }
+
+    /// True while messages from the peer count: BLE control is up on this session's peer, it is
+    /// authenticated, and control is not being recovered. Nothing received otherwise is used.
+    public var peerMessagesAccepted: Bool { canNegotiate }
 
     public var status: SessionStatus {
         guard target != nil else {
@@ -311,6 +317,7 @@ public struct SessionMachine<Random: RandomSource> {
         authorized = false
         pendingProposal = nil
         peerTransports = nil
+        peerFeatures = nil
         cellularAvailable = nil
         controlLostAt = nil
         nextRecoveryAt = nil
@@ -402,6 +409,7 @@ public struct SessionMachine<Random: RandomSource> {
                 return []
             }
             peerTransports = advert.dataTransports
+            peerFeatures = advert.features
             guard candidate == nil, pendingProposal == nil else { return [] }
             if let active = active, mode.allowedTransports.contains(active) { return [] }
             // First negotiation, or a mode the user changed while control was down.
@@ -432,6 +440,13 @@ public struct SessionMachine<Random: RandomSource> {
             return effects
         case .settings, .proposeMode:
             // Gateways answer; they do not steer a client's mode.
+            return []
+        case .gatewayDemand, .pong:
+            // Demand input, not session state: `TransportCoordinator` takes these into its
+            // `DemandMeter`, and only while `peerMessagesAccepted`.
+            return []
+        case .ping:
+            // Only gateways answer pings.
             return []
         }
     }

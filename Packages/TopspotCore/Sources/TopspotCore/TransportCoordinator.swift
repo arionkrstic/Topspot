@@ -22,9 +22,23 @@ import Foundation
 ///
 /// Samples are expected periodically; a promotion that is backing off is retried on the
 /// first sample at or after `policy.promotionRetryNotBefore`.
+///
+/// Demand measurement (D16) lives here too, so the gateway's view reaches the policy without
+/// adapter glue. `record(_:)` takes the Mac's counter readings into the coordinator's
+/// `DemandMeter` and observes each sample it emits. Gateway demand reports and pongs received
+/// over BLE control go into the same meter, but only while the machine accepts messages from
+/// the authenticated peer; everything learned from a control link is forgotten when it ends.
+/// In Auto, while BLE carries data and data flows, `record(_:)` also sends a BLE control ping
+/// every few seconds to a gateway that supports it, and the round-trip time becomes the
+/// meter's interactive latency. `observe(_:)` remains for callers that measure elsewhere.
 public struct TransportCoordinator<Random: RandomSource> {
     public private(set) var machine: SessionMachine<Random>
     public private(set) var policy: TransportPolicy
+    /// The Mac's demand meter, fed by `record(_:)` and by gateway reports and pongs.
+    public private(set) var meter: DemandMeter
+    public private(set) var probe: ControlLatencyProbe
+    /// The latest BLE control round-trip time measured, whatever carried data at the time.
+    public private(set) var lastControlRoundTrip: TimeInterval?
     /// What the policy said about the most recent sample, whether or not it was forwarded.
     public private(set) var lastRecommendation: PolicyRecommendation = .stay
     /// Number of times a ready path became the active transport.
@@ -34,9 +48,13 @@ public struct TransportCoordinator<Random: RandomSource> {
     private var random: Random
     private var reportedActive: TransportKind?
 
-    public init(machine: SessionMachine<Random>, policy: TransportPolicy = TransportPolicy(), random: Random) {
+    public init(machine: SessionMachine<Random>, policy: TransportPolicy = TransportPolicy(),
+                meter: DemandMeter = DemandMeter(), probe: ControlLatencyProbe = ControlLatencyProbe(),
+                random: Random) {
         self.machine = machine
         self.policy = policy
+        self.meter = meter
+        self.probe = probe
         self.random = random
     }
 
@@ -48,8 +66,39 @@ public struct TransportCoordinator<Random: RandomSource> {
     }
 
     /// Passes a session event to the machine and keeps the policy in step with the result.
+    /// A gateway demand report or a pong is taken into the meter first, if the machine accepts
+    /// messages from the peer at that moment; the machine itself ignores both.
     public mutating func handle(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
-        apply(event, now: now)
+        if case .received(let message) = event, machine.peerMessagesAccepted {
+            takeDemandInput(message, now: now)
+        }
+        let effects = apply(event, now: now)
+        if !machine.peerMessagesAccepted {
+            meter.forgetGatewayReports()
+            probe.reset()
+        }
+        return effects
+    }
+
+    /// Takes one reading of the Mac's data-plane counters. When the meter emits a sample, the
+    /// policy observes it exactly as `observe(_:)` would, and a BLE control ping may follow.
+    /// Reading times must come from the same clock as the `now` passed to `handle(_:now:)`,
+    /// because a round trip is measured from a ping sent here to a pong handled there.
+    public mutating func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandStep {
+        if let waited = probe.expire(now: reading.time) {
+            noteRoundTrip(waited)
+        }
+        guard let measurement = meter.record(reading) else { return DemandStep(measurement: nil, effects: []) }
+        var effects = observe(measurement.sample, bluetoothDataHealthy: bluetoothDataHealthy)
+        if let ping = probe.pingIfDue(now: reading.time, eligible: probeEligible(measurement.sample)) {
+            effects.append(.send(.ping(ping)))
+        }
+        return DemandStep(measurement: measurement, effects: effects)
+    }
+
+    /// Forgets the meter's baseline and any gateway report, for example when sampling stops.
+    public mutating func resetDemand() {
+        meter.reset()
     }
 
     /// Feeds one demand sample to the policy, using the machine's current active transport,
@@ -80,6 +129,31 @@ public struct TransportCoordinator<Random: RandomSource> {
     }
 
     // MARK: - Private
+
+    private mutating func takeDemandInput(_ message: ControlMessage, now: TimeInterval) {
+        switch message {
+        case .gatewayDemand(let report):
+            meter.noteGatewayReport(report, receivedAt: now)
+        case .pong(let pong):
+            if let roundTrip = probe.pongReceived(pong, now: now) { noteRoundTrip(roundTrip) }
+        default:
+            break
+        }
+    }
+
+    /// BLE control round trips stand for interactive latency only while BLE carries the data.
+    private mutating func noteRoundTrip(_ roundTrip: TimeInterval) {
+        lastControlRoundTrip = roundTrip
+        if machine.active == .bluetooth { meter.noteInteractiveLatency(roundTrip) }
+    }
+
+    /// Probe only where the answer can matter and costs little: Auto, BLE carrying data that
+    /// is actually flowing, and a gateway that answers pings.
+    private func probeEligible(_ sample: DemandSample) -> Bool {
+        machine.mode == .auto && machine.peerMessagesAccepted && machine.active == .bluetooth
+            && machine.peerFeatures?.contains(.controlPing) == true
+            && (sample.offeredBytesPerSecond > 0 || sample.queuedBytes > 0)
+    }
 
     /// A peer Wi-Fi path is being proposed or brought up in Auto.
     private var peerWiFiAttemptInProgress: Bool {
@@ -119,6 +193,17 @@ public struct TransportCoordinator<Random: RandomSource> {
         guard let transport = current else { return }
         activationCount += 1
         policy.activated(transport, at: now)
+    }
+}
+
+/// What one reading produced: the measurement, if a sample was due, and the effects to perform.
+public struct DemandStep: Equatable, Sendable {
+    public var measurement: DemandMeasurement?
+    public var effects: [SessionEffect]
+
+    public init(measurement: DemandMeasurement?, effects: [SessionEffect]) {
+        self.measurement = measurement
+        self.effects = effects
     }
 }
 

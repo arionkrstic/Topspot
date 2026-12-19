@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — The iPhone now reports what only it can see (bytes queued toward the Mac and bytes arriving from the Internet), and the Mac measures Bluetooth control round trips, so a download the Mac can't see yet can still move the session from Bluetooth to peer Wi-Fi. Both are optional, versioned messages older peers never receive. Written by a parallel worker; CI result in the next record.
+
 - 2026-12-19 · S1 — Closed three more security gaps in source: pairing failures and lockouts now persist across restarts and escalate up to 24 hours, weak (small-order) keys are refused wherever a peer key enters, and revoking a device ends its live control session. Written by a parallel worker; CI result in the next record; app wiring follows.
 
 - 2026-12-19 · U1 — Added the Mac USB path in source: the Mac watches usbmuxd for one iPhone on the cable and, only after the user picks USB only, reaches the iPhone's USB listener and runs the session-bound encrypted handshake before any data. The Mac app compiles only the inherited usbmuxd client, so no hotspot or Android code is linked. Not yet compiled; sandbox access to usbmuxd unverified. Linux CI on the security and demand work: 261 tests, 0 failures.

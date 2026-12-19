@@ -25,21 +25,14 @@ public protocol WakeScheduler: AnyObject {
 /// ones, schedules wakes and reports status changes. Single-threaded: call it from one
 /// serial queue.
 ///
-/// Events and demand samples go through a `TransportCoordinator` (D13), so the Auto policy
-/// hears the same session the machine runs. Events produce exactly the machine's effects;
-/// a demand sample may add a proposal over BLE control, never anything else.
-///
-/// The coordinator needs a random source for promotion-backoff jitter. The original
-/// `init(machine:control:data:scheduler:clock:)` still works: with `SystemRandomSource` it
-/// coordinates; with any other source it has none to give the policy, so it runs the machine
-/// alone and `observe(_:)` moves nothing. Pass `random:` to coordinate with a test source.
+/// Every event, demand reading and sample goes through a `TransportCoordinator` (D13, D16),
+/// so the Auto policy hears the same session the machine runs. Events produce exactly the
+/// machine's effects; a demand reading or sample may add a proposal or a BLE control ping
+/// over BLE control, never anything else. The coordinator needs a random source for
+/// promotion-backoff jitter: pass `random:` (tests use a fixed source); with
+/// `SystemRandomSource` the shorter initializer supplies one.
 public final class SessionDriver<Random: RandomSource> {
-    private enum Core {
-        case machineOnly(SessionMachine<Random>)
-        case coordinated(TransportCoordinator<Random>)
-    }
-
-    private var core: Core
+    public private(set) var coordinator: TransportCoordinator<Random>
     public var onStatus: ((SessionStatus) -> Void)?
     /// Typed, redaction-safe trace events (T1): proposals sent, decisions on them, data links
     /// reported ready or failed, Bluetooth and cellular changes. Status goes to `onStatus`.
@@ -53,7 +46,7 @@ public final class SessionDriver<Random: RandomSource> {
 
     public init(coordinator: TransportCoordinator<Random>, control: ControlLinkAdapter, data: DataPathAdapter,
                 scheduler: WakeScheduler, clock: @escaping () -> TimeInterval) {
-        self.core = .coordinated(coordinator)
+        self.coordinator = coordinator
         self.control = control
         self.data = data
         self.scheduler = scheduler
@@ -68,33 +61,7 @@ public final class SessionDriver<Random: RandomSource> {
                   control: control, data: data, scheduler: scheduler, clock: clock)
     }
 
-    /// Coordinated with the default policy when `Random` is `SystemRandomSource`; otherwise
-    /// the machine runs alone (see the type's documentation).
-    public init(machine: SessionMachine<Random>, control: ControlLinkAdapter, data: DataPathAdapter,
-                scheduler: WakeScheduler, clock: @escaping () -> TimeInterval) {
-        if let random = SystemRandomSource() as? Random {
-            self.core = .coordinated(TransportCoordinator(machine: machine, random: random))
-        } else {
-            self.core = .machineOnly(machine)
-        }
-        self.control = control
-        self.data = data
-        self.scheduler = scheduler
-        self.clock = clock
-    }
-
-    public var machine: SessionMachine<Random> {
-        switch core {
-        case .machineOnly(let machine): return machine
-        case .coordinated(let coordinator): return coordinator.machine
-        }
-    }
-
-    /// Nil when the driver runs the machine alone.
-    public var coordinator: TransportCoordinator<Random>? {
-        if case .coordinated(let coordinator) = core { return coordinator }
-        return nil
-    }
+    public var machine: SessionMachine<Random> { coordinator.machine }
 
     public var status: SessionStatus { machine.status }
 
@@ -107,14 +74,32 @@ public final class SessionDriver<Random: RandomSource> {
         publishStatus()
     }
 
-    /// Feeds one demand sample to the Auto policy. A promotion or demotion it allows goes out
-    /// as a proposal over BLE control; nothing opens until the gateway accepts.
+    /// Takes one reading of the Mac's data-plane counters, with `time` from this driver's
+    /// clock. Gateway demand reports and BLE control round trips received since are merged in
+    /// (D16). When a sample is due it goes to the Auto policy; a promotion or demotion goes out
+    /// as a proposal over BLE control, and a BLE control ping may follow. Returns the
+    /// measurement when a sample was due.
+    @discardableResult
+    public func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandMeasurement? {
+        let step = coordinator.record(reading, bluetoothDataHealthy: bluetoothDataHealthy)
+        if step.measurement != nil { recommendation = coordinator.lastRecommendation }
+        perform(step.effects)
+        publishStatus()
+        return step.measurement
+    }
+
+    /// Forgets the demand baseline and any gateway report, for example when sampling stops.
+    public func resetDemand() {
+        coordinator.resetDemand()
+    }
+
+    /// Feeds one demand sample measured elsewhere to the Auto policy. A promotion or demotion
+    /// it allows goes out as a proposal over BLE control; nothing opens until the gateway
+    /// accepts. Prefer `record(_:)`, which also merges the gateway's view.
     @discardableResult
     public func observe(_ sample: DemandSample, bluetoothDataHealthy: Bool = true) -> PolicyRecommendation {
-        guard case .coordinated(var coordinator) = core else { return .stay }
         let effects = coordinator.observe(sample, bluetoothDataHealthy: bluetoothDataHealthy)
         recommendation = coordinator.lastRecommendation
-        core = .coordinated(coordinator)
         perform(effects)
         publishStatus()
         return recommendation
@@ -133,19 +118,10 @@ public final class SessionDriver<Random: RandomSource> {
 
     // MARK: - Private
 
-    /// The core's state is written back before any effect runs, so an adapter that posts
+    /// The coordinator's state is updated before any effect runs, so an adapter that posts
     /// from inside an effect sees the current session.
     private func handle(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
-        switch core {
-        case .machineOnly(var machine):
-            let effects = machine.handle(event, now: now)
-            core = .machineOnly(machine)
-            return effects
-        case .coordinated(var coordinator):
-            let effects = coordinator.handle(event, now: now)
-            core = .coordinated(coordinator)
-            return effects
-        }
+        coordinator.handle(event, now: now)
     }
 
     private func perform(_ effects: [SessionEffect]) {
@@ -203,5 +179,14 @@ public final class SessionDriver<Random: RandomSource> {
         guard current != lastStatus else { return }
         lastStatus = current
         onStatus?(current)
+    }
+}
+
+public extension SessionDriver where Random == SystemRandomSource {
+    /// Coordinated with the default policy and the system random source.
+    convenience init(machine: SessionMachine<SystemRandomSource>, control: ControlLinkAdapter, data: DataPathAdapter,
+                     scheduler: WakeScheduler, clock: @escaping () -> TimeInterval) {
+        self.init(machine: machine, policy: TransportPolicy(), random: SystemRandomSource(),
+                  control: control, data: data, scheduler: scheduler, clock: clock)
     }
 }

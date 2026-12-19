@@ -197,4 +197,149 @@ final class TransportCoordinatorTests: XCTestCase {
         XCTAssertEqual(rig.proposalLog(after: 0), [])
         XCTAssertEqual(rig.status, .online(.usb))
     }
+
+    // MARK: - Gateway demand and BLE control round trips (D16)
+
+    /// A coordinator on BLE in Auto with peer Wi-Fi available, driven by hand at t = 0.
+    private func onBluetoothInAuto(gatewayFeatures: ControlFeatures = .supported) -> TransportCoordinator<FixedRandom> {
+        var coordinator = TransportCoordinator(machine: makeMachine(mode: .bluetoothOnly), random: FixedRandom(value: 0.5))
+        _ = coordinator.handle(.bluetoothChanged(.poweredOn), now: 0)
+        _ = coordinator.handle(.userConnect(phone), now: 0)
+        _ = coordinator.handle(.controlConnected(phone), now: 0)
+        _ = coordinator.handle(.peerAuthenticated(phone), now: 0)
+        _ = coordinator.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), now: 0)
+        _ = coordinator.handle(.received(.capabilities(CapabilityAdvert(dataTransports: allWireless,
+                                                                        features: gatewayFeatures))), now: 0)
+        if let proposal = coordinator.machine.pendingProposal {
+            _ = coordinator.handle(.received(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))), now: 0)
+            _ = coordinator.handle(.dataReady(proposal.transport), now: 0)
+        }
+        _ = coordinator.handle(.userSelectMode(.auto), now: 0)
+        XCTAssertEqual(coordinator.status, .online(.bluetooth))
+        return coordinator
+    }
+
+    private func pingsIn(_ effects: [SessionEffect]) -> [ControlPing] {
+        effects.compactMap { effect in
+            if case .send(.ping(let ping)) = effect { return ping }
+            return nil
+        }
+    }
+
+    private func steady(_ time: TimeInterval, upPerSecond: UInt64 = 1_000) -> DemandReading {
+        DemandReading(time: time, bytesFromApps: UInt64(time) * upPerSecond, bytesForApps: 0)
+    }
+
+    func testRecordObservesWhatTheMeterMeasures() throws {
+        var recorded = onBluetoothInAuto(gatewayFeatures: [])
+        var observed = recorded
+        var meter = DemandMeter()
+        for second in 0...8 {
+            let reading = DemandReading(time: Double(second), bytesFromApps: UInt64(second) * 50_000, bytesForApps: 0)
+            let step = recorded.record(reading)
+            XCTAssertEqual(step.measurement, meter.record(reading), "t=\(second)")
+            let expected = step.measurement.map { observed.observe($0.sample) } ?? []
+            XCTAssertEqual(step.effects, expected, "t=\(second)")
+            XCTAssertEqual(recorded.lastRecommendation, observed.lastRecommendation, "t=\(second)")
+        }
+        XCTAssertEqual(recorded.lastRecommendation, .promote(.sustainedDemand))
+    }
+
+    func testPingsOnlyInAutoWhileBLECarriesFlowingDataToAGatewayThatAnswers() {
+        // Probed: Auto on BLE, data flowing, the gateway answers pings. One every 5 s.
+        var coordinator = onBluetoothInAuto()
+        var sentAt: [TimeInterval] = []
+        for second in 1...12 {
+            if !pingsIn(coordinator.record(steady(Double(second))).effects).isEmpty { sentAt.append(Double(second)) }
+        }
+        XCTAssertEqual(sentAt, [2, 7, 12], "no answer: each times out and the next is due 5 s on")
+
+        // An older gateway that never advertised pings.
+        var older = onBluetoothInAuto(gatewayFeatures: [.gatewayDemand])
+        // Nothing flowing.
+        var idle = onBluetoothInAuto()
+        // A manual mode.
+        var manual = onBluetoothInAuto()
+        _ = manual.handle(.userSelectMode(.bluetoothOnly), now: 0)
+        for second in 1...12 {
+            XCTAssertTrue(pingsIn(older.record(steady(Double(second))).effects).isEmpty)
+            XCTAssertTrue(pingsIn(idle.record(steady(Double(second), upPerSecond: 0)).effects).isEmpty)
+            XCTAssertTrue(pingsIn(manual.record(steady(Double(second))).effects).isEmpty)
+        }
+
+        // Peer Wi-Fi carries data: BLE control round trips say nothing about its latency.
+        let rig = CoordinatorRig()
+        rig.start()
+        rig.advance(to: 1)
+        XCTAssertEqual(rig.status, .online(.peerWiFi))
+        rig.gatewaySample(GatewayDemandReading(time: 1, bytesFromInternet: 0))
+        for second in 1...12 { rig.record(steady(Double(second), upPerSecond: 50_000)) }
+        XCTAssertEqual(rig.coordinator.probe.pingsSent, 0)
+        XCTAssertEqual(rig.coordinator.meter.gatewayReports, 1, "reports still arrive on peer Wi-Fi")
+    }
+
+    func testTimedOutPingCountsAsInteractiveDelayOnBLE() throws {
+        var coordinator = onBluetoothInAuto()
+        for second in 1...6 { _ = coordinator.record(steady(Double(second))) }
+        XCTAssertTrue(coordinator.probe.awaitingAnswer, "the ping sent at 2 was never answered")
+        let step = coordinator.record(steady(7))
+        let measurement = try XCTUnwrap(step.measurement)
+        XCTAssertEqual(try XCTUnwrap(measurement.sample.interactiveLatency), 5, accuracy: 1e-9)
+        XCTAssertEqual(coordinator.lastRecommendation, .promote(.interactiveLatency))
+        XCTAssertEqual(proposals(step.effects).map(\.transport), [.peerWiFi])
+        XCTAssertEqual(pingsIn(step.effects).count, 1, "and the next probe goes out")
+        XCTAssertEqual(coordinator.probe.timedOut, 1)
+    }
+
+    func testRoundTripIsNotInteractiveLatencyOnceBLEStopsCarryingData() throws {
+        var coordinator = onBluetoothInAuto()
+        _ = coordinator.record(steady(1))
+        let ping = try XCTUnwrap(pingsIn(coordinator.record(steady(2)).effects).first)
+        // Peer Wi-Fi takes over before the answer arrives.
+        let proposal = try XCTUnwrap(proposals(coordinator.handle(.policyRecommends(.peerWiFi), now: 2.1)).first)
+        _ = coordinator.handle(.received(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))), now: 2.2)
+        _ = coordinator.handle(.dataReady(.peerWiFi), now: 2.3)
+        _ = coordinator.handle(.received(.pong(ping)), now: 2.9)
+        XCTAssertEqual(try XCTUnwrap(coordinator.lastControlRoundTrip), 0.9, accuracy: 1e-9)
+        let measurement = try XCTUnwrap(coordinator.record(steady(3)).measurement)
+        XCTAssertNil(measurement.sample.interactiveLatency)
+    }
+
+    func testDemandInputCountsOnlyWhileThePeerIsAuthenticated() throws {
+        let report = GatewayDemandReport(queuedBytes: 90_000, oldestQueuedAgeMilliseconds: 900,
+                                         bytesFromInternet: 1_000, spanMilliseconds: 0)
+        // Before authentication.
+        var early = TransportCoordinator(machine: makeMachine(), random: FixedRandom(value: 0.5))
+        _ = early.handle(.bluetoothChanged(.poweredOn), now: 0)
+        _ = early.handle(.userConnect(phone), now: 0)
+        _ = early.handle(.controlConnected(phone), now: 0)
+        XCTAssertEqual(early.handle(.received(.gatewayDemand(report)), now: 0), [])
+        XCTAssertEqual(early.meter.gatewayReports, 0)
+
+        var coordinator = onBluetoothInAuto()
+        _ = coordinator.record(steady(1))
+        let ping = try XCTUnwrap(pingsIn(coordinator.record(steady(2)).effects).first)
+        _ = coordinator.handle(.received(.gatewayDemand(report)), now: 2.1)
+        XCTAssertEqual(coordinator.meter.gatewayReports, 1)
+
+        // Control drops: the report and the outstanding ping go with it.
+        _ = coordinator.handle(.controlLost, now: 2.2)
+        XCTAssertFalse(coordinator.probe.awaitingAnswer)
+        _ = coordinator.handle(.received(.pong(ping)), now: 2.3)
+        _ = coordinator.handle(.received(.gatewayDemand(report)), now: 2.3)
+        XCTAssertNil(coordinator.lastControlRoundTrip)
+        XCTAssertEqual(coordinator.meter.gatewayReports, 1)
+        let during = try XCTUnwrap(coordinator.record(steady(3)).measurement)
+        XCTAssertFalse(during.includesGatewayReport, "the earlier report was forgotten with the control link")
+
+        // Reconnected but not yet authenticated: still nothing counts.
+        _ = coordinator.handle(.controlConnected(phone), now: 3.5)
+        _ = coordinator.handle(.received(.gatewayDemand(report)), now: 3.6)
+        XCTAssertEqual(coordinator.meter.gatewayReports, 1)
+        _ = coordinator.handle(.peerAuthenticated(phone), now: 3.7)
+        _ = coordinator.handle(.received(.pong(ping)), now: 3.8)
+        XCTAssertNil(coordinator.lastControlRoundTrip, "an answer from the old link matches nothing")
+        _ = coordinator.handle(.received(.gatewayDemand(report)), now: 3.9)
+        XCTAssertEqual(coordinator.meter.gatewayReports, 2)
+    }
 }

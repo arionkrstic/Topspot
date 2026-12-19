@@ -138,6 +138,26 @@ final class CoordinatorRig {
         return effects
     }
 
+    /// One reading of the Mac's counters through the coordinator's own `DemandMeter` (D16), after
+    /// every link and wake due by then. Effects, including BLE control pings, are carried to the
+    /// gateway; the gateway's answers come back at once.
+    @discardableResult
+    func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandStep {
+        advance(to: reading.time)
+        let step = coordinator.record(reading, bluetoothDataHealthy: bluetoothDataHealthy)
+        carryClient(step.effects)
+        pump()
+        noteTransition()
+        return step
+    }
+
+    /// The iPhone samples its counters for its client; the gateway machine decides whether a
+    /// demand report goes out over control.
+    func gatewaySample(_ reading: GatewayDemandReading) {
+        advance(to: reading.time)
+        run(.gateway(.demandSampled(reading)))
+    }
+
     /// Samples `workload` every `step` seconds from `start` through `end` inclusive.
     func replay(from start: TimeInterval, through end: TimeInterval, every step: TimeInterval = 1,
                 _ workload: (TimeInterval) -> RigLoad) {
@@ -722,5 +742,58 @@ final class WorkloadReplayTests: XCTestCase {
         rig.advance(to: 67.5)
         XCTAssertEqual(rig.status, .online(.bluetooth))
         XCTAssertEqual(rig.transitions(after: 0.5), [RigTransition(time: 67.5, transport: .bluetooth)])
+    }
+
+    // MARK: - Gateway-side demand (D1.3)
+
+    /// A heavy download that only the gateway can see: the Internet delivers 60 KB/s to the
+    /// phone for this Mac, BLE carries 5 KB/s of it, and the rest waits on the phone below the
+    /// 64 KiB backlog trigger with the oldest byte 0.3 s old (below the 0.5 s delay trigger).
+    /// The Mac's counters alone show 5 KB/s; the gateway's reports show the real offered load,
+    /// so the D03 sustained-demand trigger fires: above 30 KB/s for 3 s. From the start of the
+    /// download that takes at most 3 s plus one gateway report interval plus one sample interval.
+    func testHeavyDownloadSeenOnlyByTheGatewayPromotesWithinTheD03Window() throws {
+        let rig = CoordinatorRig.onBluetoothInAuto()   // BLE since 0.5, Auto from 1
+        rig.gatewaySample(GatewayDemandReading(time: 1.25, bytesFromInternet: 0))   // idle baseline report
+        rig.record(DemandReading(time: 2, bytesFromApps: 0, bytesForApps: 0))      // the Mac's baseline
+        let start: TimeInterval = 2
+        var measurements: [DemandMeasurement] = []
+        for second in 2...6 {
+            let t = Double(second)
+            rig.gatewaySample(GatewayDemandReading(time: t + 0.25, bytesFromInternet: UInt64((t + 0.25 - start) * 60_000),
+                                                   queuedBytes: 40_000, oldestQueuedAge: 0.3))
+            let step = rig.record(DemandReading(time: t + 1, bytesFromApps: 0,
+                                                bytesForApps: UInt64((t + 1 - start) * 5_000)))
+            measurements.append(try XCTUnwrap(step.measurement))
+        }
+        XCTAssertEqual(measurements.map { $0.sample.time }, [3, 4, 5, 6, 7])
+        XCTAssertEqual(measurements.map { $0.downlinkBytesPerSecond }, [15_000, 60_000, 60_000, 60_000, 60_000],
+                       "the gateway's Internet-side rate; 15 000 in the first, quarter-second span")
+        XCTAssertTrue(measurements.allSatisfy { $0.includesGatewayReport && $0.sample.queuedBytes == 40_000 })
+        XCTAssertTrue(measurements.allSatisfy { ($0.sample.interactiveLatency ?? 0) < 0.5 }, "not a latency promotion")
+
+        let proposed = rig.proposalLog(after: 1)
+        XCTAssertEqual(proposed, [RigProposal(time: 7, transport: .peerWiFi)])
+        XCTAssertEqual(rig.coordinator.lastRecommendation, .promote(.sustainedDemand))
+        let promotedAt = try XCTUnwrap(proposed.first).time
+        XCTAssertLessThanOrEqual(promotedAt - start, 3 + 1 + 1, "D03 window plus report and sample intervals")
+        XCTAssertEqual(rig.status, .online(.bluetooth), "BLE keeps carrying data until peer Wi-Fi is ready")
+
+        rig.advance(to: 7.5)
+        XCTAssertEqual(rig.status, .online(.peerWiFi))
+        XCTAssertEqual(rig.clientEffects(at: 7.5), [.closeData(.bluetooth)], "make before break")
+        XCTAssertGreaterThan(rig.coordinator.probe.answered, 0, "the phone answered the Mac's BLE control pings")
+    }
+
+    /// The same download measured only on the Mac never promotes: the limit D16 described.
+    func testTheSameDownloadWithoutGatewayReportsNeverPromotes() {
+        let rig = CoordinatorRig.onBluetoothInAuto()
+        for second in 2...40 {
+            let t = Double(second)
+            rig.record(DemandReading(time: t, bytesFromApps: 0, bytesForApps: UInt64((t - 2) * 5_000)))
+        }
+        XCTAssertEqual(rig.proposalLog(after: 1), [])
+        XCTAssertEqual(rig.coordinator.lastRecommendation, .stay)
+        XCTAssertEqual(rig.status, .online(.bluetooth))
     }
 }

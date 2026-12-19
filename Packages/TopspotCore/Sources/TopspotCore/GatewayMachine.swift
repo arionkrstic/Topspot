@@ -18,6 +18,10 @@ public enum GatewayEvent: Equatable, Sendable {
     /// A data link arrived and was bound to this authenticated session (S1).
     case dataLinkBound(TransportKind)
     case dataLinkClosed(TransportKind)
+    /// The gateway's demand counters for the current client, about once a second (D16). A
+    /// report goes to the client only when it is authenticated on this control link and
+    /// advertised `ControlFeatures.gatewayDemand`.
+    case demandSampled(GatewayDemandReading)
     case tick
 }
 
@@ -54,17 +58,27 @@ public struct GatewayMachine: Sendable {
     public private(set) var cellularAvailable = false
     public private(set) var usbAttached = false
     public let controlLossGrace: TimeInterval
+    /// Control features the client on the current control link advertised; empty until its
+    /// capabilities arrive after authentication.
+    public private(set) var clientFeatures: ControlFeatures = []
+    /// Pings closer together than this are not answered, so a client cannot make the gateway
+    /// spend BLE airtime on replies. The client probes every few seconds at most.
+    public let minimumPingSpacing: TimeInterval = 1
     private var controlLostAt: TimeInterval?
+    private var demand: GatewayDemand
+    private var lastPongAt: TimeInterval?
     private var acceptedMode: DataMode?
     /// True only once the client on the current control link has authenticated. A control
     /// link that reconnects during the grace window inherits nothing until it authenticates
     /// again, so neither its messages nor a data link count before then.
     private var authenticated = false
 
-    public init(pairedClients: Set<PeerID>, localTransports: Set<TransportKind>, controlLossGrace: TimeInterval = 30) {
+    public init(pairedClients: Set<PeerID>, localTransports: Set<TransportKind>, controlLossGrace: TimeInterval = 30,
+                demand: GatewayDemandConfiguration = GatewayDemandConfiguration()) {
         self.pairedClients = pairedClients
         self.localTransports = localTransports
         self.controlLossGrace = controlLossGrace
+        self.demand = GatewayDemand(configuration: demand)
     }
 
     public var status: GatewaySessionStatus {
@@ -93,15 +107,18 @@ public struct GatewayMachine: Sendable {
             controlUp = false
             authenticated = false
             client = nil
+            forgetControlLink()
             return effects
         case .controlConnected:
             guard running else { return [.disconnectControl] }
             controlUp = true
             authenticated = false
+            forgetControlLink()
             return []
         case .controlLost:
             controlUp = false
             authenticated = false
+            forgetControlLink()
             var effects: [GatewayEffect] = []
             if let armed { effects.append(.closeData(armed)) }
             armed = nil
@@ -121,6 +138,7 @@ public struct GatewayMachine: Sendable {
                 controlUp = false
                 authenticated = false
                 client = nil
+                forgetControlLink()
                 return effects
             }
             client = peer
@@ -136,12 +154,13 @@ public struct GatewayMachine: Sendable {
             controlUp = false
             authenticated = false
             client = nil
+            forgetControlLink()
             return effects
         case .clientPaired(let peer):
             pairedClients.insert(peer)
             return []
         case .received(let message):
-            return received(message)
+            return received(message, now: now)
         case .localTransportsChanged(let transports):
             localTransports = transports
             guard controlUp, client != nil else { return [] }
@@ -176,6 +195,13 @@ public struct GatewayMachine: Sendable {
             if active == kind { active = nil }
             if armed == kind { armed = nil }
             return []
+        case .demandSampled(let reading):
+            guard running, controlUp, authenticated, client != nil, clientFeatures.contains(.gatewayDemand) else {
+                demand.reset()
+                return []
+            }
+            guard let report = demand.next(reading) else { return [] }
+            return [.send(.gatewayDemand(report))]
         case .tick:
             guard let lost = controlLostAt, now >= lost + controlLossGrace else { return [] }
             controlLostAt = nil
@@ -184,9 +210,16 @@ public struct GatewayMachine: Sendable {
         }
     }
 
-    private mutating func received(_ message: ControlMessage) -> [GatewayEffect] {
+    private mutating func received(_ message: ControlMessage, now: TimeInterval) -> [GatewayEffect] {
         guard running, controlUp, authenticated, client != nil else { return [] }
         switch message {
+        case .capabilities(let advert):
+            clientFeatures = advert.features
+            return []
+        case .ping(let ping):
+            if let last = lastPongAt, now >= last, now - last < minimumPingSpacing { return [] }
+            lastPongAt = now
+            return [.send(.pong(ping))]
         case .settings(let settings):
             acceptedMode = settings.mode
             return []
@@ -208,10 +241,19 @@ public struct GatewayMachine: Sendable {
             controlUp = false
             authenticated = false
             client = nil
+            forgetControlLink()
             return effects
-        case .capabilities, .modeDecision, .gatewayStatus:
+        case .modeDecision, .gatewayStatus, .gatewayDemand, .pong:
+            // Client-bound messages; a client does not send them.
             return []
         }
+    }
+
+    /// What one control link learned about its client ends with that link.
+    private mutating func forgetControlLink() {
+        clientFeatures = []
+        demand.reset()
+        lastPongAt = nil
     }
 
     private func refusal(for proposal: ModeProposal) -> String? {
