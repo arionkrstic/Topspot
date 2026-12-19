@@ -1,6 +1,6 @@
 # Inherited SOCKS privacy options · S1.6
 
-Status: written 2026-12-19 against the inherited `SOCKS5Server` and `DNSRedirect` in `Packages/PassthroughCore`. Not compiled, not run and not tested on a device: this environment has no Apple toolchain, and the code uses Network.framework. Nothing on this page has passed a device trial.
+Status: written 2026-12-19 against the inherited `SOCKS5Server` and `DNSRedirect` in `Packages/PassthroughCore`. Network.framework code: not compiled, run or tested on a device. Both files are listed under modified upstream files in [UPSTREAM.md](UPSTREAM.md); the user-facing wording is in [PRIVACY-TOPSPOT.md](PRIVACY-TOPSPOT.md#your-internet-traffic).
 
 ## Why
 
@@ -61,25 +61,4 @@ Record the result under `evidence/` per the trial protocol.
 
 ## Blocker found during this work (fixed in source)
 
-`PassthroughProtocol.identifier` reads the `PassthroughID` Info.plist key and calls `fatalError` in an `.app` without it. Neither Topspot app had the key, so the first use of `SOCKS5Server` (its queue labels) or `ptLog` (the `Logger` subsystem) would have stopped the app. Since 2026-12-19 `Topspot.yml` and both apps' Info.plist set `PassthroughID` to `$(TOPSPOT_ID)`, which is also the Console subsystem above. Not yet confirmed on a device.
-
-## Rows for docs/UPSTREAM.md (integrator applies)
-
-Replace the existing SOCKS5.swift row and add the DNSRedirect.swift row in "Modified upstream files":
-
-```
-| `Packages/PassthroughCore/Sources/PassthroughCore/SOCKS5.swift` | Added `Configuration.listens` (skip the loopback listener) and `Configuration.strictCellular` (require cellular for every outbound socket). Added `Configuration.logsDestinations` (keep destinations, ports and the DNS server out of every log line) and `Configuration.localDNSFallback` (`.deviceResolverOnly`: never the public fallback resolver; refuse a local DNS query cleanly when the phone has no resolver). Defaults preserve Passthrough behavior. Marked in the file header and at each change. See [SOCKS-PRIVACY.md](SOCKS-PRIVACY.md). | 2026-12-19 |
-| `Packages/PassthroughCore/Sources/PassthroughCore/DNSRedirect.swift` | Added `deviceServer(from:)` (the phone's resolver or nil) and `refusal(for:)` (a DNS REFUSED answer). `server(from:)` result unchanged. Marked in the file header. | 2026-12-19 |
-```
-
-## Lines for docs/PRIVACY-TOPSPOT.md (integrator applies)
-
-Under "Your internet traffic", replace the paragraph beginning "The iPhone has to read the address of each connection" with:
-
-> The iPhone has to read the address of each connection in order to open it. Topspot does not record those addresses or the content of your traffic. The connection code Topspot inherits from Passthrough is set so that its messages to Apple's on-device system log name no site, address, port or DNS server; they record only events such as a connection failing and why, with counts.
-
-Replace the bullet beginning "If an app on your Mac sends a DNS lookup to a local address" with:
-
-> If an app on your Mac sends a DNS lookup to a local address (for example your Wi-Fi router), the iPhone sends it to the iPhone's own DNS server instead. If the iPhone has no usable DNS server, the lookup fails; Topspot never sends it to a public resolver.
-
-Both sentences must be checked again against the first release build, per the draft's header.
+`PassthroughProtocol.identifier` reads the `PassthroughID` Info.plist key and calls `fatalError` in an `.app` without it, so the first use of `SOCKS5Server` or `ptLog` would have stopped either Topspot app. `Topspot.yml` and both apps' Info.plist now set `PassthroughID` to `$(TOPSPOT_ID)`, which is also the Console subsystem above. Not yet confirmed on a device.

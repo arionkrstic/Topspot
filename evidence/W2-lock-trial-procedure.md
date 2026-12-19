@@ -18,7 +18,7 @@ Do not start device runs until each is done and logged. Each is a blocker, not a
 
 1. The gateway records a `TraceRecorder` (status, `cellular`, `dataLinkReady`/`dataLinkFailed`, `path`, `resume`) and offers the same user-initiated JSON Lines export the Mac menu has. Done in source 2026-12-19 (I1), not yet compiled.
 2. `LifecycleTracer` is wired into the gateway app and its events go to that recorder. Done in source 2026-12-19 (I1), not yet compiled.
-3. Each `RecoveryExperiment.Strategy` variable has a build-time or debug-setting switch that is off by default, so one build can run every variant. Until a switch exists, its variant is "not run, not implemented". Switches written in source 2026-12-19 (W2.3), not yet compiled: `RecoverySettings` in `TopspotCore`, set per run with the debug-only `TopspotRecoveryVariant` setting on both devices ([RECOVERY.md](../docs/RECOVERY.md)). Still to do: apply the app edits in RECOVERY.md, build, and check that both traces start with the same `recovery` label. The [variant switches](#variant-switches) table says which variants can run.
+3. Each `RecoveryExperiment.Strategy` variable has a switch that is off by default, so one build can run every variant: `RecoverySettings` in `TopspotCore`, set per run with the debug-only `TopspotRecoveryVariant` setting on both devices, and wired into both apps ([RECOVERY.md](../docs/RECOVERY.md)). Written in source 2026-12-19 (W2.3), not yet compiled. Still to do: build, and check that both traces start with the same `recovery` label. The [variant switches](#variant-switches) table says which variants can run.
 4. A way to run `TraceAnalysis.analyze` on two exported files on the Mac: `topspot-trace` (T1, 2026-12-19); see [tools.md](tools.md). Its logic (`TraceReport`, `TraceAnalysis`) passes Linux CI (`TraceReportTests` from c3e001c, fixed and passing at 0e4da69); still to do: build the command on the Mac and run it once on two synthetic exports.
 5. Both apps compiled on an Apple SDK and W1 passed on the same pair.
 
@@ -29,13 +29,13 @@ Set the label on both apps before launch. Each trace records it as a `recovery` 
 | Variant | Label | Switch | State 2026-12-19 |
 |---|---|---|---|
 | Control | `control` | Default; no setting | Runnable once prerequisites 1–5 hold |
-| Heartbeat 5, 15, 30, 60 s | `hb5`, `hb15`, `hb30`, `hb60` | `RecoverySettings.heartbeat`; Mac `SessionMachine` pings over sealed BLE control and declares loss after 3 silent intervals | Core logic written; needs app edit 2 |
-| Listener recreation | `listener` | `recreateListenerOnConfirmedFailure`; Mac keeps one peer Wi-Fi listener per control session | Wired in source (app edit 4 and `PeerWiFiListener.acceptNext()`), not yet compiled |
-| Selective rediscovery | `rediscovery` | `selectiveRediscovery`; Mac reconnects BLE control to the last authenticated peripheral, scanning after 10 s | Plan written; needs app edit 3 |
-| BLE-triggered reconnection | `bleTrigger` | `bleTriggeredReconnection`; the first advert after each authentication restarts data reconnection | Core logic written; needs app edit 2 |
+| Heartbeat 5, 15, 30, 60 s | `hb5`, `hb15`, `hb30`, `hb60` | `RecoverySettings.heartbeat`; Mac `SessionMachine` pings over sealed BLE control and declares loss after 3 silent intervals | Wired in source (edits 1, 2), not yet compiled |
+| Listener recreation | `listener` | `recreateListenerOnConfirmedFailure`; Mac keeps one peer Wi-Fi listener per control session | Wired in source (edits 1, 4 and `PeerWiFiListener.acceptNext()`), not yet compiled |
+| Selective rediscovery | `rediscovery` | `selectiveRediscovery`; Mac reconnects BLE control to the last authenticated peripheral, scanning after 10 s | Wired in source (edits 1, 3), not yet compiled |
+| BLE-triggered reconnection | `bleTrigger` | `bleTriggeredReconnection`; the first advert after each authentication restarts data reconnection | Wired in source (edits 1, 2), not yet compiled |
 | Warm authenticated session | `warmSession` | Flag only; the debug setting refuses it | Not run, not implemented: needs session resumption in `TopspotSecurity` and a security review |
 
-Edit numbers are those in [RECOVERY.md](../docs/RECOVERY.md#app-edits-for-the-integrator). Both apps also need edit 1 (read the setting), and the iPhone needs edit 5 (record the label). Until a variant's edits are applied and built, mark it "not run, not implemented".
+Edit numbers are those in [RECOVERY.md](../docs/RECOVERY.md#app-wiring-edits-15); the iPhone records the label (edit 5). Until a variant has been built and its label checked in both traces, mark it "not run".
 
 ## Before every run
 
@@ -81,20 +81,9 @@ Each trace counts seconds from its own start on its own monotonic clock. Put gat
 
 ## Analyze
 
-Run [`topspot-trace`](tools.md) on the two exports. It screens both files, aligns them as above (estimated offset unless `--offset` is given), calls `TraceAnalysis.analyze(client:gateway:options:)` and prints the report. Write both forms, outside the repository until reviewed:
+Run [`topspot-trace`](tools.md#how-it-plugs-into-w2) on the two exports, writing the Markdown report and the CSV outside the repository until reviewed. It screens both files, aligns them as above (estimated offset unless `--offset` is given; record why if given), and prints the report. `--variant` and `--lifecycle` are the run's `RecoveryExperiment` strategy token and lifecycle; `--end` is the client time at which the run's `duration` ended, so post-run handling is excluded (`observationEnd`). Fixed by the tool and printed in the report's Method section: `failureLookback` 10 s, `firstDataKinds` `["resume"]` (a `resume` with zero streams is not data), `minimumSamplesForP95` 20.
 
-```sh
-topspot-trace analyze --mac <identifier>-client.jsonl --phone <identifier>-gateway.jsonl \
-  --variant <strategy token> --lifecycle <lifecycle> --end <seconds> > <identifier>-report.md
-topspot-trace analyze ... --format csv > <identifier>.csv
-```
-
-- `--variant` and `--lifecycle`: the run's `RecoveryExperiment` strategy token and lifecycle. Only valid single-variable variants are accepted.
-- `--end`: the client time at which the run's `duration` ended, so post-run handling is excluded (`observationEnd`).
-- `--offset`: only when the offset was measured or estimated another way; record why.
-- Fixed by the tool and printed in the report's Method section: `failureLookback` 10 s, `firstDataKinds` `["resume"]` (a `resume` with zero streams is not data), `minimumSamplesForP95` 20.
-
-The report gives: outage count, recovered count, censored count (stopped by the user or still out at the end), each outage's start, end, duration, end reason, first failing layer with the event that decided it and the phone's lifecycle at its start, reconnect and time-to-first-data statistics, total online time over observed time, the offset and how it was obtained, and each file's line, refused, malformed and out-of-order counts. Percentile method: nearest rank, ceil(0.95 n); median is the mean of the two middle values for even n. As D14 requires, below 20 samples it prints only the count and the range, never a median or p95.
+The report gives: outage count, recovered count, censored count (stopped by the user or still out at the end), each outage's start, end, duration, end reason, first failing layer with the event that decided it and the phone's lifecycle at its start, reconnect and time-to-first-data statistics ([method](tools.md#statistics): below 20 samples only count and range), total online time over observed time, the offset and how it was obtained, and each file's line, refused, malformed and out-of-order counts.
 
 A non-zero malformed or refused count is reported, not hidden. A refused line looked like an address, host name, UUID, MAC address or long hex identifier, or held text the recorder never writes: stop, find out how the export was made, and keep the file out of the repository. If more than 1 % of a file's lines are malformed or refused, the report marks the run unreliable; say so in the run note.
 

@@ -1,6 +1,6 @@
 # S1 · Security device checks · procedure, not results · 2026-12-19
 
-Nothing below has been run. Every gap it covers is closed or narrowed in source only; none of the code involved has been compiled or run on a device. This is the procedure and the pass criteria for the device checks in [SECURITY.md "Before release"](../docs/SECURITY.md#before-release), gaps 1, 2, 3, 4, 7, 8 and 11. Record each session in `evidence/runs/YYYY-MM-DD-S1.md` from [the S1 template](templates/S1-security-device-checks.md), sanitized as [the trial protocol](README.md) requires. Device results are not a security review (Q1.2).
+Nothing below has been run. Every gap it covers is closed or narrowed in source only, uncompiled. This is the procedure and the pass criteria for the device checks in [SECURITY.md "Before release"](../docs/SECURITY.md#before-release), gaps 1, 2, 3, 4, 7, 8 and 11. Record each session in `evidence/runs/YYYY-MM-DD-S1.md` from [the S1 template](templates/S1-security-device-checks.md), sanitized as [the trial protocol](README.md) requires. Device results are not a security review (Q1.2).
 
 ## Rules for every check
 
@@ -15,7 +15,7 @@ Nothing below has been run. Every gap it covers is closed or narrowed in source 
 ## Prerequisites
 
 1. Both apps built from one commit, W1 passed on the pair, trace export working on both.
-2. The T1.4 trace events recorded by both apps: `creditMode`, `pathAccepted`, `bleFlow` (see the app edits in [the B2.2 procedure](B2.2-ble-procedure.md#app-edits-t14)), and the lifecycle marker `pairingRevoked` on Remove (app edit 6 there).
+2. The T1.4 trace events recorded by both apps: `creditMode`, `pathAccepted`, `bleFlow` and the lifecycle marker `pairingRevoked` on Remove ([B2.2 procedure](B2.2-ble-procedure.md#t14-trace-events)).
 3. For gaps 1, 2 (injection part) and 11: the debug-only security probe below, or a BLE capture-and-replay adapter and the skills to use it. Without either, those parts are "not run (no replay tool)".
 4. For gap 3: a third machine on the Mac's infrastructure Wi-Fi. For gap 8: a second Mac with no pairing, and for its USB part a test iPhone app (below).
 

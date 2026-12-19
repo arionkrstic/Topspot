@@ -1,8 +1,6 @@
 # Topspot · delivery plan
 
-The [homepage](README.md#roadmap) owns the live checklist. This document explains sequencing, dependencies and where to stop. The initial test pair is an iPhone 17 Pro Max and M2 MacBook Air; confirm actual hardware and OS builds before a run. iPad follows, not a prerequisite.
-
-New engineers start with the [architecture map](docs/ARCHITECTURE.md).
+The [homepage](README.md#roadmap) owns the live checklist. This document explains sequencing, dependencies and where to stop. The initial test pair is an iPhone 17 Pro Max and M2 MacBook Air; confirm actual hardware and OS builds before a run. iPad follows, not a prerequisite. New engineers start with the [architecture map](docs/ARCHITECTURE.md).
 
 ## 1 · Establish what we can ship — P0 → A1 and L1
 
@@ -50,4 +48,4 @@ Do not inherit hotspot-based iPad enrollment. Start with a shared Swift client t
 
 ## Handoff after each gate
 
-Use one small branch per claimed ID. Submit the scoped change, regression and negative tests, measured evidence or explicit reason not run, residual risk, rollback and next action. Follow [AGENTS.md](AGENTS.md): update the homepage and board and append to the [work log](agents/WORKLOG.md) with every commit. Maintain the map. A failed gate keeps dependent functionality disabled. Device configuration, paid accounts and releases each need separate authorization.
+Use one small branch per claimed ID. Submit the scoped change, regression and negative tests, measured evidence or explicit reason not run, residual risk, rollback and next action. Record it as [AGENTS.md](AGENTS.md) requires. A failed gate keeps dependent functionality disabled. Device configuration, paid accounts and releases each need separate authorization.

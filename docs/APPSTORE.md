@@ -2,7 +2,7 @@
 
 Status 2026-12-19: written from source inspection on Linux. Nothing here has been generated with XcodeGen, built, signed, run on a device or submitted. Every statement about what Apple accepts is a plan to verify, not a result. (`docs/APP_STORE.md` is the inherited Passthrough Remote page and does not apply to Topspot.)
 
-Topspot shares an iPhone's cellular connection with the user's own Mac. BLE control is mandatory in every mode; peer-to-peer Wi-Fi (AWDL, Bonjour `_topspot._tcp`) is the default data link, BLE data the fallback and low-demand path, USB only when the user selects it. Personal Hotspot is never used. No private APIs, misleading background modes, fake audio, location tricks or dummy VPN.
+Link policy: [ARCHITECTURE.md](ARCHITECTURE.md#what-it-does). No private APIs, misleading background modes, fake audio, location tricks or dummy VPN.
 
 ## Where things are defined
 
@@ -84,7 +84,7 @@ swift-crypto is CryptoKit on Apple platforms and adds no required-reason API. Re
 ## Other submission items still open
 
 - **App icons:** there is no asset catalog in `Topspot/`, so archives will fail App Store validation until original icons are added (N1.1 assets).
-- **Privacy policy URL:** `docs/PRIVACY.md` is Passthrough Remote's. Topspot needs its own policy saying the above before submission.
+- **Privacy policy URL:** `docs/PRIVACY.md` is Passthrough Remote's. Topspot's draft, [PRIVACY-TOPSPOT.md](PRIVACY-TOPSPOT.md), still needs the maintainer's review and a published address.
 - **Export compliance:** Topspot encrypts its links (Noise over CryptoKit). `ITSAppUsesNonExemptEncryption` is deliberately not set; the answer is the maintainer's legal decision.
 - **Category:** the Mac sets `LSApplicationCategoryType = public.app-category.utilities`; change it if the store listing uses another.
 - **Review risk to expect:** a connection-sharing app between the user's own devices invites questions about carrier terms and about background use (check the current App Review Guidelines 2.5.1 public APIs and 2.5.4 background services). The review notes below answer them directly.
