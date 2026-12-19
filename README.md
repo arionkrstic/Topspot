@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · S1 — Pairing flow passed Linux CI: 116 tests, 0 failures in total. Session paused with all work pushed; Apple compilation and device tests remain.
+
 - 2026-12-19 · S1 — Added the pairing window with attempt limits and lockout, and the two-screen confirmation flow that stores a key only after both users confirm. Logic only.
 
 - 2026-12-19 · S1 — Data-link binding passed CI: 109 tests, 0 failures across the Topspot packages. Recorded the decision to extend the inherited mux for session continuity. Paused with resume steps on the board.

@@ -16,6 +16,7 @@
 | b6bed3e | 50432738617 | 93 tests, 0 failures (adds swift-crypto 3.15.1, Noise KK vectors, pairing). |
 | ddb805d | 50433110586 | 102 tests, 0 failures (adds encrypted control channel and control-plane simulation). |
 | 0d946e4 | 50433358910 | 109 tests, 0 failures (adds data-link binding and sealed records). |
+| 25afd47 | see Actions | 116 tests, 0 failures (adds pairing window and confirmation flow). |
 
 What this shows: the session, gateway, policy, backoff, codec and framing logic compile with Swift 6.2.4 and behave as the tests assert, using deterministic clocks and jitter. Tests were written alongside the code without a local compiler, not run red first; no mutation check yet.
 

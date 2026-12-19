@@ -109,3 +109,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: PairingFlowTests (7) added; CI result in the next record.
 - Blockers: UI and Keychain persistence for the store action are Apple-only and not built.
 - Next: Confirm CI, then hand off.
+
+## 2026-12-19 · S1 · Claude · claude/topspot-foundation-yctv24 · paused
+- Work: Confirmed the pairing flow on CI and updated the evidence table and board. Session paused; all work pushed.
+- Evidence: TopspotCore tests on 25afd47: Executed 116 tests, with 0 failures. Local `sh .githooks/pre-commit origin/main HEAD` passes for every work commit on the branch. No Apple compile, simulator or device result exists for any Topspot code.
+- Blockers: Apple toolchain and devices for TopspotBluetooth, Keychain, Network.framework and USB adapters and app targets; macOS runner declined for now.
+- Next: See the board. First Apple step: open a Mac, run `swift build --package-path Packages/TopspotCore` to compile TopspotBluetooth, fix errors, then add the Keychain store and N1 targets. Rollback: everything Topspot-specific lives in Packages/TopspotCore, docs, evidence and .github/workflows/topspot-core.yml.
