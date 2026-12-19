@@ -202,6 +202,10 @@ public struct BLEOutbox: Sendable {
         return true
     }
 
+    /// The fragment `next()` would return, without removing it. Lets a writer retry a
+    /// fragment the radio refused because its transmit queue was full.
+    public func peek() -> Data? { control.first ?? data.first }
+
     /// The next fragment to write when the link reports it can accept one.
     public mutating func next() -> Data? {
         if !control.isEmpty {

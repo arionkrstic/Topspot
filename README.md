@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · B1 — Added the gateway session machine with tests, plus CoreBluetooth central and peripheral adapters for the Topspot GATT service. The adapters are not yet compiled on an Apple SDK and carry no encryption yet.
+
 - 2026-12-19 · B1 — TopspotCore logic suites pass on Linux CI: 53 tests, 0 failures. No Bluetooth hardware involved.
 
 - 2026-12-19 · B2 — Added MTU-aware BLE fragmentation, bounded reassembly and a control-first outbox with tests. Framing only; no radio yet.

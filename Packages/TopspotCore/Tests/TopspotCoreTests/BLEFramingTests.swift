@@ -135,6 +135,16 @@ final class BLEFramingTests: XCTestCase {
         XCTAssertTrue(outbox.isEmpty)
     }
 
+    func testPeekDoesNotConsume() throws {
+        var outbox = BLEOutbox(maximumWriteLength: 20)
+        XCTAssertNil(outbox.peek())
+        try outbox.enqueue(payload(3), on: .data)
+        try outbox.enqueue(payload(3), on: .control)
+        let peeked = outbox.peek()
+        XCTAssertEqual(peeked, outbox.next(), "a refused write can be retried with the same fragment")
+        XCTAssertEqual(peeked?.first.map { $0 & 0x3F }, BLEChannel.control.rawValue)
+    }
+
     func testDiscardDataKeepsControl() throws {
         var outbox = BLEOutbox(maximumWriteLength: 20)
         try outbox.enqueue(payload(500), on: .data)

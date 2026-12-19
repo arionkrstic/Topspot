@@ -10,9 +10,12 @@ let package = Package(
     platforms: [.iOS("17.0"), .macOS("14.0")],
     products: [
         .library(name: "TopspotCore", targets: ["TopspotCore"]),
+        // CoreBluetooth adapters. Empty on platforms without CoreBluetooth.
+        .library(name: "TopspotBluetooth", targets: ["TopspotBluetooth"]),
     ],
     targets: [
         .target(name: "TopspotCore"),
+        .target(name: "TopspotBluetooth", dependencies: ["TopspotCore"]),
         .testTarget(name: "TopspotCoreTests", dependencies: ["TopspotCore"]),
     ]
 )

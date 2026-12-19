@@ -1,0 +1,217 @@
+import Foundation
+
+/// Inputs to the iPhone gateway for one client link. Times are monotonic seconds.
+public enum GatewayEvent: Equatable, Sendable {
+    case userStart
+    case userStop
+    case controlConnected
+    case controlLost
+    /// The session layer proved this client holds a pairing (S1).
+    case clientAuthenticated(PeerID)
+    case clientRevoked(PeerID)
+    case received(ControlMessage)
+    case localTransportsChanged(Set<TransportKind>)
+    case usbAttachment(Bool)
+    case cellularChanged(Bool)
+    /// A data link arrived and was bound to this authenticated session (S1).
+    case dataLinkBound(TransportKind)
+    case dataLinkClosed(TransportKind)
+    case tick
+}
+
+public enum GatewayEffect: Equatable, Sendable {
+    case startAdvertising
+    case stopAdvertising
+    case send(ControlMessage)
+    /// Prepare to accept exactly this data path for the authenticated client.
+    case armData(TransportKind)
+    case closeData(TransportKind)
+    case disconnectControl
+    case wake(at: TimeInterval)
+}
+
+public enum GatewaySessionStatus: Equatable, Sendable {
+    case stopped
+    case waitingForClient
+    case authenticating
+    case clientConnected(PeerID)
+    case serving(PeerID, TransportKind)
+    case controlRecovering(PeerID)
+}
+
+/// The iPhone side of one client session. It answers proposals over BLE control and
+/// accepts a data path only after the client is authenticated and the path was agreed.
+public struct GatewayMachine: Sendable {
+    public private(set) var pairedClients: Set<PeerID>
+    public private(set) var localTransports: Set<TransportKind>
+    public private(set) var running = false
+    public private(set) var controlUp = false
+    public private(set) var client: PeerID?
+    public private(set) var armed: TransportKind?
+    public private(set) var active: TransportKind?
+    public private(set) var cellularAvailable = false
+    public private(set) var usbAttached = false
+    public let controlLossGrace: TimeInterval
+    private var controlLostAt: TimeInterval?
+    private var acceptedMode: DataMode?
+
+    public init(pairedClients: Set<PeerID>, localTransports: Set<TransportKind>, controlLossGrace: TimeInterval = 30) {
+        self.pairedClients = pairedClients
+        self.localTransports = localTransports
+        self.controlLossGrace = controlLossGrace
+    }
+
+    public var status: GatewaySessionStatus {
+        guard running else { return .stopped }
+        if let client, controlLostAt != nil { return .controlRecovering(client) }
+        guard controlUp else { return .waitingForClient }
+        guard let client else { return .authenticating }
+        if let active { return .serving(client, active) }
+        return .clientConnected(client)
+    }
+
+    public mutating func handle(_ event: GatewayEvent, now: TimeInterval) -> [GatewayEffect] {
+        switch event {
+        case .userStart:
+            guard !running else { return [] }
+            running = true
+            return [.startAdvertising]
+        case .userStop:
+            guard running else { return [] }
+            var effects: [GatewayEffect] = []
+            if controlUp && client != nil { effects.append(.send(.goodbye)) }
+            effects += closeAll()
+            if controlUp { effects.append(.disconnectControl) }
+            effects.append(.stopAdvertising)
+            running = false
+            controlUp = false
+            client = nil
+            return effects
+        case .controlConnected:
+            guard running else { return [.disconnectControl] }
+            controlUp = true
+            return []
+        case .controlLost:
+            controlUp = false
+            var effects: [GatewayEffect] = []
+            if let armed { effects.append(.closeData(armed)) }
+            armed = nil
+            if active != nil {
+                controlLostAt = now
+                effects.append(.wake(at: now + controlLossGrace))
+            } else {
+                client = nil
+            }
+            return effects
+        case .clientAuthenticated(let peer):
+            guard running, controlUp, pairedClients.contains(peer) else { return [] }
+            if let previous = client, previous != peer {
+                // A different client cannot inherit another client's live data.
+                var effects = closeAll()
+                effects.append(.disconnectControl)
+                controlUp = false
+                client = nil
+                return effects
+            }
+            client = peer
+            controlLostAt = nil
+            return [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
+                    .send(.gatewayStatus(GatewayStatus(cellularAvailable: cellularAvailable)))]
+        case .clientRevoked(let peer):
+            pairedClients.remove(peer)
+            guard peer == client else { return [] }
+            var effects = closeAll()
+            if controlUp { effects.append(.disconnectControl) }
+            controlUp = false
+            client = nil
+            return effects
+        case .received(let message):
+            return received(message)
+        case .localTransportsChanged(let transports):
+            localTransports = transports
+            guard controlUp, client != nil else { return [] }
+            var effects: [GatewayEffect] = [.send(.capabilities(CapabilityAdvert(dataTransports: transports)))]
+            if let armed, !transports.contains(armed) {
+                effects.append(.closeData(armed))
+                self.armed = nil
+            }
+            return effects
+        case .usbAttachment(let attached):
+            usbAttached = attached
+            if !attached {
+                var effects: [GatewayEffect] = []
+                if armed == .usb { effects.append(.closeData(.usb)); armed = nil }
+                if active == .usb { effects.append(.closeData(.usb)); active = nil }
+                return effects
+            }
+            return []
+        case .cellularChanged(let available):
+            guard available != cellularAvailable else { return [] }
+            cellularAvailable = available
+            guard controlUp, client != nil else { return [] }
+            return [.send(.gatewayStatus(GatewayStatus(cellularAvailable: available)))]
+        case .dataLinkBound(let kind):
+            guard controlUp, client != nil, armed == kind else { return [.closeData(kind)] }
+            var effects: [GatewayEffect] = []
+            if let old = active, old != kind { effects.append(.closeData(old)) }
+            active = kind
+            armed = nil
+            return effects
+        case .dataLinkClosed(let kind):
+            if active == kind { active = nil }
+            if armed == kind { armed = nil }
+            return []
+        case .tick:
+            guard let lost = controlLostAt, now >= lost + controlLossGrace else { return [] }
+            controlLostAt = nil
+            client = nil
+            return closeAll()
+        }
+    }
+
+    private mutating func received(_ message: ControlMessage) -> [GatewayEffect] {
+        guard running, controlUp, client != nil else { return [] }
+        switch message {
+        case .settings(let settings):
+            acceptedMode = settings.mode
+            return []
+        case .proposeMode(let proposal):
+            let reason = refusal(for: proposal)
+            guard reason == nil else {
+                return [.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: false, reason: reason)))]
+            }
+            var effects: [GatewayEffect] = []
+            if let previous = armed, previous != proposal.transport { effects.append(.closeData(previous)) }
+            armed = proposal.transport
+            acceptedMode = proposal.mode
+            effects.append(.armData(proposal.transport))
+            effects.append(.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
+            return effects
+        case .goodbye:
+            var effects = closeAll()
+            effects.append(.disconnectControl)
+            controlUp = false
+            client = nil
+            return effects
+        case .capabilities, .modeDecision, .gatewayStatus:
+            return []
+        }
+    }
+
+    private func refusal(for proposal: ModeProposal) -> String? {
+        if !proposal.mode.allowedTransports.contains(proposal.transport) { return "transport not allowed by mode" }
+        if !localTransports.contains(proposal.transport) { return "transport unavailable on gateway" }
+        if proposal.transport == .usb && !usbAttached { return "no cable" }
+        return nil
+    }
+
+    private mutating func closeAll() -> [GatewayEffect] {
+        var effects: [GatewayEffect] = []
+        if let armed { effects.append(.closeData(armed)) }
+        if let active, active != armed { effects.append(.closeData(active)) }
+        armed = nil
+        active = nil
+        controlLostAt = nil
+        return effects
+    }
+}
