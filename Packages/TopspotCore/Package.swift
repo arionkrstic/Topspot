@@ -14,6 +14,8 @@ let package = Package(
         .library(name: "TopspotBluetooth", targets: ["TopspotBluetooth"]),
         // Pairing and link encryption. Uses swift-crypto, which is CryptoKit on Apple platforms.
         .library(name: "TopspotSecurity", targets: ["TopspotSecurity"]),
+        // Network.framework peer Wi-Fi links. Empty on platforms without Network.
+        .library(name: "TopspotNetwork", targets: ["TopspotNetwork"]),
     ],
     dependencies: [
         // Apple's swift-crypto, Apache-2.0. Approved 2026-12-19; see docs/UPSTREAM.md.
@@ -23,6 +25,7 @@ let package = Package(
         .target(name: "TopspotCore"),
         .target(name: "TopspotBluetooth", dependencies: ["TopspotCore"]),
         .target(name: "TopspotSecurity", dependencies: ["TopspotCore", .product(name: "Crypto", package: "swift-crypto")]),
+        .target(name: "TopspotNetwork", dependencies: ["TopspotCore", "TopspotSecurity"]),
         .testTarget(name: "TopspotCoreTests", dependencies: ["TopspotCore"]),
         .testTarget(name: "TopspotSecurityTests", dependencies: [
             "TopspotCore",

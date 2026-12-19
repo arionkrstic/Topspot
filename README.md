@@ -20,7 +20,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | N1 | Queued | Topspot-only build | No Personal Hotspot dependency with default or stale preferences. |
 | T1 | Queued | Measurement harness | Redacted timeline distinguishes path, process and data stalls. |
 | S1 | Active | Trust boundary | Unpaired or revoked devices cannot use or resume the relay. |
-| W1 | Queued | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
+| W1 | Active | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
 | W2 | Queued | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
 | P1 | Queued | Pocket Mode | Explicit foreground fallback restores display state safely. |
 | B1 | Active | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
@@ -132,6 +132,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · W1 — Added the session-bound encrypted stream protocol with exact-byte tests, and Network.framework peer Wi-Fi and USB link adapters that refuse the wrong path. Adapters not yet compiled; no device run.
 
 - 2026-12-19 · S1 — Added the paired-device store with a Keychain implementation (not yet compiled) and a path classifier that refuses shared Wi-Fi or Hotspot as a peer-to-peer link.
 

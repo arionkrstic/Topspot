@@ -39,11 +39,13 @@ public enum PathClassifier {
 
     /// Whether an observed path may carry data for the agreed transport. Personal
     /// Hotspot and shared Wi-Fi never count as peer-to-peer; nothing counts as USB but
-    /// the cable's own network. BLE data does not use IP paths.
+    /// the cable's own network or usbmuxd's loopback delivery. BLE data does not use IP paths.
     public static func accepts(_ path: ObservedPath, for transport: TransportKind) -> Bool {
         switch transport {
         case .peerWiFi: return path == .peerToPeer
-        case .usb: return path == .usb
+        // usbmuxd delivers the cable's connection to the iPhone over loopback; the
+        // bound handshake, not the path, proves it is the paired Mac.
+        case .usb: return path == .usb || path == .loopback
         case .bluetooth: return false
         }
     }

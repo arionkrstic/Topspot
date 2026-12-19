@@ -253,5 +253,7 @@ final class PathClassifierTests: XCTestCase {
         XCTAssertTrue(PathClassifier.accepts(.usb, for: .usb))
         XCTAssertFalse(PathClassifier.accepts(.peerToPeer, for: .usb))
         XCTAssertFalse(PathClassifier.accepts(.loopback, for: .peerWiFi))
+        XCTAssertTrue(PathClassifier.accepts(.loopback, for: .usb), "usbmuxd arrives on the phone's loopback")
+        XCTAssertFalse(PathClassifier.accepts(.infrastructureWiFi, for: .usb))
     }
 }
