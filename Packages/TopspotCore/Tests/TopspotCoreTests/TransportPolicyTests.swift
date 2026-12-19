@@ -223,3 +223,35 @@ final class TransportResolverTests: XCTestCase {
         XCTAssertEqual(result, .success(.bluetooth))
     }
 }
+
+final class PathClassifierTests: XCTestCase {
+    func testClassifiesInterfaces() {
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["awdl0"]), .peerToPeer)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["llw0"]), .peerToPeer)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["anpi1"]), .usb)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["en0", "awdl0"]), .infrastructureWiFi, "first interface is the one in use")
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["bridge100"]), .personalHotspot)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["ap1"]), .personalHotspot)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["pdp_ip0"]), .cellular)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["lo0"]), .loopback)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: []), .unknown)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["utun3"]), .unknown)
+    }
+
+    func testHotspotAddressesOverrideInterfaceNames() {
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["en0"], addresses: ["172.20.10.2"]), .personalHotspot)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["awdl0"], addresses: ["172.20.10.15"]), .personalHotspot)
+        XCTAssertEqual(PathClassifier.classify(interfaceNames: ["en0"], addresses: ["172.20.10.16"]), .infrastructureWiFi)
+        XCTAssertFalse(PathClassifier.isHotspotAddress("172.20.10"))
+        XCTAssertFalse(PathClassifier.isHotspotAddress("fe80::1"))
+    }
+
+    func testOnlyMatchingPathsAreAccepted() {
+        XCTAssertTrue(PathClassifier.accepts(.peerToPeer, for: .peerWiFi))
+        XCTAssertFalse(PathClassifier.accepts(.infrastructureWiFi, for: .peerWiFi), "shared Wi-Fi is not a peer link")
+        XCTAssertFalse(PathClassifier.accepts(.personalHotspot, for: .peerWiFi))
+        XCTAssertTrue(PathClassifier.accepts(.usb, for: .usb))
+        XCTAssertFalse(PathClassifier.accepts(.peerToPeer, for: .usb))
+        XCTAssertFalse(PathClassifier.accepts(.loopback, for: .peerWiFi))
+    }
+}

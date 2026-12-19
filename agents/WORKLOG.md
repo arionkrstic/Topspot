@@ -115,3 +115,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: TopspotCore tests on 25afd47: Executed 116 tests, with 0 failures. Local `sh .githooks/pre-commit origin/main HEAD` passes for every work commit on the branch. No Apple compile, simulator or device result exists for any Topspot code.
 - Blockers: Apple toolchain and devices for TopspotBluetooth, Keychain, Network.framework and USB adapters and app targets; macOS runner declined for now.
 - Next: See the board. First Apple step: open a Mac, run `swift build --package-path Packages/TopspotCore` to compile TopspotBluetooth, fix errors, then add the Keychain store and N1 targets. Rollback: everything Topspot-specific lives in Packages/TopspotCore, docs, evidence and .github/workflows/topspot-core.yml.
+
+## 2026-12-19 · S1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Resumed on Arion's instruction to keep working until the Duet credit is spent. Added DeviceStore (identity created once, paired keys, revocation, key-derived peer IDs) with InMemoryDeviceStore for tests and KeychainDeviceStore for devices: generic passwords in the data protection keychain, after-first-unlock-this-device-only, never synchronized. Added PathClassifier to TopspotCore: classifies the interface actually carrying a link (awdl/llw peer, anpi USB, en shared Wi-Fi, pdp_ip cellular, bridge/ap or 172.20.10.0/28 Personal Hotspot) and accepts a data link only when the path matches the agreed transport, so shared Wi-Fi or Hotspot never passes as peer-to-peer.
+- Evidence: DeviceStoreTests (3) and PathClassifierTests (3) added; CI result in the next record. KeychainDeviceStore is compiled only on Apple platforms and has not been compiled yet.
+- Blockers: Keychain behavior under Personal Team signing is unverified.
+- Next: Peer Wi-Fi data adapter on Network.framework using SecureDataLink, SealedRecordCodec and PathClassifier.
