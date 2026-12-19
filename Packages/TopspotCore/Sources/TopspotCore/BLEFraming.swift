@@ -123,10 +123,7 @@ struct BLEQueue<Element: Sendable>: Sendable {
     var first: Element? { isEmpty ? nil : items[head] }
 
     mutating func push(_ element: Element) {
-        if head >= 32, head * 2 >= items.count {
-            items.removeFirst(head)
-            head = 0
-        }
+        if head >= 32, head * 2 >= items.count { items.removeFirst(head); head = 0 }
         items.append(element)
     }
 
@@ -136,10 +133,7 @@ struct BLEQueue<Element: Sendable>: Sendable {
         var element: Element?
         swap(&element, &items[head])
         head += 1
-        if head == items.count {
-            items.removeAll(keepingCapacity: true)
-            head = 0
-        }
+        if head == items.count { items.removeAll(keepingCapacity: true); head = 0 }
         return element
     }
 
@@ -150,10 +144,7 @@ struct BLEQueue<Element: Sendable>: Sendable {
         return element == other
     }
 
-    mutating func removeAll() {
-        items.removeAll()
-        head = 0
-    }
+    mutating func removeAll() { items.removeAll(); head = 0 }
 }
 
 /// Reassembles fragments per channel with hard bounds on size and age. Any protocol
@@ -200,31 +191,23 @@ public struct BLEReassembler: Sendable {
     /// Returns a complete message, or nil while more fragments are needed. The fragment is
     /// read in place (it may be a slice); only its payload is copied, once, into the message.
     public mutating func accept(_ fragment: Data, now: TimeInterval) throws -> (BLEChannel, Data)? {
-        _ = dropExpired(now: now)
-        return try acceptExpired(fragment, now: now)
+        dropExpired(now: now)
+        return try fragment.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in try accept(bytes: bytes, now: now) }
     }
 
-    /// `accept` for a caller that has just run `expire(now:)` or `dropExpired(now:)` with the
-    /// same `now`, which makes a second expiry pass a no-op.
-    mutating func acceptExpired(_ fragment: Data, now: TimeInterval) throws -> (BLEChannel, Data)? {
-        try fragment.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in try accept(bytes: bytes, now: now) }
-    }
-
-    /// `acceptExpired` on the fragment's bytes (`BLEFlowEndpoint.receive` reads them once for
-    /// routing and reassembly). Header, checks and payload come from one buffer pointer: no
-    /// `Data` subscript or second `withUnsafeBytes` per fragment.
+    /// `accept` on the fragment's bytes, for a caller that has just run `expire(now:)` or
+    /// `dropExpired(now:)` with the same `now`, so no expiry pass of its own (#40).
+    /// `BLEFlowEndpoint.receive` reads them once for routing and reassembly (#46). Header, checks
+    /// and payload come from one buffer pointer: no `Data` subscript or second `withUnsafeBytes`.
     mutating func accept(bytes: UnsafeRawBufferPointer, now: TimeInterval) throws -> (BLEChannel, Data)? {
         guard bytes.count >= BLEFragmenter.continuationHeaderLength else { throw BLEFramingError.emptyFragment }
         let flags = bytes[0]
         guard let channel = BLEChannel(rawValue: flags & 0x3F) else { throw BLEFramingError.unknownChannel(flags & 0x3F) }
         let limit = maximumMessageLength
-        let message: Data?
-        switch channel {
-        case .control: message = try Self.fill(bytes, channel: channel, slot: &controlPartial, limit: limit, now: now)
-        case .data: message = try Self.fill(bytes, channel: channel, slot: &dataPartial, limit: limit, now: now)
-        }
-        guard let message else { return nil }
-        return (channel, message)
+        let message = try channel == .control
+            ? Self.fill(bytes, channel: channel, slot: &controlPartial, limit: limit, now: now)
+            : Self.fill(bytes, channel: channel, slot: &dataPartial, limit: limit, now: now)
+        return message.map { (channel, $0) }
     }
 
     /// One fragment of `channel` against its slot. Checks run in the documented order with the
@@ -262,13 +245,9 @@ public struct BLEReassembler: Sendable {
         // Past the declared length, or a last fragment short of it: the same error either way,
         // and the partial is dropped, so the copy the checks once followed is skipped.
         guard filled <= slot!.expected, !isLast || filled == slot!.expected else {
-            slot = nil
-            throw BLEFramingError.lengthMismatch(channel)
+            slot = nil; throw BLEFramingError.lengthMismatch(channel)
         }
-        guard isLast else {
-            slot!.copy(payload)  // in place
-            return nil
-        }
+        guard isLast else { slot!.copy(payload); return nil }  // in place
         // Taken out of the slot before the last write, so the message's buffer has one owner.
         var partial = slot!
         slot = nil
@@ -279,8 +258,7 @@ public struct BLEReassembler: Sendable {
     /// Drops `slot`'s partial if older than `maximumAge`; whether it did.
     private static func dropIfOld(_ slot: inout Partial?, now: TimeInterval, maximumAge: TimeInterval) -> Bool {
         guard let startedAt = slot?.startedAt, now - startedAt > maximumAge else { return false }
-        slot = nil
-        return true
+        slot = nil; return true
     }
 
     /// `expire(now:)` without building its array: drops the same partials and returns whether
@@ -303,10 +281,7 @@ public struct BLEReassembler: Sendable {
         return dropped
     }
 
-    public mutating func reset() {
-        controlPartial = nil
-        dataPartial = nil
-    }
+    public mutating func reset() { (controlPartial, dataPartial) = (nil, nil) }
 }
 
 /// Outbound fragments for one BLE connection. Control fragments always go first, so
@@ -382,18 +357,12 @@ public struct BLEOutbox: Sendable {
     /// (each queue holds only its channel's fragments), so `BLEFlowEndpoint` need not read the
     /// flags byte (#50).
     mutating func take() -> (Data, Bool)? {
-        if let fragment = control.pop() {
-            controlBytes -= fragment.count
-            return (fragment, true)
-        }
+        if let fragment = control.pop() { controlBytes -= fragment.count; return (fragment, true) }
         guard let fragment = data.pop() else { return nil }
         dataBytes -= fragment.count
         return (fragment, false)
     }
 
     /// Drops queued data, for example on cancellation or migration away from BLE.
-    public mutating func discardData() {
-        data.removeAll()
-        dataBytes = 0
-    }
+    public mutating func discardData() { data.removeAll(); dataBytes = 0 }
 }

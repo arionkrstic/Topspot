@@ -447,6 +447,168 @@ func appendCase(form: String, size: Int) throws {
     row("data append", "\(form)/\(size)", try run(body))
 }
 
+/// One device's end of a BLE data link for `ble data send+receive` (EFFICIENCY.md, End-to-end BLE
+/// data): its `BluetoothDataChannel`, whose `write` queues each sealed chunk on the end's
+/// `BLEFlowEndpoint` as the apps' `BLELinkCore.send(_:on: .data)` does (all or nothing; false when
+/// the send buffer is full, so the chunk waits in the channel's backlog), and, under sealed credit,
+/// the control session that seals the grants this end owes and opens the peer's. Received data
+/// messages go straight into the channel, as `BLELinkCore.deliverData` and the apps do.
+final class BenchBLEDataEnd {
+    var flow: BLEFlowEndpoint
+    private(set) var channel: BluetoothDataChannel!
+    private let seal: ((Data) throws -> Data)?
+    private let open: ((Data) throws -> Data?)?
+    /// Plaintext bytes of the records this end's channel returned.
+    private(set) var delivered = 0
+    /// Size of the chunk the flow last refused; the backlog is retried once that much room is free.
+    private var refused = 0
+
+    init(writeLength: Int, seal: ((Data) throws -> Data)?, open: ((Data) throws -> Data?)?) {
+        flow = BLEFlowEndpoint(maximumWriteLength: writeLength, creditMode: seal == nil ? .plaintext : .sealed)
+        self.seal = seal
+        self.open = open
+    }
+
+    func attach(_ session: SecureStreamSession) {
+        channel = BluetoothDataChannel(session: session) { [unowned self] chunk in
+            guard (try? self.flow.enqueueDataStream(chunk, now: 0)) == true else {
+                self.refused = chunk.count
+                return false
+            }
+            return true
+        }
+    }
+
+    /// The fragment this end's radio writes next, as `BLELinkCore.pump`: an owed sealed grant is
+    /// sealed and queued first, then `peekFragment()` and `commitFragment(_:)`.
+    func offer() throws -> Data? {
+        if let seal, let grant = flow.sealedGrantDue() {
+            let sealed = try seal(grant.encoded())
+            try flow.queueSealedGrant(grant, sealed: sealed)
+        }
+        guard let fragment = flow.peekFragment() else { return nil }
+        guard flow.commitFragment(fragment) else { throw BenchFailure("ble data commit refused") }
+        return fragment
+    }
+
+    /// Feeds one fragment from the peer. True when it completed a message, after which this end
+    /// may owe a grant, have credit, or have queued output (a handshake reply), so its radio should
+    /// be offered fragments again (`BLELinkCore.linkReceive` then pumps).
+    func receive(_ fragment: Data) throws -> Bool {
+        switch try flow.receive(fragment, now: 0) {
+        case .control(let message)?:
+            guard let open, let plaintext = try open(message), BLECreditGrant.isGrant(plaintext) else {
+                throw BenchFailure("ble data: unexpected control message")
+            }
+            _ = try flow.receiveSealedGrant(plaintext)
+        case .dataAvailable?:
+            while let message = flow.readData() {
+                for record in try channel.receive(message).records { delivered += record.count }
+            }
+        case .creditGranted?:
+            break
+        case nil:
+            return false
+        }
+        return true
+    }
+
+    /// `drain()`, as the apps' `onDataSpace` does, once the flow has room for the chunk it refused
+    /// (not on every fragment, which would time refusals the apps do not make); true if it moved.
+    func retryBacklog() -> Bool {
+        let before = channel.backlogBytes
+        guard before > 0, flow.freeSendBufferBytes >= refused else { return false }
+        channel.drain()
+        return channel.backlogBytes != before
+    }
+}
+
+/// Moves fragments both ways until nothing moves, the two radios interleaved: the client writes one
+/// fragment; once a fragment completed a message at the gateway (or its backlog moved), the gateway
+/// writes all it has (grants, and handshake replies at the start) before the client's next; a
+/// channel whose chunk its flow refused retries it. Returns the fragments the client wrote.
+func settleBLEData(_ client: BenchBLEDataEnd, _ gateway: BenchBLEDataEnd) throws -> Int {
+    var fragments = 0
+    var gatewayMayWrite = true
+    var moved = true
+    while moved {
+        moved = false
+        if gatewayMayWrite {
+            gatewayMayWrite = false
+            while let fragment = try gateway.offer() {
+                moved = true
+                _ = try client.receive(fragment)
+            }
+        }
+        if let fragment = try client.offer() {
+            moved = true
+            fragments += 1
+            gatewayMayWrite = try gateway.receive(fragment)
+        }
+        if client.retryBacklog() { moved = true }
+        if gateway.retryBacklog() { moved = true; gatewayMayWrite = true }
+    }
+    return fragments
+}
+
+/// A client (Mac) and gateway (iPhone) end, write length `writeLength` and default flow bounds,
+/// established through the flow pair itself: KK message 1, the reply and the key confirmation
+/// travel as data fragments, behind the initial grants. Sealed credit (the apps' mode) seals and
+/// opens grants in a real control session; otherwise grants travel in plaintext (an older peer).
+func bleDataPair(writeLength: Int, sealedCredit: Bool) throws -> (client: BenchBLEDataEnd, gateway: BenchBLEDataEnd) {
+    let mac = DeviceIdentity(), phone = DeviceIdentity()
+    let client: BenchBLEDataEnd, gateway: BenchBLEDataEnd
+    if sealedCredit {
+        var macControl = try SecureControlInitiator(identity: mac, peerPublicKey: phone.publicKey)
+        var phoneControl = SecureControlResponder(identity: phone, pairedPublicKeys: [mac.publicKey])
+        guard case .reply(let reply) = try phoneControl.receive(try macControl.start()), try macControl.receive(reply) == nil,
+              macControl.isEstablished, phoneControl.isEstablished else { throw BenchFailure("ble data control handshake") }
+        client = BenchBLEDataEnd(writeLength: writeLength, seal: { try macControl.seal($0) },
+                                 open: { try macControl.receive($0) })
+        gateway = BenchBLEDataEnd(writeLength: writeLength, seal: { try phoneControl.seal($0) }, open: { message in
+            guard case .control(let opened) = try phoneControl.receive(message) else { return nil }
+            return opened
+        })
+    } else {
+        client = BenchBLEDataEnd(writeLength: writeLength, seal: nil, open: nil)
+        gateway = BenchBLEDataEnd(writeLength: writeLength, seal: nil, open: nil)
+    }
+    let sessionHash = pattern(32, seed: 9)
+    client.attach(try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: sessionHash,
+                                          transport: .bluetooth))
+    gateway.attach(try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash,
+                                           armed: .bluetooth))
+    client.channel.drain()  // as the apps do once the channel is stored
+    gateway.channel.drain()
+    _ = try settleBLEData(client, gateway)
+    guard client.channel.isEstablished, gateway.channel.isEstablished, client.delivered == 0, gateway.delivered == 0 else {
+        throw BenchFailure("ble data handshake")
+    }
+    return (client, gateway)
+}
+
+/// The whole sealed BLE data path, client to gateway (EFFICIENCY.md, End-to-end BLE data): per round
+/// about 128 KiB as `size`-byte `BluetoothDataChannel.send`s in a burst (the flow takes chunks until its
+/// 80 KiB send buffer is full; the rest waits in the channel's backlog), then fragments moved until
+/// both ends are quiet, every data message read at once into the gateway's channel and its grant
+/// returned. MB/s is delivered plaintext; records are fragments the client wrote (data and its grants).
+/// Against `stream send+receive` and the `ble flow` rows it gives what the stages cost together.
+func bleDataCase(size: Int, writeLength: Int, sealedCredit: Bool = true) throws {
+    let (client, gateway) = try bleDataPair(writeLength: writeLength, sealedCredit: sealedCredit)
+    let payload = pattern(size, seed: 10)
+    let sends = max(1, 128 * 1024 / size)
+    let result = try run {
+        let before = gateway.delivered
+        for _ in 0..<sends { try client.channel.send(payload) }
+        let fragments = try settleBLEData(client, gateway)
+        guard gateway.delivered - before == sends * size, client.channel.backlogBytes == 0, client.channel.isOpen else {
+            throw BenchFailure("ble data lost bytes")
+        }
+        return (sends * size, fragments)
+    }
+    row(sealedCredit ? "ble data send+receive" : "ble data plaintext credit", "\(size)/w=\(writeLength)", result)
+}
+
 do {
     print("topspot-bench · \(String(format: "%.2f", secondsPerCase)) s per case · records/s counts sealed records or BLE fragments")
     print(pad("case", 28) + pad("size", 12) + pad("records", 12, right: true)
@@ -480,6 +642,12 @@ do {
     for size in [64, SealedRecordCodec.maximumPlaintext] {
         for form in ["slice", "rawseq", "ptr", "array", "lazy", "byte", "copy"] { try appendCase(form: form, size: size) }
     }
+    // Last, so the rows above run as before. 4078 B seals to one 4096-byte flow message; 4096 B to 4096 + 18.
+    for length in [20, 185, 512] {
+        for size in [1024, 16 * 1024] { try bleDataCase(size: size, writeLength: length) }
+    }
+    for size in [4078, 4096] { try bleDataCase(size: size, writeLength: 185) }
+    for size in [1024, 16 * 1024] { try bleDataCase(size: size, writeLength: 185, sealedCredit: false) }
 } catch {
     FileHandle.standardError.write(Data("topspot-bench failed: \(error)\n".utf8))
     exit(1)
