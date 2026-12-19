@@ -47,19 +47,21 @@ Redacted build errors (replace paths with `<repo>/…`, remove team and bundle I
 | iPhone Wi-Fi on, cellular data on | |
 | Bluetooth on both | |
 | Bluetooth and Local Network permission granted to Topspot on both | |
+| Owner authorized controlled transfer and observation on this pair | yes / no |
+| Alternative path that prevents isolation | none / shared infrastructure / VPN / other / unknown (no names) |
 
 ## Steps (procedure section "Steps and pass criteria")
 
 Pass criteria are copied from the procedure as of 2026-12-19. If the procedure has changed, use its current text and say so here.
 
-| # | Action | Pass criterion (copied) | Observed | Pass / fail / not run |
+| # | Action | Pass criterion (copied) | Observed | Pass / fail / unknown / not run |
 |---|---|---|---|---|
 | 1 | iPhone: Start, then Pair a Mac. Mac: Pair an iPhone…, then Codes match on both. | Same six-digit code on both screens. Confirm on both. Both list the other as paired. | (do not write the code) | |
 | 2 | Mac: Connect with mode Auto. | Menu passes Looking → Verifying → Bluetooth connected (No Internet yet) → Connecting → Connected using peer-to-peer Wi-Fi. | states seen, in order: | |
 | 3 | Mac: run the procedure’s controlled HTTPS probe. | Probe exits 0 with HTTP 200 and an independently known object digest match. | size, time, digest match yes/no (no host, no URL) | |
-| 4 | Check path. | For this transfer the iPhone trace shows `pathAccepted` with `peerToPeer for peerWiFi` before `dataLinkReady` for `peerWiFi`, with no intervening link loss or path refusal. Corroborate the active connection’s peer route independently: an available interface alone does not pass. | ordered positive events: yes/no/unknown; independent evidence of the active peer route: method and result, or unknown (no raw logs or addresses) | |
-| 5 | Check egress. | The controlled endpoint logs a source address in the carrier's range, not the Mac's or a home network's. Do not commit the address. | in carrier range: yes / no / unknown (no address) | |
-| 6 | While a separate long-lived controlled transfer is receiving bytes, turn cellular data off. | Active transfer stops; fresh probe fails; status reports no cellular. If transfer ended before toggle, the result is inconclusive. | | |
+| 4 | Corroborate the active peer route during step 3. | Ordered `pathAccepted` then `dataLinkReady` for `peerWiFi`, no intervening loss/fallback; independently matched active Topspot TCP socket on peer Wi-Fi. | events yes/no/unknown; socket match yes/no/unknown; interface class AWDL/LLW/infrastructure/other/unknown (no endpoints or PIDs) | |
+| 5 | Corroborate carrier egress for the same request. | Direct TLS origin peer classified as distinct carrier egress and iPhone Topspot cellular accounting supports the same request. | origin matched uniquely yes/no/unknown; exit carrier/fixed/other/unknown; per-app delta consistent/ambiguous/unavailable (no address, prefix, carrier or request marker) | |
+| 6 | If separately authorized, owner turns cellular data off while a separate controlled transfer is receiving bytes. | Active transfer stops without completion; origin still serving; fresh probe fails; status reports no cellular. | Bytes arriving when switched yes/no/unknown; settings restored yes/no/not run. If transfer ended before switching, record unknown. | |
 | 7 | Mac: Disconnect. | Menu reads Not connected; `127.0.0.1:17890` refuses connections; Mac network settings unchanged (`scutil --nwi`, `netstat -rn` before and after). | same controlled probe now fails: yes / no; before/after outputs identical: yes / no; if no, which kind of entry changed (no addresses) | |
 | 8 | Negative: unpaired Mac or revoked pairing. | No data path; iPhone shows no client; Mac reports Pairing required. | which case was run: | |
 | 9 | Negative: Bluetooth off on the Mac before Connect. | No connection over Wi-Fi or USB is attempted; Mac reports Bluetooth is off. | | |
@@ -75,7 +77,7 @@ Known gaps from the procedure to observe, not assume:
 
 | Field | Value |
 |---|---|
-| Verdict | pass (all 9 steps pass) / fail (list steps) / incomplete (list steps not run and why) |
+| Verdict | pass (all 9 steps pass) / fail (list steps) / incomplete (list unknown and not-run steps, with reasons) |
 | Blocker | |
 | Next experiment | |
 | Rollback | e.g. revoke the pairing on both devices and restore the original cellular setting |
@@ -94,7 +96,8 @@ Kept private, outside the repository (name only, never the path): Mac and iPhone
 
 - [ ] No device names, serial numbers, UDIDs, Bluetooth identifiers or MAC addresses.
 - [ ] No IP addresses (carrier, LAN, link-local), host names, URLs or the controlled endpoint's name.
-- [ ] No network names (SSID), carrier account details or phone number.
+- [ ] No network names (SSID), carrier or prefix identifiers, carrier account details, phone number or process IDs.
+- [ ] No raw socket view, origin request/access log or private request markers.
 - [ ] No team ID, real bundle ID, Apple ID or provisioning profile name.
 - [ ] No personal paths (home directory → `<home>`, repository path → `<repo>`).
 - [ ] No pairing code, keys, Keychain content or browsing history.
@@ -108,7 +111,7 @@ Append to `agents/WORKLOG.md` (real values, each field on its own line), with a 
 ```markdown
 ## YYYY-MM-DD · W1 · <owner> · <branch> · active
 - Work: Ran the W1 first device demonstration at <commit> on <Mac model> and <iPhone model>; filed evidence/runs/YYYY-MM-DD-W1.md.
-- Evidence: Steps passed <list>, failed <list>, not run <list with reason>; path <interface name>; egress in carrier range <yes/no/unknown>; build and test counts <…>.
+- Evidence: Steps passed <list>, failed <list>, not run <list with reason>; active route <interface class/unknown>; carrier egress corroborated <yes/no/unknown>; build and test counts <…>.
 - Blockers: <none, or the failing step and what is unknown>.
 - Next: <exact next command or experiment>; rollback <…>.
 ```

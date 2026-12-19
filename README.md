@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · Q1.2 — Documented separate evidence for an active peer socket and carrier egress during the same W1 transfer.
+
 - 2026-12-19 · B2.1 — Added a two-pump regression for a final one-byte write after a transport switch and partial credit return.
 
 - 2026-12-19 · D1.11 — Verified that late old-generation close and status callbacks do not disrupt a newly reconnected session.

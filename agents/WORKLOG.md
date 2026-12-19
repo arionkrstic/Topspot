@@ -733,3 +733,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Focused Swift 6.2 Linux run passed both BLELinkPumpTests; the companion negative control stranded the final byte when the wake was removed. No production or protocol change.
 - Blockers: Apple radio pacing still unverified.
 - Next: Run swift test --package-path Packages/TopspotCore --filter BLELinkPumpTests and repeat with real BLE after W1. Revert this test-only record if needed.
+
+## 2026-12-19 · Q1.2 · Trust and evidence · feature/topspot-continuation · active
+- Work: Make active socket evidence and independent carrier classification explicit. Treat available interfaces or a green probe without corroboration as unknown. Keep raw identifiers private and require authorization before changing cellular settings.
+- Evidence: Confirmed procedure and template link targets. Four existing loopback probe fixtures passed; nettop, cellular accounting and origin observations were not run for Topspot.
+- Blockers: Physical trial needs matching signed foreground builds, owner authorization and one controlled origin.
+- Next: Follow the W1 procedure after explicit device authorization. Revert this documentation-only commit to roll back.

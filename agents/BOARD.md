@@ -6,7 +6,7 @@
 - `I1.1 | iPhone and widget | feature/topspot-continuation | iOS Pocket Mode and widgets | unsigned simulator and two policy fixtures passed | test real activity expiry and foreground-restoration on authorized device | device unavailable`
 - `D1.11 | Session correctness | feature/topspot-continuation | session driver regression | seven driver soak and fixture tests passed in focused run | capture foreground data-only loss after W1 | R10 wire unchanged`
 - `B2.1 | Data transport | feature/topspot-continuation | BLE pump and path classifier | two focused pump tests passed | verify bounded real BLE forwarding after W1 | no radio or performance claim`
-- `Q1.2 | Trust and evidence | feature/topspot-continuation | W1 evidence and fixtures | four probe fixtures passed | corroborate active peer route and carrier egress on the same transfer | physical build and devices needed`
+- `Q1.2 | Trust and evidence | feature/topspot-continuation | W1 procedure and evidence | four proxy fixtures passed | observe matched peer socket and origin egress on authorized devices | no radio or carrier trial`
 
 **Historical handoff:** Duet's former active claims are retired, not erased. These rows record inherited work, not current ownership.
 - `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | pairing flow and ledger pass Linux CI; next compile KeychainDeviceStore on a Mac | no Apple SDK`
