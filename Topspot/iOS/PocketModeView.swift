@@ -10,7 +10,7 @@ import UIKit
 struct PocketModeView: View {
     let onExit: () -> Void
     @Environment(\.scenePhase) private var scenePhase
-    @State private var savedBrightness: CGFloat?
+    @State private var savedBrightness: CGFloat? = nil
 
     var body: some View {
         Color.black

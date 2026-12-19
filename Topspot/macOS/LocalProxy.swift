@@ -36,7 +36,14 @@ final class LocalProxy {
     private var listener: NWListener?
     private var splices: [ObjectIdentifier: Splice] = [:]
     private let queue = DispatchQueue(label: "topspot.proxy")
-    var mux: Mux?
+    private let muxLock = NSLock()
+    private var currentMux: Mux?
+    /// Set on the main queue when a data link is attached or retired, read on the proxy
+    /// queue for each new connection, so the reference is lock-protected.
+    var mux: Mux? {
+        get { muxLock.lock(); defer { muxLock.unlock() }; return currentMux }
+        set { muxLock.lock(); currentMux = newValue; muxLock.unlock() }
+    }
 
     init(port: UInt16 = LocalProxy.defaultPort) { self.port = port }
 

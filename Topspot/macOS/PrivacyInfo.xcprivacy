@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Topspot privacy manifest (TopspotMac). Copied as a resource from this folder; see docs/APPSTORE.md.
+  No tracking, no tracking domains and no collected data: Topspot has no server, accounts,
+  analytics, advertising or crash reporting. Diagnostics stay on the device unless the user
+  shares them with a destination of their own choosing (Copy diagnostics), which is not collection.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<!-- ProcessInfo.systemUptime: the monotonic clock for session timers, backoff, the
+		     pairing confirmation and the diagnostics trace. Only elapsed time between the
+		     app's own events leaves the device, inside a trace the user chooses to share
+		     (TraceRecorder stores offsets from its own start, never the uptime itself). -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+		<!-- Topspot's Mac code does not use UserDefaults. The inherited PassthroughCore library linked into the app references it (inherited pairing, hotspot and hosting code that Topspot never calls); declared so the binary's references are covered. Read and written by this app only. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<!-- Inherited PassthroughLog (PassthroughCore) reads the modification date and size of
+		     its own log file in the app's container when a file is attached. Topspot attaches
+		     none today; declared because the code is linked. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

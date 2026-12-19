@@ -1,6 +1,11 @@
-// Reverse-DNS base for Topspot's bundle IDs and Keychain service. The placeholder
-// below builds unsigned; override it and DEVELOPMENT_TEAM in TopspotSigning.xcconfig
+// Reverse-DNS base for Topspot's bundle IDs (.mac, .ios, .ios.widgets), the Mac's
+// Keychain access group and the Keychain service names. The placeholder below is not
+// anyone's identifier. Override it and DEVELOPMENT_TEAM in TopspotSigning.xcconfig
 // (gitignored; copy TopspotSigning.xcconfig.example). Never commit signing identities.
+//
+// Without a team: compile-only checks work with CODE_SIGNING_ALLOWED=NO. Running on a
+// device, and running the sandboxed Mac app with its Keychain access group, needs a team
+// and a provisioning profile (Xcode's automatic signing makes one). See docs/APPSTORE.md.
 TOPSPOT_ID = org.example.topspot
 
 #include? "TopspotSigning.xcconfig"

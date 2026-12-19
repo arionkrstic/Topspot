@@ -1,12 +1,21 @@
 # Topspot's own Xcode project, separate from the inherited Passthrough project.yml.
 # Generate with: xcodegen generate --spec Topspot.yml   (creates Topspot.xcodeproj)
 # Links only the Topspot packages: no iroh, VPN engines, shell, screen or hotspot code.
+#
+# Source of truth: each target's `info.properties` and `entitlements.properties` below.
+# XcodeGen rewrites the Info.plist and .entitlements files at those paths on every
+# `xcodegen generate`, so edit them here, never in the plist files; the committed copies
+# mirror these properties (plus XcodeGen's default bundle keys) for review without Xcode.
+# PrivacyInfo.xcprivacy files are not generated: each lives in its target's own source
+# folder and is copied as a resource. See docs/APPSTORE.md for every permission.
 name: Topspot
 options:
   bundleIdPrefix: $(TOPSPOT_ID)
+  # PassthroughCore's floors (its iroh-ffi xcframework: iOS 17.5 / macOS 14.5) bind every
+  # target that links it, so the apps cannot go lower than the package.
   deploymentTarget:
-    iOS: "17.0"
-    macOS: "14.0"
+    iOS: "17.5"
+    macOS: "14.5"
   createIntermediateGroups: true
 configFiles:
   Debug: Config/Topspot.xcconfig
@@ -15,6 +24,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
+    # Shared by both apps and the widget extension: an extension's versions must match
+    # its host app's. The Info.plist properties below read these two settings.
     MARKETING_VERSION: 0.1.0
     CURRENT_PROJECT_VERSION: 1
     SWIFT_STRICT_CONCURRENCY: minimal
@@ -27,9 +38,12 @@ packages:
     path: Packages/PassthroughCore
 
 targets:
+  # Menu bar only (MenuBarExtra, no window or Dock icon): the BLE central and the
+  # peer Wi-Fi listener, the local SOCKS5 proxy on 127.0.0.1 and the optional USB path.
   TopspotMac:
     type: application
     platform: macOS
+    deploymentTarget: "14.5"
     sources:
       - path: Topspot/macOS
       - path: Topspot/Shared
@@ -50,31 +64,61 @@ targets:
       path: Topspot/macOS/Info.plist
       properties:
         CFBundleDisplayName: Topspot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSApplicationCategoryType: public.app-category.utilities
+        # TopspotMacApp has only a MenuBarExtra scene: no Dock icon or app menu.
         LSUIElement: true
-        NSBluetoothAlwaysUsageDescription: Topspot uses Bluetooth to find, verify and control your paired iPhone.
-        NSLocalNetworkUsageDescription: Topspot connects directly to your paired iPhone over peer-to-peer Wi-Fi.
+        NSBluetoothAlwaysUsageDescription: Topspot uses Bluetooth to find your paired iPhone, check that it is yours and control the connection. Bluetooth also carries data when direct Wi-Fi is not available.
+        NSLocalNetworkUsageDescription: Topspot uses the local network to accept a direct, encrypted peer-to-peer Wi-Fi connection from your paired iPhone. Only your paired iPhone can use it.
         NSBonjourServices: [_topspot._tcp]
     entitlements:
       path: Topspot/macOS/TopspotMac.entitlements
       properties:
         com.apple.security.app-sandbox: true
+        # CoreBluetooth central (BLE control, BLE data fallback).
         com.apple.security.device.bluetooth: true
+        # Outgoing sockets (Bonjour resolution, the usbmuxd stream if the sandbox allows
+        # it). Remove if the first build shows nothing needs it; see docs/APPSTORE.md.
         com.apple.security.network.client: true
+        # Incoming: the peer Wi-Fi listener (_topspot._tcp) and LocalProxy on 127.0.0.1.
         com.apple.security.network.server: true
+        # KeychainDeviceStore uses the data protection keychain, which on macOS needs an
+        # access-group entitlement authorized by a provisioning profile (TN3137). This is
+        # the app's own group only; nothing is shared with another app.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(TOPSPOT_ID).mac
+        # usbmuxd (U1.1, open decision, nothing enabled by default). The sandbox may deny
+        # the Unix socket /var/run/usbmuxd; USBLink then reports "unavailable" and USB only
+        # cannot be chosen. Two alternatives, neither enabled here:
+        # A. App Store build, review risk, unverified that it covers connect():
+        #    com.apple.security.temporary-exception.files.absolute-path.read-write:
+        #      - /private/var/run/usbmuxd
+        # B. A separate Developer ID build outside the App Store: set
+        #    com.apple.security.app-sandbox to false (drop the other sandbox keys), keep
+        #    hardened runtime, sign with Developer ID Application and notarize.
+        # Record the device result in evidence/ before choosing (docs/USB.md, docs/APPSTORE.md).
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).mac
         PRODUCT_NAME: Topspot
+        # Needed for notarization (option B); harmless for the App Store.
+        ENABLE_HARDENED_RUNTIME: "YES"
 
+  # iPhone gateway: BLE peripheral, peer Wi-Fi dialer, cellular-only SOCKS5 behind the mux.
   TopspotPhone:
     type: application
     platform: iOS
+    deploymentTarget: "17.5"
     sources:
       - path: Topspot/iOS
       - path: Topspot/Shared
       - path: Topspot/Activity
     dependencies:
+      # The Live Activity's widget extension, copied into the app's PlugIns folder.
       - target: TopspotWidgets
+        embed: true
       - package: PassthroughCore
         product: PassthroughCore
       - package: TopspotCore
@@ -89,26 +133,38 @@ targets:
       path: Topspot/iOS/Info.plist
       properties:
         CFBundleDisplayName: Topspot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        NSBluetoothAlwaysUsageDescription: Topspot uses Bluetooth so your paired Mac can find, verify and control this iPhone.
-        NSLocalNetworkUsageDescription: Topspot lets your paired Mac connect directly over peer-to-peer Wi-Fi.
+        NSBluetoothAlwaysUsageDescription: Topspot uses Bluetooth so your paired Mac can find this iPhone, check that it is yours and control sharing. Bluetooth also carries data when direct Wi-Fi is not available.
+        NSLocalNetworkUsageDescription: Topspot uses the local network to find your paired Mac and connect to it directly over encrypted peer-to-peer Wi-Fi.
         NSBonjourServices: [_topspot._tcp]
-        # Keeps the Bluetooth control link to the paired Mac while backgrounded, as
-        # CoreBluetooth documents for peripherals. Not a keepalive for Wi-Fi data;
-        # locked-screen data behavior is unverified (W2).
+        # The only background mode. It keeps the CoreBluetooth peripheral (BLE control and
+        # the BLE data fallback to the paired Mac) working while Topspot is in the
+        # background, and is required by the peripheral's state restoration identifier.
+        # It is not a keepalive for peer Wi-Fi data or the proxy; the supported path is
+        # foreground (L1.1) and locked-screen behavior is unmeasured (W2). Never add audio,
+        # location, voip, fetch or processing. See docs/APPSTORE.md.
         UIBackgroundModes: [bluetooth-peripheral]
         # Status only (I1.2); ActivityKit does not extend execution.
         NSSupportsLiveActivities: true
+    # No entitlements file: the default app-ID Keychain group is enough (nothing is shared
+    # with the widget), no App Group, and never Personal Hotspot, Network Extension,
+    # multicast or Wi-Fi information entitlements.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).ios
         PRODUCT_NAME: Topspot
         TARGETED_DEVICE_FAMILY: "1"
 
+  # Lock Screen and Dynamic Island Live Activity. Status only, no package code, no
+  # entitlements, no shared storage: ActivityKit delivers the content.
   TopspotWidgets:
     type: app-extension
     platform: iOS
+    deploymentTarget: "17.5"
     sources:
       - path: Topspot/Widgets
       - path: Topspot/Activity
@@ -116,6 +172,8 @@ targets:
       path: Topspot/Widgets/Info.plist
       properties:
         CFBundleDisplayName: Topspot
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
@@ -129,8 +187,13 @@ schemes:
       targets: { TopspotMac: all }
     run:
       config: Debug
+    archive:
+      config: Release
   TopspotPhone:
     build:
+      # Builds and embeds TopspotWidgets through the target dependency.
       targets: { TopspotPhone: all }
     run:
       config: Debug
+    archive:
+      config: Release

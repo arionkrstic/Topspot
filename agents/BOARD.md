@@ -20,6 +20,7 @@
 - `W1.2 | Claude worker I (integrated by Claude) | same branch | PeerWiFiLink.swift, ControlCentral.swift, PathClassifier.swift, PeerCandidates.swift, docs/LINKS.md | written; apps wired | CI; device trials LT1-LT7 | Mac, iPhone`
 - `D1.4 | Claude worker R (integrated by Claude) | same branch | SoakTests.swift, SessionMachine.swift, GatewayMachine.swift | six defects fixed | CI run time; device trials of grace and recovery | none`
 - `S1.4 | Claude worker M (integrated by Claude) | same branch | SecureStreamSession.swift, SecureDataLink.swift, PeerWiFiLink.swift, KeyConfirmationTests.swift | data-link key confirmation, wire v2; iPhone USB moved to confirmed listener | CI; device tests of replay and stalled loopback | devices`
+- `N1.2 + N1.3 | Claude workers P and Q (integrated by Claude) | same branch | Topspot.yml, Config/, Topspot/**/Info.plist, entitlements, PrivacyInfo.xcprivacy, docs/APPSTORE.md, app sources | spec, plists and privacy manifests written; read-through fixes applied | xcodegen and first build on a Mac; app icons; Topspot privacy policy; export-compliance answer | Mac with Xcode`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
 **Next:** N1 Topspot app targets linking the Topspot packages without Vendor/VPNEngines (Mac needed). Linux-only fallback: pairing attempt limits and confirmation state machine. M1 per D09.

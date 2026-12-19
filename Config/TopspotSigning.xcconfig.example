@@ -1,4 +1,11 @@
-// Copy to Config/TopspotSigning.xcconfig (gitignored) and fill in locally.
-// A free Personal Team works for on-device development builds; profiles expire after 7 days.
+// Copy to Config/TopspotSigning.xcconfig (gitignored) and fill in locally. Never commit it.
+//
+// A free Personal Team works for on-device development builds of the iPhone app; its
+// profiles expire after 7 days. Whether a Personal Team can sign the Mac app's
+// keychain-access-groups entitlement is unverified: if automatic signing refuses it,
+// use a paid team (see docs/APPSTORE.md, first build checklist).
+//
+// TOPSPOT_ID must be a reverse-DNS prefix you control; the targets append .mac, .ios
+// and .ios.widgets.
 // TOPSPOT_ID = com.yourname.topspot
 // DEVELOPMENT_TEAM = ABCDE12345

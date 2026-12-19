@@ -13,7 +13,7 @@ struct GatewayView: View {
     @State private var showIntro = false
     @State private var showPocketWarning = false
     @State private var pocketMode = false
-    @State private var pendingRemoval: PeerID?
+    @State private var pendingRemoval: PeerID? = nil
 
     var body: some View {
         NavigationStack {
