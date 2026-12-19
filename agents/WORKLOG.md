@@ -91,3 +91,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: CI run 50432738617 on b6bed3e: Executed 93 tests, with 0 failures, including the 7 Noise tests that match the independent vectors and 5 pairing tests. SecureControlTests (7) and ControlPlaneSimulationTests (2) are new in this commit; result in the next record. Simulated transport only.
 - Blockers: Keychain storage for identities and paired keys, pairing rate limits and confirmation UI not built; CoreBluetooth adapters still uncompiled.
 - Next: Confirm CI. Then bind data paths to the session (handshake hash) for W1, and add a Keychain adapter behind canImport(Security).
+
+## 2026-12-19 · S1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added SecureDataLink.swift. Every data path runs its own Noise KK handshake whose prologue commits to the BLE control session's handshake hash and the agreed transport, so a link from another session, another device or an unagreed transport (for example a cable while peer Wi-Fi was armed) fails before any proxy byte. Added SealedRecordCodec, length-prefixed sealed records with an incremental, bounded, fail-closed decoder, for carrying the inherited mux over stream links.
+- Evidence: CI run 50433110586 on ddb805d: Executed 102 tests, with 0 failures, including SecureControlTests 7 and ControlPlaneSimulationTests 2 (driver and gateway negotiating peer Wi-Fi through the encrypted channel at 20-byte BLE writes; an unpaired Mac gets no answer and no data path). SecureDataLinkTests (7) are new here; result in the next record.
+- Blockers: Network.framework and USB adapters that use these bindings are Apple-only and not written; Keychain storage not built.
+- Next: Confirm CI, then decide whether the inherited Mux (resume by received-byte counts, 128 KiB window) is sufficient for M1 over SealedRecordCodec before writing any replacement.
