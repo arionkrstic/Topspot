@@ -17,6 +17,10 @@
 | ddb805d | 50433110586 | 102 tests, 0 failures (adds encrypted control channel and control-plane simulation). |
 | 0d946e4 | 50433358910 | 109 tests, 0 failures (adds data-link binding and sealed records). |
 | 25afd47 | see Actions | 116 tests, 0 failures (adds pairing window and confirmation flow). |
+| b435dc3 | see Actions | 122 tests, 0 failures (device store, path classifier). |
+| ee0851e | 50434311754 | 127 tests, 0 failures (secure stream session). |
+| 87f0f81 | 50434680761 | 132 tests, 0 failures (status wording, pairing messages). |
+| 0a9d85d | 50434939108 | 133 tests, 0 failures (gateway clientPaired). App sources and the SOCKS5 change in 0b9f775 are outside this workflow and uncompiled. |
 
 What this shows: the session, gateway, policy, backoff, codec and framing logic compile with Swift 6.2.4 and behave as the tests assert, using deterministic clocks and jitter. Tests were written alongside the code without a local compiler, not run red first; no mutation check yet.
 

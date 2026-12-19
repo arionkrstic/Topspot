@@ -151,3 +151,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Topspot.yml parses as YAML. None of the app files or the SOCKS5 change has been compiled: PassthroughCore and the apps need an Apple toolchain. Linux CI covers only the Topspot packages.
 - Blockers: Apple compile; device run for the first HTTPS fetch over AWDL with Personal Hotspot off; mux resume across links (M1).
 - Next: Commit, confirm Linux CI unaffected, then write the exact hardware procedure for the first W1 demonstration in evidence/.
+
+## 2026-12-19 · W1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Wrote evidence/W1-first-demo-procedure.md, the exact build, precondition and pass-criteria procedure for the first device demonstration (Hotspot off, no cable, no shared access point, pairing, Auto to peer-to-peer Wi-Fi, digest-checked HTTPS fetch through 127.0.0.1:17890, path and egress checks, cellular loss, clean disconnect, and negatives for unpaired and Bluetooth-off). Updated the CI evidence table.
+- Evidence: CI run 50434939108 on 0a9d85d: Executed 133 tests, with 0 failures. The procedure has not been run.
+- Blockers: Apple toolchain and the two devices.
+- Next: M1: carry mux stream states over BLE control so a transport change resumes streams instead of resetting them.

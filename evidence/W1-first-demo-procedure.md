@@ -1,0 +1,39 @@
+# W1 · First device demonstration · procedure, not results · 2026-12-19
+
+Nothing below has been run. It is the exact procedure for the first Topspot demonstration on the test pair (iPhone 17 Pro Max, M2 MacBook Air). Record results in a new `W1-run-<date>.md`, sanitized as [the trial protocol](README.md) requires.
+
+## Build
+
+1. On the Mac: `xcodebuild -version`, `swift --version`, `xcodegen --version` (record all three).
+2. `swift test --package-path Packages/TopspotCore` (expect the Linux CI count or more; record failures).
+3. `swift build --package-path Packages/TopspotCore` compiles `TopspotBluetooth` and `TopspotNetwork`; fix and log any errors before continuing.
+4. Copy `Config/TopspotSigning.xcconfig.example` to `Config/TopspotSigning.xcconfig`, set `TOPSPOT_ID` and a Personal Team `DEVELOPMENT_TEAM`. Never commit it.
+5. `xcodegen generate --spec Topspot.yml`, then build `TopspotMac` and `TopspotPhone` (record exact errors, including entitlement or provisioning failures, per L1.2).
+
+## Preconditions
+
+- Personal Hotspot off on the iPhone; confirm in Settings and record it.
+- USB cable disconnected.
+- Mac Wi-Fi on but not joined to any network the iPhone is on (ideally no shared access point at all). iPhone Wi-Fi on, cellular data on.
+- Bluetooth on both. Topspot granted Bluetooth and Local Network permission on both.
+
+## Steps and pass criteria
+
+| # | Action | Pass |
+|---|---|---|
+| 1 | iPhone: Start, then Pair a Mac. Mac: Pair an iPhone. | Same six-digit code on both screens. Confirm on both. Both list the other as paired. |
+| 2 | Mac: Connect with mode Auto. | Menu passes Looking → Verifying → Bluetooth connected (No Internet yet) → Connecting → Connected using peer-to-peer Wi-Fi. |
+| 3 | Mac: `curl --socks5-hostname 127.0.0.1:17890 -o /tmp/obj https://<controlled endpoint>/<known object>` | Download completes; SHA-256 matches the known digest. |
+| 4 | Check path. | The iPhone's data link was accepted only after `PathClassifier` saw `awdl`/`llw` (add a debug log line if needed). Record the interface name, never addresses. |
+| 5 | Check egress. | The controlled endpoint logs a source address in the carrier's range, not the Mac's or a home network's. Do not commit the address. |
+| 6 | iPhone: turn cellular data off mid-download. | Transfer stops; it does not continue over Wi-Fi. Status reports no cellular. |
+| 7 | Mac: Disconnect. | Menu reads Not connected; `127.0.0.1:17890` refuses connections; Mac network settings unchanged (`scutil --nwi`, `netstat -rn` before and after). |
+| 8 | Negative: unpaired Mac or revoked pairing. | No data path; iPhone shows no client; Mac reports Pairing required. |
+| 9 | Negative: Bluetooth off on the Mac before Connect. | No connection over Wi-Fi or USB is attempted; Mac reports Bluetooth is off. |
+
+## Known gaps before this run
+
+- Neither app has been compiled. Expect fixes.
+- USB is not wired on the Mac (needs `PhoneTransport`).
+- A transport change resets open streams until M1.
+- Locked-screen behavior is out of scope here (W2).
