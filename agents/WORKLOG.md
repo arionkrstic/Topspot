@@ -409,3 +409,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled (Apple-only); computed effects: iPhone sampler with no client 15 to 2 wakeups a minute, lockout redraws 60 to 1 a minute, GatewayView re-renders per idle sample to 0. No device measurements.
 - Blockers: Apple build; RT2 (does the iPhone always learn of a Mac's loss while macOS holds a system link) and RT5 (energy of .high latency) on devices; the Mac's scan per control attempt is still unbounded in SessionMachine.
 - Next: Bound the scan per control connection attempt in TopspotCore; build and run RT1-RT6.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Recorded the benchmark after the crypto and trace pass next to the first run in docs/PERFORMANCE.md, with a variance note.
+- Evidence: CI run 50457306023 on ceb1bd6: Executed 503 tests, with 0 failures. Benchmark MB/s (dfc89ae to ceb1bd6): codec 64 B 11.58 to 16.02, 1 KiB 155.31 to 204.59, 16 KiB 748.01 to 883.46, 65519 B 416.89 to 534.09; stream 65536/1448 242.73 to 365.27, 262144/16384 279.68 to 436.18; unchanged BLE rows rose 29-34%, so the runner was about 30% faster. Only the multi-read stream gains (+50%, +56%) exceed that drift. New: noise seal 64 B 36.95, seal+open 64 B 18.33.
+- Blockers: Shared runners vary by about 30%; reliable before/after needs both commits benchmarked in the same job.
+- Next: Benchmark the parent and the change in one CI job when comparing future optimisations.

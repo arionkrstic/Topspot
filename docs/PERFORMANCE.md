@@ -99,6 +99,25 @@ Linux CI "after" figures: run 50454821600 on dfc89ae (GitHub-hosted ubuntu-lates
 
 Observation from these numbers: one 65519-byte record (417 MB/s) is slower than one 16 KiB record (748 MB/s), so the largest-record path is a candidate for the next pass.
 
+### Linux CI after the P2.2 crypto pass (ceb1bd6, run 50457306023)
+
+| Case | Parameter | dfc89ae MB/s | ceb1bd6 MB/s | Change |
+|---|---|---|---|---|
+| codec encode+decode | 64 B | 11.58 | 16.02 | +38% |
+| codec encode+decode | 1 KiB | 155.31 | 204.59 | +32% |
+| codec encode+decode | 16 KiB | 748.01 | 883.46 | +18% |
+| codec encode+decode | 65519 B | 416.89 | 534.09 | +28% |
+| stream send+receive | 1024/all | 150.80 | 198.22 | +31% |
+| stream send+receive | 65536/all | 388.68 | 513.82 | +32% |
+| stream send+receive | 65536/1448 | 242.73 | 365.27 | +50% |
+| stream send+receive | 262144/16384 | 279.68 | 436.18 | +56% |
+| ble fragment+reassemble | w=20 / 185 / 512 | 25.25 / 244.86 / 596.49 | 32.70 / 315.19 / 774.89 | +29% / +29% / +30% |
+| ble flow send+receive | w=20 / 185 / 512 | 18.32 / 171.77 / 403.85 | 24.18 / 224.10 / 539.33 | +32% / +30% / +34% |
+
+New rows at ceb1bd6: noise seal 64 B 36.95 MB/s (577k/s), 65519 B 1332.83 MB/s; noise seal+open 64 B 18.33 MB/s, 65519 B 669.61 MB/s; timer overhead about 36 ns per round.
+
+Read with care: the BLE rows rose about 30% although no Linux-compiled BLE code changed between these commits, so this run landed on a faster runner. Only gains well beyond that drift count: the two multi-read stream rows (+50% and +56%) fit the partial-record reservation (#11). The codec and single-read stream rows rose about as much as the unchanged BLE rows, so they show no clear gain beyond runner variance. Seal alone is about twice as fast as seal+open at both sizes, so opening costs about as much as sealing; most of the 64 B cost is inside swift-crypto, as the analysis above says.
+
 To be filled from real runs. Record the commit, the machine and the toolchain with every column. Before means the parent commit of the P2.1 change, run with the same benchmark source.
 
 | Case | Parameter | Mac before MB/s | Mac after MB/s | Linux CI before MB/s | Linux CI after MB/s |

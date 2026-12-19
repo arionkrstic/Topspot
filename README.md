@@ -140,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed on the crypto and trace pass (503 tests). Benchmark: encrypted streams read in small pieces got about 50% faster, beyond the roughly 30% that this run's faster runner added to code that did not change; the other gains are within that runner variance. Recorded both runs side by side in docs/PERFORMANCE.md.
+
 - 2026-12-19 · P2 — Cut radio and screen work in source (not yet compiled): the Mac scans only until a connection starts (it could keep scanning after Disconnect before), the iPhone stops advertising while its Mac is connected and asks for power-saving Bluetooth latency when Bluetooth only carries control, both apps redraw only on real changes, the iPhone samples every 30 seconds with no Mac connected, and the pairing lockout redraws once a minute instead of every second. Savings are computed, not measured.
 
 - 2026-12-19 · P2 — Second compression pass on the trace, report and pairing code (3,949 to 3,744 lines, identical output) and a closer look at where a sealed record's time goes: most of the fixed cost per record sits inside the crypto library, so I trimmed the copies Topspot controls, made a partly received record reserve its full size once, and added seal and open rows to the benchmark. CI result and new numbers in the next record.
