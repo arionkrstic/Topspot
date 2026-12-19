@@ -233,7 +233,8 @@ final class BluetoothDataChannelQueueTests: XCTestCase {
         pair.clientRadio.onWrite = { [unowned client = pair.client] _ in
             writes += 1
             guard writes == at else { return }
-            XCTAssertNoThrow(try client.send(extra))
+            // Explicit do/catch: `try` inside XCTAssertNoThrow made this closure infer as throwing.
+            do { try client.send(extra) } catch { XCTFail("send inside write threw \(error)") }
             XCTAssertEqual(client.backlogBytes, BluetoothDataChannel.backlogLimit)
         }
         pair.clientRadio.room = .max

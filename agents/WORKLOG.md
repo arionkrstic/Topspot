@@ -565,3 +565,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled locally. BZ's ctypes probe under glibc 2.39: 18 pages faulted per round with defaults, 0 with the settings. Expected 625 + 11 + CA's tests in CI. MB/s from this run on are not comparable with earlier rounds in absolute terms.
 - Blockers: CI. Owner decision on R10 (gateway timeout or a new control message).
 - Next: CI and A/B; read the DriverPairSoak lines for BLE divergence counts.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Fixed the compile error that stopped CI on 7b608a5: in BluetoothDataChannelQueueTests, a `try` inside `XCTAssertNoThrow` within a non-throwing `onWrite` closure made Swift infer the closure as throwing; replaced with an explicit do/catch that fails the test on a throw.
+- Evidence: Run 50478952089: BluetoothDataChannelQueueTests.swift:233 "invalid conversion from throwing function of type '(Data) throws -> Void' to non-throwing function type '(Data) -> Void'"; no other compile error reported.
+- Blockers: None.
+- Next: CI rerun.

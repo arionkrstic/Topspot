@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — The round 19 CI build stopped on one compile error in a new test file; it is fixed and the tests are rerunning.
+
 - 2026-12-19 · D1 — A new simulated test runs the Mac and iPhone logic against each other with dropped messages, failures and user actions. Building it found and fixed two cases where a connection could stay open after it should have closed: after a Disconnect or mode change whose message could not be sent, and when the iPhone dropped a pending switch onto the path it was already using. It also found an open design question: when one device closes its Bluetooth data path, the other is not told (docs/BUILD-RISKS.md R10). Four more copying slowdowns were removed, and the benchmark now runs both versions with fixed memory settings so large-message results stop jumping. Not yet compiled; CI next.
 
 - 2026-12-19 · P2 — CI passed with 625 tests on round 18. Building Bluetooth fragment headers in one step made the Bluetooth data path 26 to 43% faster on the same runner. The new copy-method rows show the method blamed for the round 17 slowdown is as fast as the others, so large-record swings are memory-layout noise between runs; making that measurement steadier is next.
