@@ -93,6 +93,6 @@ The phone host has two forms. `InProcessHost` (`iOS/App/ProxyHost.swift:62-109`)
 
 | Dependency | Version | License | Used by | Decision |
 |---|---|---|---|---|
-| [apple/swift-crypto](https://github.com/apple/swift-crypto) | `3.0.0 ..< 4.0.0`, exact resolution recorded in the work log from CI | Apache-2.0 | `TopspotSecurity` | Approved by the maintainer 2026-12-19. On Apple platforms it re-exports CryptoKit; on Linux it builds BoringSSL (ISC/OpenSSL-style permissive terms) for tests only. Pulls swift-asn1 (Apache-2.0). |
+| [apple/swift-crypto](https://github.com/apple/swift-crypto) | exactly `3.15.1` (swift-asn1 1.8.1), as resolved by CI on 2026-12-19 | Apache-2.0 | `TopspotSecurity` | Approved by the maintainer 2026-12-19. On Apple platforms it re-exports CryptoKit; on Linux it builds BoringSSL (ISC/OpenSSL-style permissive terms) for tests only. Pulls swift-asn1 (Apache-2.0). |
 
 Test-only tool outside the repository: Python `noiseprotocol` 0.3.1 (MIT) generated Noise vectors once; it is not a project dependency.

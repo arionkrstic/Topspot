@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · S1 — Encrypted BLE control channel on Noise KK with a simulated end-to-end negotiation through real framing. Noise and pairing suites passed on Linux CI (93 tests total, 0 failures, before this change). Simulated transport only.
+
 - 2026-12-19 · S1 — Added swift-crypto and a security target with Noise KK link encryption, checked against an independent implementation, and six-digit confirmed pairing. Tests on Linux only; no Keychain or UI yet.
 
 - 2026-12-19 · B1 — Session driver confirmed on Linux CI: 81 tests, 0 failures. Still logic only.

@@ -17,14 +17,15 @@ let package = Package(
     ],
     dependencies: [
         // Apple's swift-crypto, Apache-2.0. Approved 2026-12-19; see docs/UPSTREAM.md.
-        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"4.0.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "3.15.1"),
     ],
     targets: [
         .target(name: "TopspotCore"),
         .target(name: "TopspotBluetooth", dependencies: ["TopspotCore"]),
-        .target(name: "TopspotSecurity", dependencies: [.product(name: "Crypto", package: "swift-crypto")]),
+        .target(name: "TopspotSecurity", dependencies: ["TopspotCore", .product(name: "Crypto", package: "swift-crypto")]),
         .testTarget(name: "TopspotCoreTests", dependencies: ["TopspotCore"]),
         .testTarget(name: "TopspotSecurityTests", dependencies: [
+            "TopspotCore",
             "TopspotSecurity", .product(name: "Crypto", package: "swift-crypto"),
         ]),
     ]

@@ -1,7 +1,7 @@
 # Topspot · work board · 2026-12-19
 
 **Active:**
-- `S1.1 | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/Sources/TopspotSecurity/, Package.swift | Noise KK and SAS pairing written | CI green and swift-crypto version pinned | Keychain and UI not built`
+- `S1.1 | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/Sources/TopspotSecurity/, Package.swift | Noise KK and pairing pass CI (93 tests at b6bed3e); swift-crypto pinned to 3.15.1; encrypted control channel added | CI green for SecureControl and simulation tests | Keychain and UI not built`
 
 **Paused claims**, resume in this order:
 - `B1.1 + D1.1 (logic) | Claude | claude/topspot-foundation-yctv24 | Packages/TopspotCore/, .github/workflows/topspot-core.yml | 81/81 logic tests pass on Linux CI at 5e870fd | wrap BLE control in the Noise transport | TopspotBluetooth never compiled: no Apple SDK, macOS runner declined for now`
