@@ -19,7 +19,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | L1 | Active | Supported iOS runtime | Choose a legitimate execution host before investing in lock recovery. |
 | N1 | Queued | Topspot-only build | No Personal Hotspot dependency with default or stale preferences. |
 | T1 | Queued | Measurement harness | Redacted timeline distinguishes path, process and data stalls. |
-| S1 | Queued | Trust boundary | Unpaired or revoked devices cannot use or resume the relay. |
+| S1 | Active | Trust boundary | Unpaired or revoked devices cannot use or resume the relay. |
 | W1 | Queued | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
 | W2 | Queued | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
 | P1 | Queued | Pocket Mode | Explicit foreground fallback restores display state safely. |
@@ -132,6 +132,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · S1 — Added swift-crypto and a security target with Noise KK link encryption, checked against an independent implementation, and six-digit confirmed pairing. Tests on Linux only; no Keychain or UI yet.
 
 - 2026-12-19 · B1 — Session driver confirmed on Linux CI: 81 tests, 0 failures. Still logic only.
 

@@ -79,3 +79,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Actions run 50430452595 on 5e870fd: Executed 81 tests, with 0 failures. Local range check `sh .githooks/pre-commit origin/main HEAD` passed for every work commit on the branch.
 - Blockers: Same as the previous record: no Apple SDK or devices; S1 encryption not implemented.
 - Next: S1.1, after deciding whether swift-crypto may be added for Linux tests.
+
+## 2026-12-19 · S1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Arion approved adding swift-crypto and asked that every such decision be logged. Added it (Apache-2.0, 3.x) and a TopspotSecurity target: Noise_KK_25519_ChaChaPoly_SHA256 handshake and transport implemented from the Noise specification, and a commit-then-reveal SAS pairing exchange with role-bound HMAC confirmations (D08). Rejected reusing the inherited code-plus-token scheme as the link protection and rejected a code-as-PSK design because six digits can be guessed offline.
+- Evidence: Generated Noise vectors with the independent Python noiseprotocol 0.3.1 in an isolated workspace directory (evidence/S1-noise-vectors.md) and embedded them in NoiseTests. NoiseTests and PairingTests are new; the CI result and the resolved swift-crypto version go in the next record.
+- Blockers: Keychain storage, pairing attempt limits and the two-screen confirmation UI are not built. No security review yet.
+- Next: Read CI, pin the resolved swift-crypto version, then wrap BLE control in the Noise transport and feed pairing results into SessionMachine's paired set.

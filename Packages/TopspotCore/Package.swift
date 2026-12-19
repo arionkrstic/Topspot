@@ -1,5 +1,5 @@
 // swift-tools-version: 5.9
-// Topspot's platform-independent control and transport logic. Foundation only, so
+// Topspot's platform-independent control and transport logic. TopspotCore is Foundation only, so
 // the same production code runs in the Mac and iPhone apps and in `swift test` on
 // any host. Apple adapters (CoreBluetooth, Network.framework, CryptoKit) live in
 // the app targets and drive `SessionMachine` with events.
@@ -12,10 +12,20 @@ let package = Package(
         .library(name: "TopspotCore", targets: ["TopspotCore"]),
         // CoreBluetooth adapters. Empty on platforms without CoreBluetooth.
         .library(name: "TopspotBluetooth", targets: ["TopspotBluetooth"]),
+        // Pairing and link encryption. Uses swift-crypto, which is CryptoKit on Apple platforms.
+        .library(name: "TopspotSecurity", targets: ["TopspotSecurity"]),
+    ],
+    dependencies: [
+        // Apple's swift-crypto, Apache-2.0. Approved 2026-12-19; see docs/UPSTREAM.md.
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"4.0.0"),
     ],
     targets: [
         .target(name: "TopspotCore"),
         .target(name: "TopspotBluetooth", dependencies: ["TopspotCore"]),
+        .target(name: "TopspotSecurity", dependencies: [.product(name: "Crypto", package: "swift-crypto")]),
         .testTarget(name: "TopspotCoreTests", dependencies: ["TopspotCore"]),
+        .testTarget(name: "TopspotSecurityTests", dependencies: [
+            "TopspotSecurity", .product(name: "Crypto", package: "swift-crypto"),
+        ]),
     ]
 )
