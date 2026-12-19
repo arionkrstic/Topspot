@@ -156,3 +156,11 @@ BLE credit grants now travel inside the authenticated Noise control session, rep
 ## D22 · Recovery variant switches · 2026-12-19
 
 Each W2 recovery variable has a switch in `RecoverySettings`. Both apps read it from one debug-only setting (`TopspotRecoveryVariant`) and record its label in their traces; release builds and the default run the control, which reproduces today's effects exactly. The heartbeat is a sealed BLE control ping (D18 ping and pong, its own id range) sent only to a gateway that advertised `controlPing`; silence is declared control loss after three missed intervals and then follows the ordinary loss path, so it can never extend grace or reset recovery (D19). BLE-triggered reconnection only changes when the Mac proposes after re-authentication, and selective rediscovery reconnects to the last authenticated peripheral before falling back to a scan after 10 s. No switch adds an iPhone background mode or keep-alive. Warm session stays unimplemented until session resumption has had a security review. Details in docs/RECOVERY.md.
+
+## D23 · Corrections to earlier entries · 2026-12-19
+
+- D07: BLE fragmentation and authenticated control are no longer still to be built: `BLEFraming` and `BLEFlow` (D12, D21) and Noise KK control (D08) exist; the CoreBluetooth adapters are written but uncompiled.
+- D08: the data-link prologue label is `topspot-data-v2` since D20. Keychain storage (`KeychainDeviceStore`, uncompiled), pairing attempt limits (`PairingWindow`, `PairingLedger`, tested on Linux) and the two-screen confirmation in both apps (uncompiled) now exist.
+- D10: the Mac can open the USB path: `TopspotMac` compiles the inherited `USBMuxClient.swift` as a source file and opens USB through `USBLink`, without linking `PhoneTransport` (uncompiled). A transport change no longer resets open streams by design: D11 resumes them (wired in source, unproven).
+- D12: grants are sealed inside the control session since D21.
+- D16: its two known limits are addressed in logic by D18.

@@ -1,6 +1,6 @@
 # Evidence tools · topspot-trace · 2026-12-19
 
-`topspot-trace` turns the two redacted trace exports of one W2 trial into a Markdown report or a CSV, and pools several trials' CSVs into a summary. It is a thin command over `TraceReport` and `TraceAnalysis` in `TopspotCore`, so all of its logic is covered by `swift test`. It has not yet been compiled or run by anyone; treat it as untested until the first `swift build` and CI run pass.
+`topspot-trace` turns the two redacted trace exports of one W2 trial into a Markdown report or a CSV, and pools several trials' CSVs into a summary. It is a thin command over `TraceReport` and `TraceAnalysis` in `TopspotCore`, so all of its logic is covered by `swift test`. Its logic has run in Linux CI since c3e001c (`TraceReportTests`; one wrong assertion there was fixed in 0e4da69, whose run passed). Nobody has yet run the command itself on real exports, so check it once on synthetic traces before the first W2 trial.
 
 ## Build and run
 

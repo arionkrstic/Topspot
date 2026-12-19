@@ -13,9 +13,9 @@ USB is one of three data links. It carries proxy data only, and only when the us
 ## End to end
 
 1. **Attachment (Mac).** `USBLink.start()` calls the inherited `USBMux.listen`, which subscribes to usbmuxd attach and detach events over `/var/run/usbmuxd`. `USBLink` keeps only iPhones (iPads are left out: they are never a gateway) and reports `Attachment`: `.none`, `.one`, `.several(n)` or `.unavailable` (usbmuxd unreachable). `ClientController` posts `.usbAttachment(attachment.isAttached)`. Watching is passive: no connection to the iPhone is opened.
-2. **Choice (user).** The user selects USB only in the menu. The Mac proposes it over BLE control. The iPhone's `GatewayMachine` arms USB, starts `USBDataListener` on loopback port 7893 (`requiredInterfaceType = .loopback`, `acceptLocalOnly`) and accepts. iOS has no public cable signal, so the iPhone treats a cable as possible and relies on the Mac to report it.
+2. **Choice (user).** The user selects USB only in the menu. The Mac proposes it over BLE control. The iPhone's `GatewayMachine` arms USB, `GatewayController` starts `USBDataListener.start(port:makeSession:)` on loopback port 7893 (`requiredInterfaceType = .loopback`, `acceptLocalOnly`) and the gateway accepts. iOS has no public cable signal, so the iPhone treats a cable as possible and relies on the Mac to report it.
 3. **Open (Mac).** The session machine emits `.openData(.usb)`. `USBLink.open` refuses unless exactly one iPhone is attached, creates a `SecureStreamSession` initiator for transport `.usb` with the control session hash and the paired iPhone's static key, and calls `USBMux.connect(deviceID:port: 7893)`. usbmuxd forwards the stream to the iPhone's loopback listener. If the listener is not up yet, usbmuxd answers "refused" (result 3); `USBLink` retries five times, 0.4 s apart, then fails.
-4. **Handshake.** `USBLink` wraps the open usbmuxd stream in `SecureConnection.adoptOpenConnection()`, which writes the first Noise KK message. The iPhone runs the matching responder (`SecureStreamSession(responder:…, armed: .usb)`). `SecureConnection` reports `.ready` only after the handshake completes.
+4. **Handshake.** `USBLink` wraps the open usbmuxd stream in `SecureConnection.adoptOpenConnection()`, which writes the first Noise KK message. The iPhone's listener runs a fresh responder (`SecureStreamSession(responder:…, armed: .usb)`) for each pending connection, up to four at once for at most 5 s each, and hands over the first whose key confirmation opens (D20). The Mac's `SecureConnection` reports `.ready` after message 2, with its confirmation record already written; the iPhone's only after that record opens.
 5. **Data.** `ClientController` posts `.dataReady(.usb)`. The inherited `Mux` runs over `RecordByteStream` on the sealed records. A mux that was running on another link resumes on USB with the D11 resume exchange.
 6. **Close.** `.closeData(.usb)`, a handshake failure, the iPhone stopping, or the cable being pulled closes the `SecureConnection`.
 
@@ -43,9 +43,9 @@ None. usbmuxd and the cable are treated as an untrusted byte pipe, the same as a
 - Going back to Auto is an explicit user choice in the menu. Detach never switches the mode.
 - Known race to observe in trials: if the socket closes before usbmuxd's detach event arrives, the machine may retry USB once and report `dataPathFailed` before the detach event moves it to no cable. Data never moves to another link either way.
 
-## Integration steps (for the integrator)
+## Integration (done in source, not compiled)
 
-`USBLink.swift` is new in `Topspot/macOS` and is picked up by the `Topspot/macOS` source path. The following changes are outside its scope.
+`USBLink.swift` is in `Topspot/macOS` and is picked up by the `Topspot/macOS` source path. The integrator made the changes below; they are kept here as a record of what the USB path depends on.
 
 ### Topspot.yml (done)
 
@@ -59,12 +59,12 @@ Notes:
 
 - `USBMux` becomes part of the app module, so `USBLink` does not `import PhoneTransport`. If the A1 manifest split later adds a USB-only product, switch to it and drop the source line.
 - The `PassthroughCore` package manifest still declares iroh-ffi for other products, so Xcode resolves (downloads) iroh-ffi but links none of it. Splitting that manifest stays with A1.
-- The `PassthroughCore` package sets macOS 14.5 as its floor while `Topspot.yml` sets 14.0. This is not new with USB, but check that Xcode accepts it.
+- `Topspot.yml` now uses the `PassthroughCore` package's floors, macOS 14.5 and iOS 17.5, for every target (N1), so the earlier mismatch with 14.0 is gone.
 - **Sandbox (unverified, likely blocker).** `TopspotMac` is sandboxed with network client and server entitlements. A sandboxed app may be denied a connection to the Unix socket `/var/run/usbmuxd`; the inherited Passthrough Mac app is not sandboxed, so it never tested this. If denied, `USBLink` reports `.unavailable` (attachment) or `sandboxDenied` (open). Options: a temporary-exception entitlement for that socket path (App Store review risk), or a non-sandboxed Developer ID build. Record the result as U1.1 evidence before choosing.
 
 ### ClientController (done)
 
-Add a property and wire it in `init`, after `driver` is created:
+`ClientController` holds a `USBLink` and wires it in `init`, after `driver` is created:
 
 ```swift
 private let usb = USBLink()
@@ -79,13 +79,13 @@ usb.onAttachmentChanged = { [weak self] attachment in
 usb.start()
 ```
 
-After pairing replaces `driver` in `perform(_:)` (`case .store`), tell the new machine about the cable, since it starts with `usbAttached = false`:
+After pairing replaces `driver` in `perform(_:)` (`case .store`), it tells the new machine about the cable, since that starts with `usbAttached = false`:
 
 ```swift
 driver.post(.usbAttachment(usb.attachment.isAttached))
 ```
 
-Replace `case .usb` in `openData(_:)`:
+`case .usb` in `openData(_:)`:
 
 ```swift
 case .usb:
@@ -106,7 +106,7 @@ case .usb:
     }
 ```
 
-Replace `case .usb` in `closeData(_:)`:
+`case .usb` in `closeData(_:)`:
 
 ```swift
 case .usb:
@@ -115,7 +115,7 @@ case .usb:
     usb.close()  // also abandons an open still waiting on usbmuxd
 ```
 
-`dataEvent(_:kind:)` already handles `.ready`, `.data` (including the D11 resume record) and `.closed` for any kind, so it needs no change. `MenuView` can show `controller.usbNote`; that file belongs to another worker.
+`dataEvent(_:kind:)` handles `.ready`, `.data` (including the D11 resume record) and `.closed` for any kind. `MenuView` shows `usbNote` under the Data picker.
 
 ## Trials still owed (README U1.1)
 

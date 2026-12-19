@@ -72,6 +72,8 @@ Source inspection of `013f191` on Linux. Nothing compiled. Paths are relative to
 
 Next for N1: add Topspot app targets that link only the four packages above, without copy phases for `Vendor/VPNEngines`, and gate excluded features out of the shared coordinators rather than deleting upstream files.
 
+**What the Topspot apps actually take (later on 2026-12-19, N1 and [D10](DESIGN.md#d10--separate-topspot-xcode-project--2026-12-19)).** The Topspot apps are a separate project (`Topspot.yml`) rather than adapted inherited coordinators. `TopspotMac` and `TopspotPhone` link only the `PassthroughCore` product from this package (for `ByteStream`, `Mux`, `Splice` and `SOCKS5Server`); `TopspotMac` also compiles one file, `PhoneTransport/USBMuxClient.swift`, as its own source ([USB.md](USB.md)). `PhoneTransport`, `PassthroughUI`, `HelperLogic`, `SessionCoordinator`, `InProcessHost` and the helper are not linked, no `Vendor/VPNEngines` copy phase exists, and Xcode resolves but links no iroh-ffi. Splitting the manifest so iroh-ffi is not even resolved remains open. Nothing has been compiled on an Apple SDK yet.
+
 ## L1.1 · Platform use at the pin · 2026-12-19
 
 Source inspection only. On the wireless link the Mac listens (`PC/PhoneTransport/WirelessListener.swift:57-82`, TLS 1.3 server, Bonjour `_passthrough._tcp`) and the phone dials (`PC/PassthroughCore/WirelessLink.swift:321-339`, TLS pinned to the Mac certificate's SHA-256). `includePeerToPeer` follows a setting that is **off by default**; no `requiredInterfaceType` is set on the link. The carrier is only read after the fact from `currentPath.availableInterfaces` names (`awdl`/`llw`, `anpi`, `bridge`/`ap`, `WirelessLink.swift:54-87`). Egress sets `requiredInterfaceType = .cellular` only when `cellularOnly` is on (`SOCKS5.swift:455-476`, off by default) and falls back to any interface after 10 s of cellular loss, which Topspot must not do silently.
@@ -83,7 +85,7 @@ The phone host has two forms. `InProcessHost` (`iOS/App/ProxyHost.swift:62-109`)
 | Capability | Inherited use | Topspot status |
 |---|---|---|
 | Network.framework peer-to-peer | Optional, off by default | Required on; actual AWDL path needs a device. |
-| CoreBluetooth central (Mac) / peripheral (phone) | None | New. Needs usage strings, `bluetooth-peripheral` background mode review, state restoration and L2CAP trial on hardware. |
+| CoreBluetooth central (Mac) / peripheral (phone) | None | New. Written since (`TopspotBluetooth`, GATT only, uncompiled); usage strings, the `bluetooth-peripheral` mode and a restoration identifier are in `Topspot.yml` and the app ([APPSTORE.md](APPSTORE.md)). Background behavior and an L2CAP comparison still need hardware. |
 | Network Extension packet tunnel | Dummy tunnel host | Not used as a relay host. |
 | App Groups, keychain sharing | `group.$(ID)`, `.widget`, `.push` | Needed only if an extension shares state; Personal Team limits unverified. |
 | ActivityKit / WidgetKit | Mac keep-awake status | Rebuild for gateway status in I1; not an execution mechanism. |

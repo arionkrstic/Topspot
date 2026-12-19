@@ -4,9 +4,9 @@
 
 [Current work](agents/BOARD.md) · [Engineering log](agents/WORKLOG.md) · [Mandatory recording rules](AGENTS.md)
 
-**Design stage · No Topspot build yet.** The inherited apps are still Passthrough. They can use Personal Hotspot. Do not run the upstream installer expecting the restrictions below. No speed, battery, carrier classification or locked-screen guarantees.
+**Design stage · No Topspot build yet.** Topspot's Mac and iPhone apps exist in source (Topspot.yml, Topspot/) but have never been compiled on an Apple SDK or run on a device; only the platform-independent packages pass Linux CI. The inherited apps are still Passthrough. They can use Personal Hotspot. Do not run the upstream installer expecting the restrictions below. No speed, battery, carrier classification or locked-screen guarantees.
 
-[Execution plan](ROADMAP.md) · [Design](docs/DESIGN.md) · [Upstream audit](docs/UPSTREAM.md) · [Test plan](evidence/README.md) · [Board](agents/BOARD.md) · [Map](agents/MAP.md) · [Contributor rules](AGENTS.md)
+[Execution plan](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Design](docs/DESIGN.md) · [Upstream audit](docs/UPSTREAM.md) · [Test plan](evidence/README.md) · [Board](agents/BOARD.md) · [Map](agents/MAP.md) · [Contributor rules](AGENTS.md)
 
 ## Roadmap
 
@@ -21,13 +21,13 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | T1 | Active | Measurement harness | Redacted timeline distinguishes path, process and data stalls. |
 | S1 | Active | Trust boundary | Unpaired or revoked devices cannot use or resume the relay. |
 | W1 | Active | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
-| W2 | Queued | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
+| W2 | Active | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
 | P1 | Active | Pocket Mode | Explicit foreground fallback restores display state safely. |
 | B1 | Active | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
 | B2 | Active | Bluetooth forwarding | Real application bytes cross BLE with Wi-Fi and cable unavailable. |
 | M1 | Active | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
 | D1 | Active | Adaptive selection | Auto follows demand without flapping or silently using hotspot. |
-| U1 | Queued | Cable migration | Use USB by choice; test detach and explicit return to Auto. |
+| U1 | Active | Cable migration | Use USB by choice; test detach and explicit return to Auto. |
 | R1 | Active | System routing and safety | Connect and disconnect leave no unintended network or power state. |
 | I1 | Active | Native status surfaces | Every displayed state matches the data plane. |
 | Q1 | Queued | Release validation | Reproducible results for each advertised device, mode and lifecycle. |
@@ -132,6 +132,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · Q1 — Checked the Topspot documents against the source and fixed stale statements, added a one-page architecture map (docs/ARCHITECTURE.md), and drafted Topspot's own privacy policy and a short user help page for the maintainer to review. The privacy review flagged two inherited behaviours to decide on: the iPhone's SOCKS server writes destinations to the system log (private in release builds), and DNS falls back to a public resolver when the iPhone has none. Documentation only.
 
 - 2026-12-19 · W2 — Added the switches the locked-screen trials need, read from a debug-only setting that defaults to today's behaviour: a sealed Bluetooth control heartbeat that declares control lost after a bounded silence, reconnection triggered by Bluetooth, and reconnecting to the last known iPhone before scanning. Each trace records which variant ran. Listener reuse is not wired yet and the warm-session variant is refused as not built. Logic written by a parallel worker; CI result in the next record. Apple code not yet compiled.
 

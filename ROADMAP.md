@@ -2,6 +2,8 @@
 
 The [homepage](README.md#roadmap) owns the live checklist. This document explains sequencing, dependencies and where to stop. The initial test pair is an iPhone 17 Pro Max and M2 MacBook Air; confirm actual hardware and OS builds before a run. iPad follows, not a prerequisite.
 
+New engineers start with the [architecture map](docs/ARCHITECTURE.md).
+
 ## 1 · Establish what we can ship — P0 → A1 and L1
 
 Start from `baseline/passthrough`, not a moving upstream tip. Compare the [source inventory](docs/UPSTREAM.md) with the generated targets and dependency graph. Record which binaries would actually enter each app, helper and extension. Do not execute or bundle incompatible components to meet a baseline checkbox. If the complete upstream build conflicts with that rule, mark it blocked and separately identify any reduced comparison. Never label a reduced build stock.
@@ -16,7 +18,7 @@ In parallel as a workstream, not an automatic assignment, determine the permitte
 
 Cut a small Apple-only target. Keep proven adapters; isolate unrelated platform code rather than rewriting the tree. First show one Mac application connecting through loopback with no system route change. With Personal Hotspot off, no USB and no common access point, confirm the peer, connect, fetch a known HTTPS object and match its digest. Verify phone cellular egress independently of the local link. Turn cellular off: the transfer must stop, not move to infrastructure Wi-Fi. Disconnect and prove the prior state is intact. Repeat with the phone on infrastructure Wi-Fi and identify the actual local path. A LAN success is not a peer-link pass.
 
-**Deliver:** route snapshots, path classification, sanitized event timeline, pass/fail by direction, and a visible reason for every refusal. No automatic transport manager yet.
+**Deliver:** route snapshots, path classification, sanitized event timeline, pass/fail by direction, and a visible reason for every refusal. Auto switching exists in source (D13) but counts as evidence only after the D1.2 replays are repeated on devices.
 
 ## 3 · Can the phone stay useful in a pocket? — W1 → W2 and P1; T1 + S1 + L1 → B1.2
 
