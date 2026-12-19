@@ -71,6 +71,7 @@ public struct SealedRecordCodec {
     public static let maximumPlaintext = NoiseKK.maximumMessageLength - 16
     private var link: NoiseTransport
     private var buffer = Data()
+    private var failed = false
     public let maximumBuffered: Int
 
     public init(link: NoiseTransport, maximumBuffered: Int = 4 * 65_537) {
@@ -95,8 +96,21 @@ public struct SealedRecordCodec {
         return output
     }
 
-    /// Feeds received stream bytes; returns the plaintext of every complete record.
+    /// Feeds received stream bytes; returns the plaintext of every complete record. The
+    /// first bad record fails the decoder for good: a failed open does not advance the
+    /// nonce, so without this a record after a rejected one could still be delivered.
     public mutating func decode(_ bytes: Data) throws -> [Data] {
+        guard !failed else { throw NoiseError.wrongState }
+        do {
+            return try decodeRecords(bytes)
+        } catch {
+            failed = true
+            buffer = Data()
+            throw error
+        }
+    }
+
+    private mutating func decodeRecords(_ bytes: Data) throws -> [Data] {
         guard buffer.count + bytes.count <= maximumBuffered else { throw NoiseError.messageTooLarge }
         buffer.append(bytes)
         var records: [Data] = []

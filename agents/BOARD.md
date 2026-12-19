@@ -13,6 +13,7 @@
 - `D1.2 + U1.1 (logic) | Claude worker B (integrated by Claude) | same branch | Packages/TopspotCore/Sources/TopspotCore/TransportCoordinator.swift and replay tests | 219/219 at 1bc06d9; fallback fix applied | wire into the Mac client | none`
 - `W2.1 + T1.2 (tooling) | Claude worker C (integrated by Claude) | same branch | TraceAnalysis.swift, RecoveryExperiment.swift, evidence/W2-lock-trial-procedure.md, Topspot/iOS/LifecycleTracer.swift | written | CI; wire tracer and gateway export | devices`
 - `R1.1 (design, journal) | Claude worker D (integrated by Claude) | same branch | docs/ROUTING.md, RouteJournal.swift | written | CI; utun exclusion on the peer link | authorization for privileged helper`
+- `S1.2 | Claude worker G (integrated by Claude) | same branch | FuzzTests.swift, AdversarialTests.swift, docs/SECURITY.md | three defects fixed in GatewayMachine, SealedRecordCodec, SecureStreamSession | CI; authenticate the gateway client only after its first sealed message | independent security review (Q1.2)`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
 **Next:** N1 Topspot app targets linking the Topspot packages without Vendor/VPNEngines (Mac needed). Linux-only fallback: pairing attempt limits and confirmation state machine. M1 per D09.

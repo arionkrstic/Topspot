@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · S1 — Added deterministic fuzz and adversarial tests (replay, reflection, revoked keys, cross-session and cross-transport links, every-bit flips) and a threat model in docs/SECURITY.md. The tests exposed three defects, now fixed: the gateway machine accepted control after a reconnect before re-authentication, the record decoder kept going after a bad record, and a handshake reply arriving with records was refused. Written by a parallel worker; CI result in the next record.
+
 - 2026-12-19 · D1 — All four parallel workers' code compiled and passed on first CI run: 219 tests, 0 failures. Fixed the fallback delay they found after a failed promotion.
 
 - 2026-12-19 · B2 — Apps now wait for Bluetooth buffer space instead of dropping encrypted data. Not yet compiled.

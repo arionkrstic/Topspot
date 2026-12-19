@@ -96,8 +96,11 @@ public struct SecureStreamSession {
         return rest.isEmpty ? [] : try process(rest)
     }
 
+    /// `inbound` stays bounded without a check on its total: the declared length is at most
+    /// `maximumHandshakeMessage`, so bytes accumulate across reads only while one frame is
+    /// incomplete. Records that arrive in the same read as the reply go to the codec, which
+    /// has its own bound; refusing them here broke links whose first read carried both.
     private mutating func takeFrame() throws -> Data? {
-        if inbound.count > Self.maximumHandshakeMessage + 2 { throw NoiseError.messageTooLarge }
         guard inbound.count >= 2 else { return nil }
         let start = inbound.startIndex
         let length = Int(inbound[start]) << 8 | Int(inbound[start + 1])

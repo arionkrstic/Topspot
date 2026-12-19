@@ -56,6 +56,10 @@ public struct GatewayMachine: Sendable {
     public let controlLossGrace: TimeInterval
     private var controlLostAt: TimeInterval?
     private var acceptedMode: DataMode?
+    /// True only once the client on the current control link has authenticated. A control
+    /// link that reconnects during the grace window inherits nothing until it authenticates
+    /// again, so neither its messages nor a data link count before then.
+    private var authenticated = false
 
     public init(pairedClients: Set<PeerID>, localTransports: Set<TransportKind>, controlLossGrace: TimeInterval = 30) {
         self.pairedClients = pairedClients
@@ -87,14 +91,17 @@ public struct GatewayMachine: Sendable {
             effects.append(.stopAdvertising)
             running = false
             controlUp = false
+            authenticated = false
             client = nil
             return effects
         case .controlConnected:
             guard running else { return [.disconnectControl] }
             controlUp = true
+            authenticated = false
             return []
         case .controlLost:
             controlUp = false
+            authenticated = false
             var effects: [GatewayEffect] = []
             if let armed { effects.append(.closeData(armed)) }
             armed = nil
@@ -112,10 +119,12 @@ public struct GatewayMachine: Sendable {
                 var effects = closeAll()
                 effects.append(.disconnectControl)
                 controlUp = false
+                authenticated = false
                 client = nil
                 return effects
             }
             client = peer
+            authenticated = true
             controlLostAt = nil
             return [.send(.capabilities(CapabilityAdvert(dataTransports: localTransports))),
                     .send(.gatewayStatus(GatewayStatus(cellularAvailable: cellularAvailable)))]
@@ -125,6 +134,7 @@ public struct GatewayMachine: Sendable {
             var effects = closeAll()
             if controlUp { effects.append(.disconnectControl) }
             controlUp = false
+            authenticated = false
             client = nil
             return effects
         case .clientPaired(let peer):
@@ -156,7 +166,7 @@ public struct GatewayMachine: Sendable {
             guard controlUp, client != nil else { return [] }
             return [.send(.gatewayStatus(GatewayStatus(cellularAvailable: available)))]
         case .dataLinkBound(let kind):
-            guard controlUp, client != nil, armed == kind else { return [.closeData(kind)] }
+            guard controlUp, authenticated, client != nil, armed == kind else { return [.closeData(kind)] }
             var effects: [GatewayEffect] = []
             if let old = active, old != kind { effects.append(.closeData(old)) }
             active = kind
@@ -175,7 +185,7 @@ public struct GatewayMachine: Sendable {
     }
 
     private mutating func received(_ message: ControlMessage) -> [GatewayEffect] {
-        guard running, controlUp, client != nil else { return [] }
+        guard running, controlUp, authenticated, client != nil else { return [] }
         switch message {
         case .settings(let settings):
             acceptedMode = settings.mode
@@ -196,6 +206,7 @@ public struct GatewayMachine: Sendable {
             var effects = closeAll()
             effects.append(.disconnectControl)
             controlUp = false
+            authenticated = false
             client = nil
             return effects
         case .capabilities, .modeDecision, .gatewayStatus:
