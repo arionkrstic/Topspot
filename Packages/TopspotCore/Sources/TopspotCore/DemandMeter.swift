@@ -72,6 +72,11 @@ public struct DemandMeterConfiguration: Equatable, Sendable {
     /// Offered bytes per second below which a sample counts as quiet: far under the D03
     /// promotion rate, so background chatter does not keep the timer fast.
     public var quietRate: Double = 1_000
+    /// R4, D28: how far apart readings may be while a session has nothing to sample (the Mac's
+    /// session gave up and waits for Connect). The iPhone's interval with no client. Longer than
+    /// `maximumGap` on purpose: each such reading starts a new baseline instead of a sample, so
+    /// no rate is ever divided across the gap.
+    public static let unattendedInterval: TimeInterval = 30
 
     public init(interval: TimeInterval = 1, maximumGap: TimeInterval = 5, queueAgeCountsAsDelay: Bool = true,
                 gatewayReportMaximumAge: TimeInterval = 3, idleInterval: TimeInterval = 4,

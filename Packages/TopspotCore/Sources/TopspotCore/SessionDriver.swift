@@ -28,6 +28,16 @@ public protocol WakeScheduler: AnyObject {
 /// ones, schedules wakes and reports status changes. Single-threaded: call it from one
 /// serial queue.
 ///
+/// Run to completion (R7): an event is handled, its effects performed, its traces and status
+/// reported, before the next one is looked at. An event, control bytes, a reading or a sample
+/// that arrives while the driver is busy (an adapter or callback posting from inside an effect,
+/// a trace or a status) is queued and handled after everything already computed has run, in
+/// arrival order. So no effect computed for an older state runs after a newer event, and the
+/// last wake requested is always the machine's latest (P2.2, D26). The only exception is the
+/// driver's own: a control message the link refuses is control loss at once (the rest of that
+/// pass is dropped, its wake kept), as before. A caller that posts from inside a callback must
+/// not expect the event to be handled when `post` returns.
+///
 /// Every event, demand reading and sample goes through a `TransportCoordinator` (D13, D16),
 /// so the Auto policy hears the same session the machine runs. Events produce exactly the
 /// machine's effects; a demand reading or sample may add a proposal or a BLE control ping
@@ -47,6 +57,18 @@ public final class SessionDriver<Random: RandomSource> {
     private var lastStatus: SessionStatus?
     /// What the policy said about the latest demand sample, forwarded or not.
     public private(set) var lastRecommendation: PolicyRecommendation = .stay
+    /// R7: work that arrived while `busy`, handled in order once the current work completes.
+    private var queued: [Work] = []
+    /// True from the start of one unit of work until the queue it left behind is empty.
+    private var busy = false
+
+    /// One unit of work, as it was handed to the driver.
+    private enum Work {
+        case event(SessionEvent)
+        case controlBytes(Data)
+        case reading(DemandReading, bluetoothDataHealthy: Bool)
+        case sample(DemandSample, bluetoothDataHealthy: Bool)
+    }
 
     public init(coordinator: TransportCoordinator<Random>, control: ControlLinkAdapter, data: DataPathAdapter,
                 scheduler: WakeScheduler, clock: @escaping () -> TimeInterval) {
@@ -72,7 +94,75 @@ public final class SessionDriver<Random: RandomSource> {
     /// How long the adapter may wait before its next `record(_:)` (P2.2); ask after each one.
     public var recommendedSampleInterval: TimeInterval { coordinator.recommendedSampleInterval(now: clock()) }
 
+    /// Handles one event and performs its effects. While the driver is busy (called from inside
+    /// an effect, a trace or a status callback), the event is queued instead and handled after
+    /// the current work completes (R7).
     public func post(_ event: SessionEvent) {
+        guard !busy else { return queued.append(.event(event)) }
+        runToCompletion { handle(event) }
+    }
+
+    /// Takes one reading of the Mac's data-plane counters, with `time` from this driver's
+    /// clock. Gateway demand reports and BLE control round trips received since are merged in
+    /// (D16). When a sample is due it goes to the Auto policy; a promotion or demotion goes out
+    /// as a proposal over BLE control, and a BLE control ping may follow. Returns the
+    /// measurement when a sample was due. Called while the driver is busy, the reading is
+    /// queued like an event (R7) and this returns nil.
+    @discardableResult
+    public func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandMeasurement? {
+        guard !busy else {
+            queued.append(.reading(reading, bluetoothDataHealthy: bluetoothDataHealthy))
+            return nil
+        }
+        return runToCompletion { recordNow(reading, bluetoothDataHealthy: bluetoothDataHealthy) }
+    }
+
+    /// Forgets the demand baseline and any gateway report, for example when sampling stops.
+    public func resetDemand() { coordinator.resetDemand() }
+
+    /// Feeds one demand sample measured elsewhere to the Auto policy. A promotion or demotion
+    /// it allows goes out as a proposal over BLE control; nothing opens until the gateway
+    /// accepts. Prefer `record(_:)`, which also merges the gateway's view. Called while the
+    /// driver is busy, the sample is queued like an event (R7) and this returns the previous
+    /// recommendation.
+    @discardableResult
+    public func observe(_ sample: DemandSample, bluetoothDataHealthy: Bool = true) -> PolicyRecommendation {
+        guard !busy else {
+            queued.append(.sample(sample, bluetoothDataHealthy: bluetoothDataHealthy))
+            return lastRecommendation
+        }
+        return runToCompletion { observeNow(sample, bluetoothDataHealthy: bluetoothDataHealthy) }
+    }
+
+    /// Bytes from the control channel. Malformed or unsupported input ends the control
+    /// link rather than being guessed at. Queued like an event while the driver is busy (R7).
+    public func receiveControl(_ bytes: Data) {
+        guard !busy else { return queued.append(.controlBytes(bytes)) }
+        runToCompletion { handleControlBytes(bytes) }
+    }
+
+    // MARK: - Private
+
+    /// R7: runs `body` as the current unit of work, then everything queued while it ran (and
+    /// while the queued work ran), first in first out. Nothing here throws, so `busy` is always
+    /// cleared.
+    private func runToCompletion<Value>(_ body: () -> Value) -> Value {
+        busy = true
+        let result = body()
+        while !queued.isEmpty {
+            switch queued.removeFirst() {
+            case .event(let event): handle(event)
+            case .controlBytes(let bytes): handleControlBytes(bytes)
+            case .reading(let reading, let healthy): _ = recordNow(reading, bluetoothDataHealthy: healthy)
+            case .sample(let sample, let healthy): _ = observeNow(sample, bluetoothDataHealthy: healthy)
+            }
+        }
+        busy = false
+        return result
+    }
+
+    /// One event, its effects, its traces and the status it leaves, with nothing in between.
+    private func handle(_ event: SessionEvent) {
         traceBeforeHandling(event)
         let before = (losses: machine.heartbeatLosses, setup: machine.dataSetupTimeouts, connect: machine.connectTimeouts,
                       authentication: machine.authenticationTimeouts, proposal: machine.proposalTimeouts)
@@ -91,13 +181,16 @@ public final class SessionDriver<Random: RandomSource> {
         publishStatus()
     }
 
-    /// Takes one reading of the Mac's data-plane counters, with `time` from this driver's
-    /// clock. Gateway demand reports and BLE control round trips received since are merged in
-    /// (D16). When a sample is due it goes to the Auto policy; a promotion or demotion goes out
-    /// as a proposal over BLE control, and a BLE control ping may follow. Returns the
-    /// measurement when a sample was due.
-    @discardableResult
-    public func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandMeasurement? {
+    private func handleControlBytes(_ bytes: Data) {
+        do {
+            handle(.received(try ControlCodec.decode(bytes)))
+        } catch {
+            control.disconnectControl()
+            handle(.controlLost)
+        }
+    }
+
+    private func recordNow(_ reading: DemandReading, bluetoothDataHealthy: Bool) -> DemandMeasurement? {
         let step = coordinator.record(reading, bluetoothDataHealthy: bluetoothDataHealthy)
         if step.measurement != nil { lastRecommendation = coordinator.lastRecommendation }
         perform(step.effects)
@@ -105,14 +198,7 @@ public final class SessionDriver<Random: RandomSource> {
         return step.measurement
     }
 
-    /// Forgets the demand baseline and any gateway report, for example when sampling stops.
-    public func resetDemand() { coordinator.resetDemand() }
-
-    /// Feeds one demand sample measured elsewhere to the Auto policy. A promotion or demotion
-    /// it allows goes out as a proposal over BLE control; nothing opens until the gateway
-    /// accepts. Prefer `record(_:)`, which also merges the gateway's view.
-    @discardableResult
-    public func observe(_ sample: DemandSample, bluetoothDataHealthy: Bool = true) -> PolicyRecommendation {
+    private func observeNow(_ sample: DemandSample, bluetoothDataHealthy: Bool) -> PolicyRecommendation {
         let effects = coordinator.observe(sample, bluetoothDataHealthy: bluetoothDataHealthy)
         lastRecommendation = coordinator.lastRecommendation
         perform(effects)
@@ -120,21 +206,9 @@ public final class SessionDriver<Random: RandomSource> {
         return lastRecommendation
     }
 
-    /// Bytes from the control channel. Malformed or unsupported input ends the control
-    /// link rather than being guessed at.
-    public func receiveControl(_ bytes: Data) {
-        do {
-            post(.received(try ControlCodec.decode(bytes)))
-        } catch {
-            control.disconnectControl()
-            post(.controlLost)
-        }
-    }
-
-    // MARK: - Private
-
-    /// Effects run after the coordinator's state is updated, so an adapter that posts from
-    /// inside an effect sees the current session.
+    /// Effects run after the coordinator's state is updated and, by `runToCompletion`, before any
+    /// newer event is handled (R7): an adapter that posts from inside an effect has its event
+    /// queued, and the rest of this list still runs against the state it was computed for.
     private func perform(_ effects: [SessionEffect]) {
         for (index, effect) in effects.enumerated() {
             switch effect {
@@ -146,6 +220,8 @@ public final class SessionDriver<Random: RandomSource> {
                 guard let bytes = try? ControlCodec.encode(message), control.sendControl(bytes) else {
                     // A control message that cannot be sent leaves the peer out of step: treat as loss.
                     // The wake this event requested is still scheduled: the machine counts on it (P2.2).
+                    // The driver's own loss is handled here, ahead of anything queued (R7): the rest
+                    // of this pass is dropped, so no effect computed before the loss runs after it.
                     for case .wake(let time) in effects[(index + 1)...] { schedule(time) }
                     control.disconnectControl()
                     perform(coordinator.handle(.controlLost, now: clock()))

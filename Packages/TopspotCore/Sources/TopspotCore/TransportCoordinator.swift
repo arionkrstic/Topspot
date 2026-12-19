@@ -76,6 +76,18 @@ public struct TransportCoordinator<Random: RandomSource> {
         machine.mode == .auto && machine.isStarted && machine.controlUp && machine.authorized
     }
 
+    /// R4: a started session that gave up and waits for the user: offline, BLE control neither
+    /// up nor being connected, no data path open or coming up, and no deadline left for a tick
+    /// (`nextDeadline` nil), so nothing changes until an outside event such as Connect. This is
+    /// `offline(.controlLost)` once the recovery budget is spent (D19, D29) and
+    /// `offline(.gatewayStopped)`. Control recovery with live data in its grace window, and an
+    /// offline status with control up (no cellular, a refused mode), are not waiting.
+    public var isWaitingForUser: Bool {
+        guard machine.isStarted, case .offline = machine.status else { return false }
+        return !machine.controlUp && !machine.controlConnecting && machine.active == nil
+            && machine.candidate == nil && machine.nextDeadline == nil
+    }
+
     /// Passes a session event to the machine and keeps the policy in step with the result.
     /// A gateway demand report or a pong is taken into the meter first, if the machine accepts
     /// messages from the peer at that moment; the machine itself ignores both.
@@ -115,7 +127,12 @@ public struct TransportCoordinator<Random: RandomSource> {
     }
 
     /// How long the adapter may wait before its next `record(_:)` (P2.2), asked right after a
-    /// reading at `now`. The meter's interval (1 s) unless all of these hold, then the meter's
+    /// reading at `now`.
+    ///
+    /// R4: while the session has nothing to sample (`isWaitingForUser`), readings may be
+    /// `DemandMeterConfiguration.unattendedInterval` (30 s, D28) apart; the meter starts a new
+    /// baseline at each, and Connect restarts the app's sampler, so nothing is measured late.
+    /// Otherwise the meter's interval (1 s) unless all of these hold, then the meter's
     /// idle interval (4 s):
     /// - the meter has seen `quietSamplesBeforeIdle` quiet samples in a row (`DemandMeter`);
     /// - no BLE control ping waits for its answer, so a lost one is still timed out promptly;
@@ -125,6 +142,7 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// later; from that sample on readings are 1 s apart again, so a sustained-demand promotion
     /// comes at most `idleInterval - interval` later than with 1 s readings (docs/POWER.md).
     public func recommendedSampleInterval(now: TimeInterval) -> TimeInterval {
+        if isWaitingForUser { return DemandMeterConfiguration.unattendedInterval }
         let base = meter.configuration.interval
         let idle = meter.recommendedInterval
         guard idle > base, !probe.awaitingAnswer, machine.pendingProposal == nil, machine.candidate == nil else {

@@ -116,6 +116,31 @@ func codecSplitCase(size: Int, readSize: Int) throws {
     row("codec encode+decode", "\(size)/\(readSize)", result)
 }
 
+/// `codec encode+decode` at `size` B, one record per read, from a decoder that has first held one
+/// record split over two reads, so its scratch storage already exists when timing starts. Against
+/// `codec encode+decode` at `size` B it separates the work per record from where that storage sits
+/// in the heap: on a base whose one-read path does not use the scratch (before P2.1 fifth pass) a
+/// gap between the two rows is the allocator's (glibc trimming the heap top and faulting it back
+/// in), not the codec's. From the fifth pass on every record is opened from the scratch, and the
+/// rows should match.
+func codecKeptCase(size: Int) throws {
+    let (client, gateway) = try linkPair()
+    var encoder = SealedRecordCodec(link: client)
+    var decoder = SealedRecordCodec(link: gateway)
+    let payload = pattern(size)
+    let first = try encoder.encode(payload)
+    let half = first.startIndex + first.count / 2
+    guard try decoder.decode(first[..<half]).isEmpty, try decoder.decode(first[half...]).count == 1 else {
+        throw BenchFailure("codec kept lost bytes")
+    }
+    let result = try run {
+        let records = try decoder.decode(try encoder.encode(payload))
+        guard records.count == 1, records[0].count == size else { throw BenchFailure("codec kept lost bytes") }
+        return (size, 1)
+    }
+    row("codec encode+decode", "\(size)/kept", result)
+}
+
 /// NoiseTransport alone, without record framing: `seal` only, or `seal` then `open`, one message
 /// per round. Against the codec rows this splits a record's cost into sealing, opening and framing.
 func noiseCase(size: Int, opening: Bool) throws {
@@ -264,6 +289,7 @@ do {
     for size in [16, 1024] { try controlCase(size: size) }
     for size in [64, 1024, 16 * 1024, SealedRecordCodec.maximumPlaintext] { try codecCase(size: size) }
     try codecSplitCase(size: SealedRecordCodec.maximumPlaintext, readSize: 1448)
+    try codecKeptCase(size: SealedRecordCodec.maximumPlaintext)
     for (size, read) in [(1024, 0), (64 * 1024, 0), (64 * 1024, 1448), (256 * 1024, 16 * 1024)] {
         try streamCase(size: size, readSize: read)
     }

@@ -76,6 +76,8 @@ public enum NoiseKK {
     public static let maximumMessageLength = 65_535
     static let tagLength = 16
     static let keyLength = 32
+    /// ChaCha20-Poly1305's nonce: 32 bits of zeros, then the 64-bit counter little-endian.
+    static let nonceLength = 12
 }
 
 struct CipherState {
@@ -135,11 +137,50 @@ struct CipherState {
         }
     }
 
+    /// `decrypt(associated:ciphertext:)` for a sealed message (ciphertext then tag, `count` bytes)
+    /// stored at `scratch[12..<12 + count]`, counted from `scratch.startIndex`. Writes this message's
+    /// nonce into the 12 bytes in front of it and gives swift-crypto `scratch[0..<12 + count]` as
+    /// ChaChaPoly's combined form (nonce, ciphertext, tag), which `SealedBox(combined:)` copies once
+    /// into storage of exactly that size. `SealedBox(nonce:ciphertext:tag:)` builds the same bytes
+    /// by growing a 12-byte `Data`: a small allocation, then one of about 1.25 times the message
+    /// (P2.1 fifth pass). Same checks in the same order, same errors, same plaintext; on failure the
+    /// nonce is not advanced. Nothing past `12 + count` is read or written, and the sealed bytes are
+    /// only read. `SealedRecordCodec` opens every record this way from its scratch storage.
+    mutating func decrypt(associated: Data, sealedAfterNonceIn scratch: inout Data, count: Int) throws -> Data {
+        let start = scratch.startIndex
+        let end = start + NoiseKK.nonceLength + count
+        guard let key else { return Data(scratch[(start + NoiseKK.nonceLength)..<end]) }
+        guard nonce < UInt64.max else { throw NoiseError.nonceExhausted }
+        guard count >= NoiseKK.tagLength else { throw NoiseError.decryptFailed }
+        do {
+            Self.writeNonce(nonce, into: &scratch)
+            let box = try ChaChaPoly.SealedBox(combined: scratch[start..<end])
+            let plaintext = try ChaChaPoly.open(box, using: key, authenticating: associated)
+            nonce += 1
+            return plaintext
+        } catch {
+            throw NoiseError.decryptFailed
+        }
+    }
+
     /// 32 bits of zeros followed by the little-endian 64-bit counter, built on the stack and
     /// copied once into the nonce (no heap allocation, no per-byte writes).
     static func nonce(_ value: UInt64) throws -> ChaChaPoly.Nonce {
-        let words = (UInt32(0), UInt32(truncatingIfNeeded: value).littleEndian, UInt32(truncatingIfNeeded: value >> 32).littleEndian)
-        return try withUnsafeBytes(of: words) { try ChaChaPoly.Nonce(data: $0) }
+        try withUnsafeBytes(of: nonceWords(value)) { try ChaChaPoly.Nonce(data: $0) }
+    }
+
+    /// The same 12 bytes as `nonce(_:)`, written over the first 12 bytes of `scratch`.
+    static func writeNonce(_ value: UInt64, into scratch: inout Data) {
+        withUnsafeBytes(of: nonceWords(value)) { words in
+            scratch.withUnsafeMutableBytes { bytes in
+                UnsafeMutableRawBufferPointer(rebasing: bytes[0..<NoiseKK.nonceLength]).copyMemory(from: words)
+            }
+        }
+    }
+
+    /// The nonce as three 32-bit words: zero, then the counter's low and high halves, little-endian.
+    private static func nonceWords(_ value: UInt64) -> (UInt32, UInt32, UInt32) {
+        (0, UInt32(truncatingIfNeeded: value).littleEndian, UInt32(truncatingIfNeeded: value >> 32).littleEndian)
     }
 }
 
@@ -227,6 +268,14 @@ public struct NoiseTransport {
     public mutating func open(_ ciphertext: Data) throws -> Data {
         guard ciphertext.count <= NoiseKK.maximumMessageLength else { throw NoiseError.messageTooLarge }
         return try receiver.decrypt(associated: Data(), ciphertext: ciphertext)
+    }
+
+    /// `open(_:)` for a sealed message of `count` bytes stored after 12 bytes of room for its nonce
+    /// in `scratch` (`CipherState.decrypt(associated:sealedAfterNonceIn:count:)`): same bound, same
+    /// checks, same errors, same plaintext. Lets `SealedRecordCodec` open records in its scratch.
+    mutating func open(sealedAfterNonceIn scratch: inout Data, count: Int) throws -> Data {
+        guard count <= NoiseKK.maximumMessageLength else { throw NoiseError.messageTooLarge }
+        return try receiver.decrypt(associated: Data(), sealedAfterNonceIn: &scratch, count: count)
     }
 }
 

@@ -425,3 +425,106 @@ final class SharedPingTests: XCTestCase {
         XCTAssertFalse(beat.answeredThisInterval, "a stopped heartbeat notes nothing")
     }
 }
+
+// MARK: - A session that gave up samples at the unattended interval (R4, D28)
+//
+// Once control recovery is spent the Mac's session is `offline(.controlLost)` but still started,
+// and its sampler used to wake every 4 s until Disconnect. With nothing to sample, the
+// recommended interval is now the D28 unattended interval (30 s, as the iPhone with no client).
+
+final class GaveUpSamplingTests: XCTestCase {
+    private var now: TimeInterval = 0
+
+    private func quiet(_ time: TimeInterval) -> DemandReading {
+        DemandReading(time: time, bytesFromApps: 0, bytesForApps: 0)
+    }
+
+    /// The ConnectDeadlineTests script with one recovery attempt: connect at 0, the attempt stops at
+    /// 30, recovery connects at 31 and stops at 61, then the session has given up.
+    func testASessionThatGaveUpSamplesAtTheUnattendedInterval() {
+        XCTAssertEqual(DemandMeterConfiguration.unattendedInterval, 30)
+        var configuration = SessionConfiguration()
+        configuration.controlRecoveryAttempts = 1
+        var coordinator = TransportCoordinator(machine: makeMachine(configuration: configuration), random: FixedRandom(value: 0.5))
+        _ = coordinator.handle(.bluetoothChanged(.poweredOn), now: 0)
+        _ = coordinator.handle(.userConnect(phone), now: 0)
+        XCTAssertFalse(coordinator.isWaitingForUser)
+        XCTAssertEqual(coordinator.recommendedSampleInterval(now: 0), 1, "connecting: a path may come up soon")
+        _ = coordinator.handle(.tick, now: 30)
+        XCTAssertFalse(coordinator.isWaitingForUser, "a recovery attempt is due")
+        _ = coordinator.handle(.tick, now: 31)
+        XCTAssertFalse(coordinator.isWaitingForUser, "connecting again")
+        XCTAssertEqual(coordinator.handle(.tick, now: 61), [.disconnectControl])
+        XCTAssertEqual(coordinator.status, .offline(.controlLost))
+        XCTAssertTrue(coordinator.machine.isStarted)
+        XCTAssertTrue(coordinator.isWaitingForUser)
+
+        // Readings 30 s apart: each starts a new baseline, so no rate spans the gap and nothing moves.
+        var time: TimeInterval = 61
+        for _ in 0..<4 {
+            XCTAssertEqual(coordinator.recommendedSampleInterval(now: time), DemandMeterConfiguration.unattendedInterval)
+            let step = coordinator.record(quiet(time))
+            XCTAssertNil(step.measurement)
+            XCTAssertEqual(step.effects, [])
+            time += coordinator.recommendedSampleInterval(now: time)
+        }
+        XCTAssertEqual(time, 61 + 4 * 30)
+        XCTAssertEqual(coordinator.meter.gaps, 3)
+
+        // Connect starts over; the app restarts its sampler and the meter, as for a new session.
+        _ = coordinator.handle(.userConnect(phone), now: time)
+        coordinator.resetDemand()
+        XCTAssertFalse(coordinator.isWaitingForUser)
+        XCTAssertEqual(coordinator.recommendedSampleInterval(now: time), 1)
+    }
+
+    /// The gateway said goodbye: offline with nothing open and nothing due, until Connect.
+    func testAStoppedGatewayAlsoWaitsForTheUser() {
+        var coordinator = TransportCoordinator(machine: onlineMachine(), random: FixedRandom(value: 0.5))
+        XCTAssertFalse(coordinator.isWaitingForUser)
+        _ = coordinator.handle(.received(.goodbye), now: 5)
+        XCTAssertEqual(coordinator.status, .offline(.gatewayStopped))
+        XCTAssertTrue(coordinator.isWaitingForUser)
+        XCTAssertEqual(coordinator.recommendedSampleInterval(now: 5), DemandMeterConfiguration.unattendedInterval)
+    }
+
+    /// Live data in its grace window, and an offline status with control up, still sample at the
+    /// usual intervals: data may be flowing, or control may move it at any time.
+    func testRecoveryWithLiveDataAndOfflineWithControlUpKeepTheUsualIntervals() {
+        var recovering = TransportCoordinator(machine: onlineMachine(), random: FixedRandom(value: 0.5))
+        _ = recovering.handle(.controlLost, now: 10)
+        XCTAssertEqual(recovering.status, .controlRecovering(dataStillFlowing: .peerWiFi, attempt: 1))
+        XCTAssertFalse(recovering.isWaitingForUser)
+        XCTAssertLessThanOrEqual(recovering.recommendedSampleInterval(now: 10), recovering.meter.configuration.idleInterval)
+
+        var noCellular = TransportCoordinator(machine: onlineMachine(), random: FixedRandom(value: 0.5))
+        _ = noCellular.handle(.received(.gatewayStatus(GatewayStatus(cellularAvailable: false))), now: 1)
+        XCTAssertEqual(noCellular.status, .offline(.noCellular))
+        XCTAssertFalse(noCellular.isWaitingForUser)
+        XCTAssertLessThanOrEqual(noCellular.recommendedSampleInterval(now: 1), noCellular.meter.configuration.idleInterval)
+
+        var stopped = TransportCoordinator(machine: makeMachine(), random: FixedRandom(value: 0.5))
+        XCTAssertFalse(stopped.isWaitingForUser, "not started: the app does not sample at all")
+        _ = stopped.handle(.bluetoothChanged(.poweredOn), now: 0)
+        XCTAssertFalse(stopped.isWaitingForUser)
+    }
+
+    /// Through the driver, as the Mac asks it after each reading.
+    func testTheDriverRecommendsTheUnattendedIntervalOnceRecoveryIsSpent() {
+        var configuration = SessionConfiguration()
+        configuration.controlRecoveryAttempts = 1
+        let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
+        let driver = SessionDriver(machine: makeMachine(configuration: configuration), random: FixedRandom(value: 0.5),
+                                   control: control, data: data, scheduler: scheduler, clock: { [unowned self] in self.now })
+        driver.post(.bluetoothChanged(.poweredOn))
+        driver.post(.userConnect(phone))
+        XCTAssertEqual(driver.recommendedSampleInterval, 1)
+        scheduler.run(until: 100) { self.now = $0 }
+        XCTAssertEqual(driver.status, .offline(.controlLost))
+        XCTAssertTrue(scheduler.pending.isEmpty, "given up: the machine asks for no wake (D26)")
+        XCTAssertEqual(driver.recommendedSampleInterval, DemandMeterConfiguration.unattendedInterval)
+        driver.post(.userConnect(phone))
+        XCTAssertEqual(driver.status, .connectingControl)
+        XCTAssertEqual(driver.recommendedSampleInterval, 1)
+    }
+}

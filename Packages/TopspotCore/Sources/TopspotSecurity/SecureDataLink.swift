@@ -99,11 +99,18 @@ public struct SecureDataResponder {
 public struct SealedRecordCodec {
     public static let maximumPlaintext = NoiseKK.maximumMessageLength - 16
     private var link: NoiseTransport
-    /// Scratch storage for the one partial record: its first `held` bytes are that record so far,
-    /// the rest is stale ciphertext from earlier records and is never read. Its `count` is its
-    /// usable size, not the bytes held (see `decodeRecords`).
+    /// Scratch storage in which every record is opened: a record split over reads collects here, and
+    /// a record that arrives whole is copied here first (P2.1 fifth pass). A record sits behind
+    /// `headroom` bytes; the partial record's bytes so far start there, `held` of them. The rest is
+    /// a nonce, zeros or stale ciphertext from earlier records and is never read. Its `count` is
+    /// its usable size, not the bytes held (see `decodeRecords`).
     private var buffer = Data()
-    /// Bytes of the partial record at the front of `buffer` (`bufferedBytes`).
+    /// Bytes in front of a record in `buffer`: its two-byte length then sits at 10..<12 and its
+    /// sealed bytes start at 12, where ChaChaPoly's combined form (nonce, ciphertext, tag) has them,
+    /// so once the record is complete its nonce is written over the front and it is opened in place
+    /// (`NoiseTransport.open(sealedAfterNonceIn:count:)`).
+    private static let headroom = NoiseKK.nonceLength - 2
+    /// Bytes of the partial record in `buffer`, after `headroom` (`bufferedBytes`).
     private var held = 0
     /// The partial record's size on the wire, prefix included, once both length bytes are held
     /// (and checked); 0 while only one is.
@@ -167,29 +174,35 @@ public struct SealedRecordCodec {
         }
     }
 
-    /// Records are parsed in place behind a read index and opened from views of the input.
-    /// `buffer` only ever holds one partial record: the unparsed tail of a read (less than one
-    /// record), and then only the bytes of later reads that belong to that record.
+    /// Records are parsed in place behind a read index; each is opened from `buffer`, where its
+    /// sealed bytes sit after room for the nonce, as swift-crypto's combined form.
     ///
-    /// - A record that arrives whole within one read is opened straight from `bytes`, never
-    ///   copied, including the records that follow a held one in the same read.
+    /// - A record that arrives whole within one read has its sealed bytes copied once from `bytes`
+    ///   into `buffer` (not its length, which the nonce replaces) and is opened there, as a split
+    ///   record is, so both paths allocate the same per record. Opened from a view of `bytes`,
+    ///   swift-crypto copied it into a `Data` grown from the 12-byte nonce (a small allocation, then
+    ///   one of about 1.25 times the record); see P2.1 fifth pass for why that was traded for this
+    ///   in-cache copy.
     /// - A record split over reads is copied once into `buffer`, sized for the whole record when
     ///   its two-byte length is known (capped at `maximumBuffered`). The read that completes it
-    ///   contributes only the bytes the record still lacks, and the record is opened from a view
-    ///   of `buffer`.
+    ///   contributes only the bytes the record still lacks.
     /// - `buffer` is scratch storage that keeps its size for the life of the codec (at most about
-    ///   one record), with `held` counting the bytes of the partial record at its front. Emptying
-    ///   a `Data` does not keep its storage: `removeAll(keepingCapacity: true)`, `count = 0` and
-    ///   `removeSubrange` on a `Data` that starts at index 0 all become the empty representation
-    ///   and free it (swift-foundation `_Representation.replaceSubrange`), so the earlier
-    ///   "emptied but keeps its storage" buffer allocated and freed up to 69632 bytes per split
-    ///   record. Now nothing is allocated per record once the codec has held one of that size.
+    ///   one record plus `headroom`), with `held` counting the bytes of the partial record in it.
+    ///   Emptying a `Data` does not keep its storage: `removeAll(keepingCapacity: true)`, `count = 0`
+    ///   and `removeSubrange` on a `Data` that starts at index 0 all become the empty representation
+    ///   and free it (swift-foundation `_Representation.replaceSubrange`), so the earlier "emptied
+    ///   but keeps its storage" buffer allocated and freed up to 69632 bytes per split record. Now
+    ///   nothing is allocated per record once the codec has held or opened one of that size.
     ///   `decode` drops the storage when the codec fails.
-    /// - A copy of the codec shares `buffer` until one of them writes; the write goes through
+    /// - Only one record is ever in `buffer`: the loop below runs once no record is held (any held
+    ///   record was completed and opened first), and the tail is copied in after it.
+    /// - A copy of the codec shares `buffer` until one of them writes; every write goes through
     ///   `withUnsafeMutableBytes`, which copies shared storage first, so copies stay independent.
     ///
     /// Same checks in the same order as before: the bound on held plus new bytes, then each
-    /// length as soon as its two bytes are present, then each record's tag, in stream order.
+    /// length as soon as its two bytes are present, then each record's tag, in stream order. A
+    /// one-read record is no larger than the read, so `buffer` never grows past `headroom` plus
+    /// `min(65537, maximumBuffered)` bytes.
     private mutating func decodeRecords(_ bytes: Data) throws -> [Data] {
         guard held + bytes.count <= maximumBuffered else { throw NoiseError.messageTooLarge }
         var records: [Data] = [] // The empty array is a shared constant: no allocation on a read that completes nothing.
@@ -201,14 +214,14 @@ public struct SealedRecordCodec {
                 // of this read: check it, then size the storage for the whole record. That byte is
                 // copied below with the rest (`take` counts from it).
                 guard cursor < bytes.endIndex else { return records }
-                heldSize = try Self.recordSize(buffer[buffer.startIndex], bytes[cursor])
+                heldSize = try Self.recordSize(buffer[buffer.startIndex + Self.headroom], bytes[cursor])
             }
             let size = heldSize
             let take = min(size - held, bytes.endIndex - cursor)
             hold(bytes, cursor..<(cursor + take), reserving: min(size, maximumBuffered))
             cursor += take
             guard held == size else { return records } // Still partial: all of `bytes` is held.
-            records.append(try link.open(buffer[(buffer.startIndex + 2)..<(buffer.startIndex + size)]))
+            records.append(try link.open(sealedAfterNonceIn: &buffer, count: size - 2))
             held = 0
             heldSize = 0
         }
@@ -216,7 +229,8 @@ public struct SealedRecordCodec {
         while bytes.endIndex - cursor >= 2 {
             needed = try Self.recordSize(bytes[cursor], bytes[cursor + 1])
             guard bytes.endIndex - cursor >= needed else { break }
-            records.append(try link.open(bytes[(cursor + 2)..<(cursor + needed)]))
+            copy(bytes, (cursor + 2)..<(cursor + needed), to: Self.headroom + 2, reserving: needed)
+            records.append(try link.open(sealedAfterNonceIn: &buffer, count: needed - 2))
             cursor += needed
             needed = 0
         }
@@ -230,13 +244,20 @@ public struct SealedRecordCodec {
         return records
     }
 
-    /// Appends `bytes[range]` to the held bytes, first growing `buffer` to `reserving` bytes (or
-    /// to what it must hold, if more) when it is smaller. It never shrinks, so a link that has
-    /// held a record of some size copies the next one in without allocating.
+    /// Appends `bytes[range]` to the held bytes (`copy`, after `headroom` and the `held` bytes
+    /// already there).
     private mutating func hold(_ bytes: Data, _ range: Range<Int>, reserving size: Int) {
         guard !range.isEmpty else { return }
-        let start = held, end = held + range.count
-        let target = max(size, end)
+        copy(bytes, range, to: Self.headroom + held, reserving: size)
+        held += range.count
+    }
+
+    /// Copies `bytes[range]` into `buffer` at `offset`, first growing `buffer` to `headroom + size`
+    /// bytes (or to what the copy needs, if more) when it is smaller. It never shrinks, so a link
+    /// that has held or opened a record of some size copies the next one in without allocating.
+    private mutating func copy(_ bytes: Data, _ range: Range<Int>, to offset: Int, reserving size: Int) {
+        let end = offset + range.count
+        let target = max(Self.headroom + size, end)
         if buffer.count < target {
             // Exact on first use (page-rounded above 16 KiB); `count` zero-fills the new bytes.
             buffer.reserveCapacity(target)
@@ -245,11 +266,10 @@ public struct SealedRecordCodec {
         let from = range.lowerBound - bytes.startIndex, count = range.count
         buffer.withUnsafeMutableBytes { (scratch: UnsafeMutableRawBufferPointer) in
             bytes.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
-                UnsafeMutableRawBufferPointer(rebasing: scratch[start..<(start + count)])
+                UnsafeMutableRawBufferPointer(rebasing: scratch[offset..<end])
                     .copyMemory(from: UnsafeRawBufferPointer(rebasing: source[from..<(from + count)]))
             }
         }
-        held = end
     }
 
     /// The size on the wire (prefix included) of a record whose two-byte length is `high`, `low`.

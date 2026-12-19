@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — The Mac now finishes handling one connection event before starting the next, so a sudden link loss can no longer leave it acting on old information. When the Mac has given up on a missing iPhone, it checks its traffic every 30 seconds instead of every 4 until you press Connect (about 120 wakeups an hour instead of 900). Receiving a large encrypted message in one piece now uses the same reused workspace as the split path. Not yet compiled; CI and the benchmark comparison next.
+
 - 2026-12-19 · P2 — CI passed with 578 tests on round 15, first time. The same-runner benchmark confirmed the biggest gain so far: encrypted data read in network-sized pieces is 56% faster, and large transfers read in 16 KiB pieces 24% faster, with nothing slower.
 
 - 2026-12-19 · Q1 — A careful read of the Mac and iPhone app code found and fixed eight mistakes no automatic test could catch: one could crash the app when Bluetooth failed, some could leave a connection stuck or quietly using power, and one kept the iPhone advertising over Bluetooth after an unused pairing window ended. Nine less certain issues are listed for device trials in docs/BUILD-RISKS.md. Not built yet.
