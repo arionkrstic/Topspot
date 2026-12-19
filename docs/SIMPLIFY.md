@@ -35,6 +35,11 @@ not add up across rows.
 | 11 | P2.3 core pass four | BA | TopspotCore except SessionMachine, BLEFlow, SessionDriver, Trace, TraceReport | 4326 → 4186 (−140) | 8208278 |
 | 12 | P2 network and BLE adapters, two app fixes | BC | `PeerWiFiLink.swift`, `TopspotBluetooth/` (+3 app files) | adapters 1629 → 1553 (−76; BLE −101, PeerWiFiLink +25 with N1 and N2) | 242ac15 (notes in 8208278) |
 | 13 | P2 trace, report and driver, third pass | BE | `Trace`, `TraceReport`, `SessionDriver`, `topspot-trace` | 1657 → 1635 (−22) | 76e3056 |
+| 14 | P2 tests, round 3 | BX | Security test target (shared reference reader); core target checked | security tests 5280 → 5005 (−275), core tests 12,146 unchanged; 179 + 446 `func test` before and after | this round |
+
+Pass 14 notes: the three identical reference readers of `StreamReceivePathTests`, `SmallReadTests` and `OneReadPathTests` are one `ReferenceReader` with one per-read check, run and stream type in the security `Support.swift`; their read splitters, delivery forms and plaintext patterns stay per file (different on purpose), with every seed and draw order unchanged.
+Hex, SHA-256, fixed-key and fixed KK transport helpers of `DataPathAllocationTests`, `SealPathTests`, `NoiseTests` and `OneReadPathTests`, and the SplitMix64 copies (`AdversarialTests` keeps its fuzz extras as an extension), moved to Support.
+The core target's new fakes (`ReentrantApp`, `GatewayDriverApp`, `IdleWorld`'s one-timer-per-end clock) record or fire wakes differently from `FakeScheduler` and `TimerQueue`, so they stay apart. Not compiled here.
 
 ## Defects and follow-ups found by the passes
 

@@ -4,26 +4,9 @@ import XCTest
 import TopspotCore
 @testable import TopspotSecurity
 
-/// SplitMix64 with a fixed seed per test: every run feeds the same inputs, and a failure
-/// names a reproducible iteration. Nothing here reads the system random source.
-private struct AdversaryRandom {
-    private var state: UInt64
-
-    init(seed: UInt64) { state = seed }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    mutating func below(_ bound: Int) -> Int {
-        guard bound > 0 else { return 0 }
-        return Int(next() % UInt64(bound))
-    }
-
+/// Fuzzing draws on `SplitMix64` (Support.swift) with a fixed seed per test: every run feeds the
+/// same inputs, and a failure names a reproducible iteration.
+private extension SplitMix64 {
     mutating func byte() -> UInt8 { UInt8(truncatingIfNeeded: next()) }
 
     mutating func bytes(_ count: Int) -> Data {
@@ -153,7 +136,7 @@ final class AdversarialTests: XCTestCase {
     // MARK: - Fuzzing
 
     func testPairingMessageDecoderAcceptsOnlyCanonicalEncodings() {
-        var random = AdversaryRandom(seed: 0x9A1_2E55)
+        var random = SplitMix64(seed: 0x9A1_2E55)
         let commitBody = random.bytes(32)
         let offerBody = random.bytes(80)
         let revealBody = random.bytes(80)
@@ -191,7 +174,7 @@ final class AdversarialTests: XCTestCase {
             corpus.append(record)
             stream.append(record)
         }
-        var random = AdversaryRandom(seed: 0x5EA1_ED)
+        var random = SplitMix64(seed: 0x5EA1_ED)
         let bound = 4_096
         for iteration in 0..<2_000 {
             let input = iteration == 0 ? stream : random.mutate(stream, corpus: corpus)
@@ -236,7 +219,7 @@ final class AdversarialTests: XCTestCase {
         XCTAssertEqual(try reference.receive(confirmation), [])
         XCTAssertTrue(reference.isEstablished)
         let genuine = first + confirmation
-        var random = AdversaryRandom(seed: 0xDA7A_11)
+        var random = SplitMix64(seed: 0xDA7A_11)
         let noise = random.bytes(48)
         let corpus = [genuine, framed(noise)]
         var established = 0
@@ -304,7 +287,7 @@ final class AdversarialTests: XCTestCase {
         let payload = Data("CONNECT example.org:443 HTTP/1.1\r\n".utf8)
         try client.send(payload)
         let record = client.takeOutput()
-        var random = AdversaryRandom(seed: 0xC0_F1_2A)
+        var random = SplitMix64(seed: 0xC0_F1_2A)
         var ready = 0
         for iteration in 0..<1_500 {
             let input = iteration == 0 ? confirmation + record : random.mutate(confirmation + record, corpus: [confirmation, record])
@@ -353,7 +336,7 @@ final class AdversarialTests: XCTestCase {
     }
 
     func testStreamInitiatorRejectsFuzzedReplies() throws {
-        var random = AdversaryRandom(seed: 0x1217_1A70)
+        var random = SplitMix64(seed: 0x1217_1A70)
         for iteration in 0..<800 {
             var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: sessionHash,
                                                  transport: .peerWiFi)
@@ -377,7 +360,7 @@ final class AdversarialTests: XCTestCase {
     func testControlResponderEstablishesOnlyOnTheGenuineHandshake() throws {
         var client = try SecureControlInitiator(identity: mac, peerPublicKey: phone.publicKey, ephemeral: repeatedKey(0x44))
         let genuine = try client.start()
-        var random = AdversaryRandom(seed: 0xC0_47_20_1)
+        var random = SplitMix64(seed: 0xC0_47_20_1)
         for iteration in 0..<1_000 {
             let input = iteration % 4 == 0 ? random.bytes(upTo: 99) : random.mutate(genuine, corpus: [genuine])
             var gateway = SecureControlResponder(identity: phone, pairedPublicKeys: [otherMac.publicKey, mac.publicKey])
@@ -417,7 +400,7 @@ final class AdversarialTests: XCTestCase {
         XCTAssertEqual(replayed.peer, mac.peerID, "documented gap: the peer is named before key confirmation")
         XCTAssertNotEqual(replayed.sessionHash, client.sessionHash)
         XCTAssertThrowsError(try replayed.receive(sealed)) { XCTAssertEqual($0 as? SecureControlError, .decryptFailed) }
-        var random = AdversaryRandom(seed: 0xF0_26_ED)
+        var random = SplitMix64(seed: 0xF0_26_ED)
         for _ in 0..<64 {
             let length = 16 + random.below(64)
             let forged = Data([SecureEnvelope.sealed.rawValue]) + random.bytes(length)

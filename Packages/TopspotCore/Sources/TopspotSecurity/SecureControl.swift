@@ -55,7 +55,11 @@ extension NoiseTransport {
     /// the sealed bytes land without the inline-to-heap move and regrowth a one-byte `Data` took.
     mutating func sealedEnvelope(_ controlBytes: Data) throws -> Data {
         var envelope = Data(capacity: 1 + min(controlBytes.count + NoiseKK.tagLength, NoiseKK.maximumMessageLength))
-        envelope.append(SecureEnvelope.sealed.rawValue)
+        // One byte through the pointer append: `Data` has no single-byte append of its own, so
+        // `append(_: UInt8)` went `insert` → `replaceSubrange` with a `CollectionOfOne` (Data copy
+        // forms, #33).
+        var kind = SecureEnvelope.sealed.rawValue
+        envelope.append(&kind, count: 1)
         try seal(controlBytes, appendingTo: &envelope)
         return envelope
     }

@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-19
 
-**Active:** Live session resumed 2026-12-19 by Claude, working until the Duet credit is spent. Claims on `claude/topspot-foundation-yctv24` (last recorded CI: cb46f1f passed, 625 tests; A/B showed large records slower after #28, reverted in the next commit, run 50473573513; later commits recorded in agents/WORKLOG.md):
+**Active:** Live session resumed 2026-12-19 by Claude, working until the Duet credit is spent. Claims on `claude/topspot-foundation-yctv24` (last recorded CI: f016b9f passed, 625 tests, #28 revert steady, run 50474287411; later commits recorded in agents/WORKLOG.md):
 - `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | pairing flow and ledger pass Linux CI; next compile KeychainDeviceStore on a Mac | no Apple SDK`
 - `B1.1 + D1.1 (logic) | Claude | same branch | Packages/TopspotCore/ | session, gateway, policy, framing, driver pass CI | compile TopspotBluetooth on a Mac (ControlCentral already wired to SessionDriver in ClientController, uncompiled) | macOS runner declined for now`
 - `W1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotNetwork/, TopspotSecurity/SecureStreamSession.swift | stream protocol tested on Linux (127 tests at ee0851e); adapters, proxy and SOCKS wired into both apps, uncompiled | compile on a Mac, then run evidence/W1-first-demo-procedure.md | devices for AWDL path proof`
@@ -41,6 +41,7 @@
 - `B2.6 (channel adopted) | Claude worker BP (integrated by Claude) | same branch | ClientController, GatewayController, SessionSupport (SealedBacklog deleted), docs/BLE-DATA-CHANNEL.md | adopted, uncompiled | Xcode build; BLE-only device trial | Apple toolchain and devices`
 - `D1.9 + P2.1 (round 17, packages) | Claude workers BT and BS (integrated by Claude) | same branch | GatewayDriver, GatewayDriverTests, docs/GATEWAY-DRIVER.md, Noise seal append, SealPathTests, topspot-bench | written | CI; adopt GatewayDriver in the iPhone app | none`
 - `Q1.6 (runtime findings) | Claude worker BU (integrated by Claude) | same branch | ClientController, MenuView, USBLink, ControlCentral, docs/BUILD-RISKS.md | R1-R3, R5, R8, R9 fixed; R6 needs a device | Xcode build; device trials in BUILD-RISKS | Apple toolchain and devices`
+- `P2.1 + P2.3 (round 18, packages) | Claude workers BW and BX (integrated by Claude) | same branch | SecureDataLink, BLEFraming, BLEFlow, SecureControl, topspot-bench data append rows, security test helpers | copy-form fixes #30-#34, test consolidation | CI and A/B | none`
 - `A1.1 / L1.1 | Claude | same branch | docs/UPSTREAM.md | graph and capability table recorded | N1 targets and L1.2 foreground echo | Mac and devices`
 
 **Next:** First Apple build on a Mac, looking up each error in docs/BUILD-RISKS.md: docs/APPSTORE.md checklist (xcodegen generate --spec Topspot.yml; build TopspotMac and TopspotPhone with CODE_SIGNING_ALLOWED=NO), then evidence/W1-first-demo-procedure.md. Linux-only fallback: listener-reuse variant (PeerWiFiListener.acceptNext), a deadline for the Mac's peer Wi-Fi candidate, split the PassthroughCore manifest (A1).

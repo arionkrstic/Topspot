@@ -289,6 +289,82 @@ func flowCase(writeLength: Int) throws {
     row("ble flow send+receive", "w=\(writeLength)", result)
 }
 
+/// One `Data` append form on its own (EFFICIENCY.md, Data copy forms): each round appends the `size`
+/// bytes after a 12-byte header of a `12 + size`-byte source (the shape of `SealedBox.combined`
+/// after its nonce) to a new `Data` reserved for them, then checks the count and the last byte.
+/// `slice`: `append(source.dropFirst(12))`, the seal's form. `rawseq`: `append(contentsOf:)` with an
+/// `UnsafeRawBufferPointer`, the form P2.1 #28 tried and reverted. `ptr`: `append(_:count:)` from a
+/// pointer. `array`: `append(contentsOf:)` with an `ArraySlice<UInt8>` of a `[UInt8]` copy of the
+/// source (made once, outside the rounds). `lazy`: `append(contentsOf:)` with a lazy map, which is
+/// neither `ContiguousBytes` nor contiguous, so it is copied element by element: what a slow form
+/// costs. `byte`: one `append(_: UInt8)` per byte (`insert` → `replaceSubrange`). `copy`: a kept
+/// scratch, written through `withUnsafeMutableBytes` and `copyMemory` as the codec's #22 does: no
+/// allocation per round, so against `ptr` it is the allocation and free of the output.
+func appendCase(form: String, size: Int) throws {
+    let source = pattern(12 + size, seed: 8)
+    let array = [UInt8](source)
+    let last = source[source.endIndex - 1]
+    var scratch = Data(count: size)
+    let body: () throws -> (bytes: Int, records: Int)
+    switch form {
+    case "slice":
+        body = {
+            var output = Data(capacity: size)
+            output.append(source.dropFirst(12))
+            guard output.count == size, output[output.endIndex - 1] == last else { throw BenchFailure("append lost bytes") }
+            return (size, 1)
+        }
+    case "rawseq":
+        body = {
+            var output = Data(capacity: size)
+            source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in output.append(contentsOf: UnsafeRawBufferPointer(rebasing: raw[12...])) }
+            guard output.count == size, output[output.endIndex - 1] == last else { throw BenchFailure("append lost bytes") }
+            return (size, 1)
+        }
+    case "ptr":
+        body = {
+            var output = Data(capacity: size)
+            source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                output.append(raw.baseAddress!.assumingMemoryBound(to: UInt8.self) + 12, count: size)
+            }
+            guard output.count == size, output[output.endIndex - 1] == last else { throw BenchFailure("append lost bytes") }
+            return (size, 1)
+        }
+    case "array":
+        body = {
+            var output = Data(capacity: size)
+            output.append(contentsOf: array[12...])
+            guard output.count == size, output[output.endIndex - 1] == last else { throw BenchFailure("append lost bytes") }
+            return (size, 1)
+        }
+    case "lazy":
+        body = {
+            var output = Data(capacity: size)
+            output.append(contentsOf: source.dropFirst(12).lazy.map { $0 })
+            guard output.count == size, output[output.endIndex - 1] == last else { throw BenchFailure("append lost bytes") }
+            return (size, 1)
+        }
+    case "byte":
+        body = {
+            var output = Data(capacity: size)
+            for byte in source.dropFirst(12) { output.append(byte) }
+            guard output.count == size, output[output.endIndex - 1] == last else { throw BenchFailure("append lost bytes") }
+            return (size, 1)
+        }
+    case "copy":
+        body = {
+            scratch.withUnsafeMutableBytes { (target: UnsafeMutableRawBufferPointer) in
+                source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in target.copyMemory(from: UnsafeRawBufferPointer(rebasing: raw[12...])) }
+            }
+            guard scratch.count == size, scratch[scratch.endIndex - 1] == last else { throw BenchFailure("append lost bytes") }
+            return (size, 1)
+        }
+    default:
+        throw BenchFailure("unknown append form \(form)")
+    }
+    row("data append", "\(form)/\(size)", try run(body))
+}
+
 do {
     print("topspot-bench · \(String(format: "%.2f", secondsPerCase)) s per case · records/s counts sealed records or BLE fragments")
     print(pad("case", 28) + pad("size", 12) + pad("records", 12, right: true)
@@ -311,6 +387,9 @@ do {
     }
     for length in [20, 185, 512] { try framingCase(writeLength: length) }
     for length in [20, 185, 512] { try flowCase(writeLength: length) }
+    for size in [64, SealedRecordCodec.maximumPlaintext] {
+        for form in ["slice", "rawseq", "ptr", "array", "lazy", "byte", "copy"] { try appendCase(form: form, size: size) }
+    }
 } catch {
     FileHandle.standardError.write(Data("topspot-bench failed: \(error)\n".utf8))
     exit(1)

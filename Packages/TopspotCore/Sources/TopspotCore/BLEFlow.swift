@@ -116,10 +116,17 @@ public struct BLECreditGrant: Equatable, Sendable {
 
     public init(limit: UInt64) { self.limit = limit }
 
+    /// Kind, version, then the limit big-endian. Ten bytes fit `Data`'s inline storage, so the
+    /// grant is written in place with no heap allocation (it was an array literal, then eight
+    /// single-byte appends, each `insert` → `replaceSubrange`; EFFICIENCY.md, Data copy forms, #34).
     public func encoded() -> Data {
-        var data = Data([BLEControlKind.credit, BLECreditGrant.version])
-        for shift in stride(from: 56, through: 0, by: -8) {
-            data.append(UInt8(truncatingIfNeeded: limit >> UInt64(shift)))
+        var data = Data(count: Self.encodedLength)
+        data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            bytes[0] = BLEControlKind.credit
+            bytes[1] = BLECreditGrant.version
+            withUnsafeBytes(of: limit.bigEndian) { big in
+                UnsafeMutableRawBufferPointer(rebasing: bytes[2..<Self.encodedLength]).copyMemory(from: big)
+            }
         }
         return data
     }
@@ -717,7 +724,10 @@ public struct BLEFlowEndpoint: Sendable {
     /// once at its final size.
     private mutating func enqueueApplicationControl(_ message: Data) throws -> Bool {
         var envelope = Data(capacity: 1 + message.count)
-        envelope.append(BLEControlKind.application)
+        // The kind byte through the pointer append, not `append(_: UInt8)` (`insert` →
+        // `replaceSubrange` with a `CollectionOfOne`; EFFICIENCY.md, Data copy forms, #32).
+        var kind = BLEControlKind.application
+        envelope.append(&kind, count: 1)
         envelope.append(message)
         return try outbox.enqueue(envelope, on: .control)
     }

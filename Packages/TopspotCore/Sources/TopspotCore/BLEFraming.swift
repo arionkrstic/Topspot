@@ -48,12 +48,13 @@ public enum BLEFragmenter {
             let isLast = end == message.endIndex
             let flags = channel.rawValue | (first ? 0x80 : 0) | (isLast ? 0x40 : 0)
             var fragment = Data(capacity: header + (end - offset))
-            fragment.append(flags)
-            fragment.append(messageID)
-            if first {
-                fragment.append(UInt8(truncatingIfNeeded: message.count >> 8))
-                fragment.append(UInt8(truncatingIfNeeded: message.count))
-            }
+            // flags, message ID, then (first fragment only) the length big-endian: the first
+            // `header` bytes of this tuple, in one pointer append. Two to four `append(_: UInt8)`
+            // each went `insert` → `replaceSubrange` with a `CollectionOfOne` (EFFICIENCY.md,
+            // Data copy forms, #31).
+            let headerBytes = (flags, messageID,
+                               UInt8(truncatingIfNeeded: message.count >> 8), UInt8(truncatingIfNeeded: message.count))
+            withUnsafeBytes(of: headerBytes) { fragment.append($0.baseAddress!.assumingMemoryBound(to: UInt8.self), count: header) }
             fragment.append(message[offset..<end])
             result.append(fragment)
             offset = end

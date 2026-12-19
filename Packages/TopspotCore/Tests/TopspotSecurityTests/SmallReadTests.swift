@@ -14,8 +14,8 @@ final class SmallReadTests: XCTestCase {
     /// Large, small and empty records in 1447-, 1448- and 1449-byte reads, reads that start with
     /// empty ones, and seeded random splits, compared with the reference after every read.
     func testTCPSizedReadsMatchTheReferenceAtEveryRead() throws {
-        let (client, gateway) = try smallReadLinks()
-        let stream = try SmallReadStream([65_519, 17, 65_519, 1_430, 0, 4_096, 65_519, 1, 3_000, 65_518, 100],
+        let (client, gateway) = try fixedUSBLinks(keys: 0x65, session: 0x2D)
+        let stream = try smallReadStream([65_519, 17, 65_519, 1_430, 0, 4_096, 65_519, 1, 3_000, 65_518, 100],
                                          link: client)
         var schedules: [SmallReadSchedule] = [[1_447], [1_448], [1_449], [0, 1_448], [1, 1_448, 2]]
             .map { SmallReadSchedule($0) }
@@ -23,7 +23,7 @@ final class SmallReadTests: XCTestCase {
         for var schedule in schedules {
             let label = schedule.description
             var codec = SealedRecordCodec(link: gateway)
-            var reference = SmallReadReference(link: gateway, bound: codec.maximumBuffered)
+            var reference = ReferenceReader(link: gateway, bound: codec.maximumBuffered)
             let run = smallReadFeed(stream.wire, &codec, &reference, &schedule, label)
             XCTAssertNil(run.error, label)
             XCTAssertEqual(run.delivered, stream.plaintexts, label)
@@ -36,15 +36,15 @@ final class SmallReadTests: XCTestCase {
     /// storage is grown, reused and left holding stale bytes of a longer record behind a shorter
     /// one. A record opened from more than its own bytes would fail its tag.
     func testScratchStorageReusedAcrossRecordsOfMixedSizes() throws {
-        let (client, gateway) = try smallReadLinks()
+        let (client, gateway) = try fixedUSBLinks(keys: 0x65, session: 0x2D)
         let sizes = [3, 65_519, 50, 65_519, 0, 20_000, 65_518, 16, 1_431, 65_519, 1]
-        let stream = try SmallReadStream(sizes, link: client)
+        let stream = try smallReadStream(sizes, link: client)
         // 1: every length split across reads; 7 and 1448: every record but the empty ones split;
         // then empty, 1-, 2- and 1448-byte reads in turn.
         for var schedule in [[1], [7], [1_448], [0, 1, 2, 1_448]].map({ SmallReadSchedule($0) }) {
             let label = schedule.description
             var codec = SealedRecordCodec(link: gateway)
-            var reference = SmallReadReference(link: gateway, bound: codec.maximumBuffered)
+            var reference = ReferenceReader(link: gateway, bound: codec.maximumBuffered)
             let run = smallReadFeed(stream.wire, &codec, &reference, &schedule, label)
             XCTAssertNil(run.error, label)
             XCTAssertEqual(run.delivered, stream.plaintexts, label)
@@ -55,10 +55,10 @@ final class SmallReadTests: XCTestCase {
         // a codec that has already read it (counters continue), with each record cut one byte
         // short and then completed, so each opens from storage last filled by a longer record.
         var codec = SealedRecordCodec(link: gateway)
-        var reference = SmallReadReference(link: gateway, bound: codec.maximumBuffered)
+        var reference = ReferenceReader(link: gateway, bound: codec.maximumBuffered)
         var whole = SmallReadSchedule([65_537])
         _ = smallReadFeed(stream.wire, &codec, &reference, &whole, "warm-up")
-        let again = try SmallReadStream(sizes, link: client, after: sizes.count)
+        let again = try smallReadStream(sizes, link: client, after: sizes.count)
         for record in again.starts.indices {
             let start = again.starts[record], end = again.end(of: record)
             for (part, cut) in [("head", start..<(end - 1)), ("last byte", (end - 1)..<end)] {
@@ -130,8 +130,8 @@ final class SmallReadTests: XCTestCase {
     /// other must still open the first record from its own bytes. A copy fed a forged ending fails
     /// alone.
     func testCopiesOfAHoldingCodecStayIndependent() throws {
-        let (client, gateway) = try smallReadLinks()
-        let stream = try SmallReadStream([65_519, 40_000, 9], link: client)
+        let (client, gateway) = try fixedUSBLinks(keys: 0x65, session: 0x2D)
+        let stream = try smallReadStream([65_519, 40_000, 9], link: client)
         let firstEnd = stream.end(of: 0), secondEnd = stream.end(of: 1)
         var original = SealedRecordCodec(link: gateway)
         XCTAssertEqual(try original.decode(stream.wire[..<4_344]), [])
@@ -182,9 +182,9 @@ final class SmallReadTests: XCTestCase {
     /// (also when that byte starts a read), and the bound counts the whole read before anything is
     /// parsed, even a read that would complete a record. Each at the same read as the reference.
     func testBoundAndLengthChecksUnchangedAfterReuse() throws {
-        let (client, gateway) = try smallReadLinks()
+        let (client, gateway) = try fixedUSBLinks(keys: 0x65, session: 0x2D)
         let bound = 300
-        let genuine = try SmallReadStream([200, 5, 250, 0], link: client)
+        let genuine = try smallReadStream([200, 5, 250, 0], link: client)
         XCTAssertEqual(genuine.wire.count, 527)
         let over = genuine.wire + Data([0x01, 0x2B]) + Data(repeating: 0x33, count: 400)
         let short = genuine.wire + Data([0x00, 0x0F])
@@ -204,7 +204,7 @@ final class SmallReadTests: XCTestCase {
             var schedule = SmallReadSchedule(sizes)
             let context = "\(name), \(schedule.description)"
             var codec = SealedRecordCodec(link: gateway, maximumBuffered: bound)
-            var reference = SmallReadReference(link: gateway, bound: bound)
+            var reference = ReferenceReader(link: gateway, bound: bound)
             let run = smallReadFeed(wire, &codec, &reference, &schedule, context)
             XCTAssertEqual(run.error, error, context)
             XCTAssertEqual(run.delivered, Array(genuine.plaintexts.prefix(count)), context)
@@ -213,36 +213,11 @@ final class SmallReadTests: XCTestCase {
     }
 }
 
-// MARK: - Helpers (names prefixed `SmallRead`/`smallRead`, unique in the target)
+// MARK: - Helpers (names prefixed `SmallRead`/`smallRead`, unique in the target; shared ones in Support.swift)
 
-/// Both ends of a USB data link from fixed identities and ephemerals.
-private func smallReadLinks() throws -> (client: NoiseTransport, gateway: NoiseTransport) {
-    let mac = DeviceIdentity(privateKey: repeatedKey(0x65)), phone = DeviceIdentity(privateKey: repeatedKey(0x66))
-    let session = Data(repeating: 0x2D, count: 32)
-    var initiator = try SecureDataInitiator(identity: mac, peerPublicKey: phone.publicKey, sessionHash: session,
-                                            transport: .usb, ephemeral: repeatedKey(0x67))
-    var responder = try SecureDataResponder(identity: phone, clientPublicKey: mac.publicKey, sessionHash: session,
-                                            armed: .usb, ephemeral: repeatedKey(0x68))
-    let (reply, gateway) = try responder.accept(try initiator.start())
-    let client = try initiator.finish(reply)
-    return (client, gateway)
-}
-
-/// SplitMix64 with a fixed seed: every run makes the same splits.
-private struct SmallReadRandom {
-    private var state: UInt64
-
-    init(seed: UInt64) { state = seed }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    mutating func below(_ bound: Int) -> Int { bound > 0 ? Int(next() % UInt64(bound)) : 0 }
+/// Byte `i` of record `n` is `i * 37 + (n + after) * 11`, truncated.
+private func smallReadStream(_ sizes: [Int], link: NoiseTransport, after skipped: Int = 0) throws -> RecordStream {
+    try RecordStream(sizes, link: link, after: skipped, scale: 37, step: 11)
 }
 
 /// Read sizes: a fixed list used in turn (0 is an empty read), or a seeded mix of empty reads,
@@ -250,7 +225,7 @@ private struct SmallReadRandom {
 private struct SmallReadSchedule {
     private let sizes: [Int]
     private var index = 0
-    private var random: SmallReadRandom?
+    private var random: SplitMix64?
     let description: String
 
     init(_ sizes: [Int]) {
@@ -261,7 +236,7 @@ private struct SmallReadSchedule {
 
     init(seed: UInt64) {
         sizes = []
-        random = SmallReadRandom(seed: seed)
+        random = SplitMix64(seed: seed)
         description = "random reads, seed \(seed)"
     }
 
@@ -280,119 +255,10 @@ private struct SmallReadSchedule {
     }
 }
 
-/// Sealed records, one per plaintext (each at most 65519 bytes), as they appear on the wire.
-/// `after` skips that many records first, to continue a link that has already sent them.
-private struct SmallReadStream {
-    var wire = Data()
-    var plaintexts: [Data] = []
-    /// Where each record's length prefix starts in `wire`.
-    var starts: [Int] = []
-
-    init(_ sizes: [Int], link: NoiseTransport, after skipped: Int = 0) throws {
-        var codec = SealedRecordCodec(link: link)
-        for _ in 0..<skipped { _ = try codec.encode(Data()) }
-        for (index, size) in sizes.enumerated() {
-            let plaintext = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 37 &+ (index + skipped) &* 11) })
-            starts.append(wire.count)
-            wire.append(try codec.encode(plaintext))
-            plaintexts.append(plaintext)
-        }
-    }
-
-    func end(of record: Int) -> Int { record + 1 < starts.count ? starts[record + 1] : wire.count }
-}
-
-/// The decoder's contract, written plainly: the first failure is final; held plus new bytes
-/// must fit the bound; the read is appended and records are parsed from the front, a length
-/// below the 16-byte tag failing as soon as its two bytes are present and a record opening
-/// only once complete.
-private struct SmallReadReference {
-    private var link: NoiseTransport
-    private let bound: Int
-    private(set) var held: [UInt8] = []
-    private var failed = false
-
-    init(link: NoiseTransport, bound: Int) {
-        self.link = link
-        self.bound = bound
-    }
-
-    mutating func feed(_ bytes: Data) throws -> [Data] {
-        guard !failed else { throw NoiseError.wrongState }
-        do {
-            guard held.count + bytes.count <= bound else { throw NoiseError.messageTooLarge }
-            held.append(contentsOf: bytes)
-            var start = 0
-            var records: [Data] = []
-            while held.count - start >= 2 {
-                let length = Int(held[start]) << 8 | Int(held[start + 1])
-                guard length >= 16 else { throw NoiseError.invalidMessage }
-                guard held.count - start >= 2 + length else { break }
-                records.append(try link.open(Data(held[(start + 2)..<(start + 2 + length)])))
-                start += 2 + length
-            }
-            held.removeFirst(start)
-            return records
-        } catch {
-            failed = true
-            held = []
-            throw error
-        }
-    }
-}
-
-/// What one feed delivered.
-private struct SmallReadRun {
-    var delivered: [Data] = []
-    var error: NoiseError?
-    var reads = 0
-    /// The most bytes the codec held after any successful read.
-    var mostHeld = 0
-}
-
-/// Feeds `wire` to `codec` and `reference` alike, in reads from `schedule`, and checks after
-/// every read that both returned the same records (an empty array when the reference completes
-/// none) or failed with the same error, and hold the same number of bytes. Reads alternate
-/// between slices of `wire` and copies starting at index 0. Stops at the first failure, after
-/// checking that it is final and that nothing is held.
-private func smallReadFeed(_ wire: Data, _ codec: inout SealedRecordCodec, _ reference: inout SmallReadReference,
+/// `referenceFeed` over `wire` in reads from `schedule`: even reads go in as slices of `wire`, odd
+/// ones as copies starting at index 0.
+private func smallReadFeed(_ wire: Data, _ codec: inout SealedRecordCodec, _ reference: inout ReferenceReader,
                            _ schedule: inout SmallReadSchedule, _ context: String,
-                           file: StaticString = #filePath, line: UInt = #line) -> SmallReadRun {
-    var run = SmallReadRun()
-    var offset = wire.startIndex
-    while offset < wire.endIndex {
-        let end = min(offset + schedule.next(), wire.endIndex)
-        let bytes = run.reads % 2 == 0 ? wire[offset..<end] : Data(wire[offset..<end])
-        let read = run.reads
-        run.reads += 1
-        offset = end
-        let expected: Result<[Data], Error>
-        do { expected = .success(try reference.feed(bytes)) } catch { expected = .failure(error) }
-        let actual: Result<[Data], Error>
-        do { actual = .success(try codec.decode(bytes)) } catch { actual = .failure(error) }
-        switch (actual, expected) {
-        case let (.success(got), .success(want)):
-            if got != want {
-                XCTFail("\(context), read \(read): \(got.count) records, reference \(want.count)", file: file, line: line)
-            }
-            run.delivered += got
-        case let (.failure(got), .failure(want)):
-            XCTAssertEqual(got as? NoiseError, want as? NoiseError, "\(context), read \(read)", file: file, line: line)
-            run.error = got as? NoiseError
-            XCTAssertEqual(codec.bufferedBytes, 0, "\(context): nothing is held after a failure", file: file, line: line)
-            XCTAssertThrowsError(try codec.decode(Data()), "\(context): the failure is final", file: file, line: line) {
-                XCTAssertEqual($0 as? NoiseError, .wrongState, file: file, line: line)
-            }
-            return run
-        default:
-            XCTFail("\(context), read \(read): codec \(actual), reference \(expected)", file: file, line: line)
-            return run
-        }
-        if codec.bufferedBytes != reference.held.count {
-            XCTFail("\(context), read \(read): holds \(codec.bufferedBytes), reference \(reference.held.count)",
-                    file: file, line: line)
-        }
-        run.mostHeld = max(run.mostHeld, codec.bufferedBytes)
-    }
-    return run
+                           file: StaticString = #filePath, line: UInt = #line) -> ReferenceRun {
+    referenceFeed(wire, slicesOn: 0, &codec, &reference, context, file: file, line: line) { schedule.next() }
 }

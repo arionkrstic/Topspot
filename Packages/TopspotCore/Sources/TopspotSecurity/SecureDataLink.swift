@@ -146,9 +146,13 @@ public struct SealedRecordCodec {
             repeat {
                 let end = plaintext.index(offset, offsetBy: min(Self.maximumPlaintext, plaintext.endIndex - offset))
                 // Chunk plus tag is at most 65535, so it fits the two-byte prefix; written big-endian
-                // in one append (two single-byte appends each went through `replaceSubrange`).
-                let prefix = UInt16(end - offset + NoiseKK.tagLength).bigEndian
-                withUnsafeBytes(of: prefix) { output.append(contentsOf: $0) }
+                // in one append (two single-byte appends each went through `replaceSubrange`). The
+                // pointer form goes straight to `Data`'s block copy; `append(contentsOf:)` with the
+                // raw buffer reached the same copy through an `as? ContiguousBytes` cast and an
+                // existential call (EFFICIENCY.md, Data copy forms, #30).
+                let length = UInt16(end - offset + NoiseKK.tagLength)
+                let prefix = (UInt8(truncatingIfNeeded: length >> 8), UInt8(truncatingIfNeeded: length))
+                withUnsafeBytes(of: prefix) { output.append($0.baseAddress!.assumingMemoryBound(to: UInt8.self), count: 2) }
                 try link.seal(plaintext[offset..<end], appendingTo: &output)
                 offset = end
             } while offset < plaintext.endIndex

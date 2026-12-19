@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — Reverting the tiny sealing change made large-record speed steady again (CI passed, 625 tests). A check of which ways of copying data are fast found the reverted method was not itself slow, so new benchmark rows now time each copy method directly. Bluetooth fragment headers and small control messages are now built in one step instead of byte by byte, and the security tests are 275 lines shorter with every test kept. Not yet compiled; CI next.
+
 - 2026-12-19 · P2 — CI passed with 625 tests on round 17. The benchmark showed large encrypted records slowing by about a third, and swinging widely between runs, after a tiny change to how sealed data is copied, so that change is reverted; it was only ever worth a few billionths of a second per record. The new tests that pin the exact encrypted bytes stay.
 
 - 2026-12-19 · Q1 — Fixed six Mac problems found in review, none tried on a device yet: pairing now gives up after about two minutes and can be cancelled, and it no longer stops at an iPhone that isn't pairing; Disconnect gives the iPhone up to a second to hear goodbye; after the iPhone restarts its side, web traffic resumes within about 10 seconds instead of two minutes; a stale USB message no longer sticks in the menu; switching iPhones no longer wastes a reconnect attempt. One peer Wi-Fi energy question still needs devices.

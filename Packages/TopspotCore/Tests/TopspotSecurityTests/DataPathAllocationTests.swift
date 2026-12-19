@@ -15,45 +15,28 @@ import XCTest
 /// HMAC-SHA256), which first reproduced every vector in
 /// `NoiseTests.testMatchesIndependentImplementationVectors`. Large outputs are pinned by SHA-256.
 final class DataPathAllocationTests: XCTestCase {
-    /// Both ends of a transport from a fixed KK handshake with empty payloads.
-    private func fixedTransports(prologue: Data = Data("topspot-v1".utf8),
-                                 client: UInt8 = 1, gateway: UInt8 = 2,
-                                 clientEphemeral: UInt8 = 3, gatewayEphemeral: UInt8 = 4)
-        throws -> (client: NoiseTransport, gateway: NoiseTransport) {
-        var initiator = try NoiseKKHandshake(role: .initiator, localStatic: dataPathKey(client),
-                                             remoteStatic: dataPathKey(gateway).publicKey.rawRepresentation,
-                                             prologue: prologue, ephemeral: dataPathKey(clientEphemeral))
-        var responder = try NoiseKKHandshake(role: .responder, localStatic: dataPathKey(gateway),
-                                             remoteStatic: dataPathKey(client).publicKey.rawRepresentation,
-                                             prologue: prologue, ephemeral: dataPathKey(gatewayEphemeral))
-        _ = try responder.readFirst(try initiator.writeFirst())
-        let (reply, gatewayEnd) = try responder.writeSecond()
-        let (_, clientEnd) = try initiator.readSecond(reply)
-        return (clientEnd, gatewayEnd)
-    }
-
     /// Records from `SealedRecordCodec`: `[length:2][ciphertext][tag]`, counters 0, 1, 2 on one
     /// end and 0 on the other. The `pong` record equals `NoiseTests`' vector: the handshake
     /// payloads change the hash, not the transport keys.
     func testRecordsMatchReferenceBytes() throws {
-        let (client, gateway) = try fixedTransports()
+        let (client, gateway) = try fixedKKTransports()
         var sender = SealedRecordCodec(link: client)
         var receiver = SealedRecordCodec(link: gateway)
 
         let empty = try sender.encode(Data())
-        XCTAssertEqual(empty, dataPathHex("0010376629cec31bfc39a0f9b8eb634ff106"))
+        XCTAssertEqual(empty, hexData("0010376629cec31bfc39a0f9b8eb634ff106"))
         let alpha = try sender.encode(Data("alpha".utf8))
-        XCTAssertEqual(alpha, dataPathHex("0015c780e54b3cc98053db69b1cb25e493779831cf5d9b"))
+        XCTAssertEqual(alpha, hexData("0015c780e54b3cc98053db69b1cb25e493779831cf5d9b"))
         let block = try sender.encode(Data(repeating: 0x42, count: 300))
         XCTAssertEqual(block.count, 318)
-        XCTAssertEqual(block.prefix(24), dataPathHex("013c9a073c6f310805f17ea11d769ef0a624c4d27cfd8aa9"))
-        XCTAssertEqual(dataPathDigest(block), "9caf03fb26dd50ff84de2f9b37638280f5ad01e2ec46022c97643f29865bc8ab")
+        XCTAssertEqual(block.prefix(24), hexData("013c9a073c6f310805f17ea11d769ef0a624c4d27cfd8aa9"))
+        XCTAssertEqual(sha256Hex(block), "9caf03fb26dd50ff84de2f9b37638280f5ad01e2ec46022c97643f29865bc8ab")
         XCTAssertEqual(try receiver.decode(empty + alpha + block),
                        [Data(), Data("alpha".utf8), Data(repeating: 0x42, count: 300)])
 
         var answer = SealedRecordCodec(link: gateway)
         let pong = try answer.encode(Data("pong".utf8))
-        XCTAssertEqual(pong, dataPathHex("00146e4e30e27d255120700206e5382433346cd02fe7"))
+        XCTAssertEqual(pong, hexData("00146e4e30e27d255120700206e5382433346cd02fe7"))
         var clientReader = SealedRecordCodec(link: client)
         XCTAssertEqual(try clientReader.decode(pong), [Data("pong".utf8)])
 
@@ -65,18 +48,18 @@ final class DataPathAllocationTests: XCTestCase {
 
     /// `encode(_:appendingTo:)` appends after what the buffer holds and starts the record there.
     func testAppendingEncodeKeepsEarlierBytes() throws {
-        let (client, _) = try fixedTransports()
+        let (client, _) = try fixedKKTransports()
         var codec = SealedRecordCodec(link: client)
         var output = Data("kept".utf8)
         try codec.encode(Data(), appendingTo: &output)
         try codec.encode(Data("alpha".utf8), appendingTo: &output)
-        XCTAssertEqual(output, Data("kept".utf8) + dataPathHex("0010376629cec31bfc39a0f9b8eb634ff106")
-                       + dataPathHex("0015c780e54b3cc98053db69b1cb25e493779831cf5d9b"))
+        XCTAssertEqual(output, Data("kept".utf8) + hexData("0010376629cec31bfc39a0f9b8eb634ff106")
+                       + hexData("0015c780e54b3cc98053db69b1cb25e493779831cf5d9b"))
     }
 
     /// One send larger than a record: a full 65535-byte record (prefix ffff) and a 1016-byte one.
     func testMultiRecordSendMatchesReference() throws {
-        let (client, gateway) = try fixedTransports()
+        let (client, gateway) = try fixedKKTransports()
         var sender = SealedRecordCodec(link: client)
         var receiver = SealedRecordCodec(link: gateway)
         let maximum = SealedRecordCodec.maximumPlaintext
@@ -87,7 +70,7 @@ final class DataPathAllocationTests: XCTestCase {
         XCTAssertEqual(wire.prefix(2), Data([0xff, 0xff]))
         let second = wire.startIndex + 2 + 65_535
         XCTAssertEqual(wire[second..<(second + 2)], Data([0x03, 0xf8]))
-        XCTAssertEqual(dataPathDigest(wire), "58e6903d95d3036ac1938464ca669b18c963e986570d84704736a9b4bce6f7ab")
+        XCTAssertEqual(sha256Hex(wire), "58e6903d95d3036ac1938464ca669b18c963e986570d84704736a9b4bce6f7ab")
 
         var records: [Data] = []
         var offset = wire.startIndex
@@ -105,7 +88,7 @@ final class DataPathAllocationTests: XCTestCase {
     /// 512 records of 0 to 96 bytes: every record's counter is its position, so the digest of the
     /// whole stream changes if any nonce, prefix or tag placement does.
     func testCounterProgressionOverManyRecords() throws {
-        let (client, gateway) = try fixedTransports()
+        let (client, gateway) = try fixedKKTransports()
         var sender = SealedRecordCodec(link: client)
         var receiver = SealedRecordCodec(link: gateway)
         var stream = Data()
@@ -116,7 +99,7 @@ final class DataPathAllocationTests: XCTestCase {
             stream.append(try sender.encode(plaintext))
         }
         XCTAssertEqual(stream.count, 32_847)
-        XCTAssertEqual(dataPathDigest(stream), "2b3f50e707810b34b7e56a0c611f9c16539a86c62a1e856959df257ea4b2425e")
+        XCTAssertEqual(sha256Hex(stream), "2b3f50e707810b34b7e56a0c611f9c16539a86c62a1e856959df257ea4b2425e")
 
         // Opened in reads that cut records anywhere, including inside the length prefix.
         var opened: [Data] = []
@@ -132,20 +115,20 @@ final class DataPathAllocationTests: XCTestCase {
     /// A stream data link end to end with fixed identities and ephemerals: framed KK message 1 and
     /// 2, the key confirmation as record 0, then one record each way.
     func testStreamSessionTranscriptMatchesReference() throws {
-        let mac = DeviceIdentity(privateKey: dataPathKey(0x11))
-        let phone = DeviceIdentity(privateKey: dataPathKey(0x22))
+        let mac = DeviceIdentity(privateKey: repeatedKey(0x11))
+        let phone = DeviceIdentity(privateKey: repeatedKey(0x22))
         let session = Data(repeating: 0x5a, count: 32)
         var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: session,
-                                             transport: .usb, ephemeral: dataPathKey(0x44))
+                                             transport: .usb, ephemeral: repeatedKey(0x44))
         var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: session,
-                                              armed: .usb, ephemeral: dataPathKey(0x55))
+                                              armed: .usb, ephemeral: repeatedKey(0x55))
 
         let first = client.takeOutput()
-        XCTAssertEqual(first, dataPathHex("0030ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b8fb35f6a"
+        XCTAssertEqual(first, hexData("0030ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b8fb35f6a"
                                           + "0639a0f0130daa3ba0749377"))
         XCTAssertEqual(try gateway.receive(first), [])
         let reply = gateway.takeOutput()
-        XCTAssertEqual(reply, dataPathHex("003038ab664bd86f77d7e66bdd9ae0792913a94fd8b33a1260027e4b46c1f4884c67b92ab224"
+        XCTAssertEqual(reply, hexData("003038ab664bd86f77d7e66bdd9ae0792913a94fd8b33a1260027e4b46c1f4884c67b92ab224"
                                           + "f0fc1fc83570c2f5f76cd4f4"))
         XCTAssertEqual(try client.receive(reply), [])
         XCTAssertTrue(client.isEstablished)
@@ -153,34 +136,34 @@ final class DataPathAllocationTests: XCTestCase {
         try client.send(Data("hello gateway".utf8))
         let confirmationAndRecord = client.takeOutput()
         XCTAssertEqual(confirmationAndRecord,
-                       dataPathHex("0030c7ecdf82ae1de5f923ed8f33345c4add931a215feb843c5082c1801d5f40737b760f816dfb3e"
+                       hexData("0030c7ecdf82ae1de5f923ed8f33345c4add931a215feb843c5082c1801d5f40737b760f816dfb3e"
                                    + "5e2006af8082e739bb4e")
-                       + dataPathHex("001d5e5223a133746374624e2c04b552dc6e3f9bf034a18d7fe9a8dca39124"))
+                       + hexData("001d5e5223a133746374624e2c04b552dc6e3f9bf034a18d7fe9a8dca39124"))
         XCTAssertEqual(try gateway.receive(confirmationAndRecord), [Data("hello gateway".utf8)])
         XCTAssertTrue(gateway.isEstablished)
 
         try gateway.send(Data("hello client".utf8))
         let back = gateway.takeOutput()
-        XCTAssertEqual(back, dataPathHex("001cb37ad1e127ec81c5040f98dfa15aba17bcf4e80e9dd2a165e2321dd9"))
+        XCTAssertEqual(back, hexData("001cb37ad1e127ec81c5040f98dfa15aba17bcf4e80e9dd2a165e2321dd9"))
         XCTAssertEqual(try client.receive(back), [Data("hello client".utf8)])
     }
 
     /// The control envelope `[3][ciphertext][tag]`, built in one allocation, keeps its bytes; an
     /// oversized message is refused before sealing and spends no counter.
     func testControlEnvelopeMatchesReference() throws {
-        let mac = DeviceIdentity(privateKey: dataPathKey(0x21))
-        let phoneKey = dataPathKey(0x22)
+        let mac = DeviceIdentity(privateKey: repeatedKey(0x21))
+        let phoneKey = repeatedKey(0x22)
         var client = try SecureControlInitiator(identity: mac, peerPublicKey: phoneKey.publicKey.rawRepresentation,
-                                                ephemeral: dataPathKey(0x23))
+                                                ephemeral: repeatedKey(0x23))
         let start = try client.start()
-        XCTAssertEqual(start, dataPathHex("019a4503a98ab10fe8d354c9c42cbd0c9d7944f52e7d14d8ea59775e7dc9e3bf4b55cc2326"
+        XCTAssertEqual(start, hexData("019a4503a98ab10fe8d354c9c42cbd0c9d7944f52e7d14d8ea59775e7dc9e3bf4b55cc2326"
                                           + "01f3ef852ba22fa15a0255df"))
         var responder = try NoiseKKHandshake(role: .responder, localStatic: phoneKey, remoteStatic: mac.publicKey,
-                                             prologue: topspotPrologue, ephemeral: dataPathKey(0x24))
+                                             prologue: topspotPrologue, ephemeral: repeatedKey(0x24))
         _ = try responder.readFirst(start.dropFirst())
         let (second, gatewayEnd) = try responder.writeSecond()
         let reply = Data([2]) + second
-        XCTAssertEqual(reply, dataPathHex("0204bcd2e0d00f2cce5fe8f1c6c2fbec5c07fa56e3aa5c88a5689975d88b3fce05f212a40b"
+        XCTAssertEqual(reply, hexData("0204bcd2e0d00f2cce5fe8f1c6c2fbec5c07fa56e3aa5c88a5689975d88b3fce05f212a40b"
                                           + "b182e94d831359c888cb32bd"))
         XCTAssertNil(try client.receive(reply))
 
@@ -188,10 +171,10 @@ final class DataPathAllocationTests: XCTestCase {
             XCTAssertEqual($0 as? NoiseError, .messageTooLarge)
         }
         let grant = try client.seal(Data("grant".utf8))
-        XCTAssertEqual(grant, dataPathHex("038ca05cfd7d661c1cd7c63a7d4d486904b261ab83be"))
+        XCTAssertEqual(grant, hexData("038ca05cfd7d661c1cd7c63a7d4d486904b261ab83be"))
         XCTAssertEqual(grant.startIndex, 0)
         let grant2 = try client.seal(Data("grant2".utf8))
-        XCTAssertEqual(grant2, dataPathHex("03adcc2c15cfc4fa5daaa7474cfa8964fabdbd84d804a4"))
+        XCTAssertEqual(grant2, hexData("03adcc2c15cfc4fa5daaa7474cfa8964fabdbd84d804a4"))
 
         var gateway = gatewayEnd
         XCTAssertEqual(try gateway.open(grant.dropFirst()), Data("grant".utf8))
@@ -206,8 +189,8 @@ final class DataPathAllocationTests: XCTestCase {
     /// Control messages both ways with a random responder ephemeral: a tampered envelope fails
     /// and does not move the counter, so the genuine one still opens.
     func testControlRoundTripsAndRejectsTampering() throws {
-        let mac = DeviceIdentity(privateKey: dataPathKey(0x31))
-        let phone = DeviceIdentity(privateKey: dataPathKey(0x32))
+        let mac = DeviceIdentity(privateKey: repeatedKey(0x31))
+        let phone = DeviceIdentity(privateKey: repeatedKey(0x32))
         var client = try SecureControlInitiator(identity: mac, peerPublicKey: phone.publicKey)
         var gateway = SecureControlResponder(identity: phone, pairedPublicKeys: [mac.publicKey])
         guard case .reply(let reply) = try gateway.receive(try client.start()) else {
@@ -233,7 +216,7 @@ final class DataPathAllocationTests: XCTestCase {
     /// A record altered anywhere, or cut short, fails to open and leaves the receive counter where
     /// it was; once opened, the same record never opens again.
     func testTamperedRecordsFailWithoutAdvancingTheCounter() throws {
-        let (client, gateway) = try fixedTransports()
+        let (client, gateway) = try fixedKKTransports()
         var sender = client
         var receiver = gateway
         var last = Data()
@@ -257,7 +240,7 @@ final class DataPathAllocationTests: XCTestCase {
 
     /// The codec fails for good on a bad record, and refuses a declared length below the tag.
     func testCodecFailsClosedOnABadRecord() throws {
-        let (client, gateway) = try fixedTransports()
+        let (client, gateway) = try fixedKKTransports()
         var sender = SealedRecordCodec(link: client)
         var receiver = SealedRecordCodec(link: gateway)
         let first = try sender.encode(Data("first".utf8))
@@ -290,15 +273,15 @@ final class DataPathAllocationTests: XCTestCase {
         let key = SymmetricKey(data: Data((0..<32).map { UInt8($0) }))
         var fresh = CipherState(key: key)
         XCTAssertEqual(try fresh.encrypt(associated: Data(), plaintext: Data("first".utf8)),
-                       dataPathHex("7ed13042d9a817d4a9b9ffada55b61682a8d3073bf"))
+                       hexData("7ed13042d9a817d4a9b9ffada55b61682a8d3073bf"))
         XCTAssertEqual(try fresh.encrypt(associated: Data(), plaintext: Data("second".utf8)),
-                       dataPathHex("ec329030db4e17a8e667007638a7e47472c498ef4748"))
+                       hexData("ec329030db4e17a8e667007638a7e47472c498ef4748"))
         XCTAssertEqual(fresh.nonce, 2)
 
         var sender = CipherState(key: key, testingNonce: UInt64.max - 1)
         var output = Data([0xaa])
         try sender.encrypt(associated: Data(), plaintext: Data("last".utf8), appendingTo: &output)
-        let expected = Data([0xaa]) + dataPathHex("3c764971a7cb8e6f7742cea9bd6a627605b75a0f")
+        let expected = Data([0xaa]) + hexData("3c764971a7cb8e6f7742cea9bd6a627605b75a0f")
         XCTAssertEqual(output, expected)
         XCTAssertEqual(sender.nonce, UInt64.max)
         XCTAssertThrowsError(try sender.encrypt(associated: Data(), plaintext: Data("over".utf8), appendingTo: &output)) {
@@ -332,7 +315,7 @@ final class DataPathAllocationTests: XCTestCase {
                            handshakeHash: Data(repeating: 0, count: 32))
         }
         var single = SealedRecordCodec(link: link())
-        XCTAssertEqual(try single.encode(Data("last".utf8)), dataPathHex("00143c764971a7cb8e6f7742cea9bd6a627605b75a0f"))
+        XCTAssertEqual(try single.encode(Data("last".utf8)), hexData("00143c764971a7cb8e6f7742cea9bd6a627605b75a0f"))
 
         var double = SealedRecordCodec(link: link())
         var output = Data("kept".utf8)
@@ -345,24 +328,4 @@ final class DataPathAllocationTests: XCTestCase {
         }
         XCTAssertEqual(output, Data("kept".utf8))
     }
-}
-
-/// A fixed X25519 private key whose 32 raw bytes are all `byte`.
-private func dataPathKey(_ byte: UInt8) -> Curve25519.KeyAgreement.PrivateKey {
-    try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: byte, count: 32))
-}
-
-private func dataPathHex(_ string: String) -> Data {
-    var data = Data()
-    var index = string.startIndex
-    while index < string.endIndex {
-        let next = string.index(index, offsetBy: 2)
-        data.append(UInt8(string[index..<next], radix: 16)!)
-        index = next
-    }
-    return data
-}
-
-private func dataPathDigest(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
