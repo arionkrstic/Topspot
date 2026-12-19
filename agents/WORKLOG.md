@@ -679,3 +679,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: The foundation tip is 7e29f63 and retains the full inherited range, 104 commits ahead of main; no continuation branch or open fork pull request was found. The last recorded Linux run reports 740 passing tests at a01e036. This Linux workspace has no Swift, Xcode or XcodeGen; no fresh Swift or device tests were run here.
 - Blockers: Apple build and foreground relay have not been demonstrated. R10 wire behavior remains unchanged pending a decision.
 - Next: In a clean Mac checkout run `xcodegen generate --spec Topspot.yml`, then run unsigned `xcodebuild` for TopspotMac and TopspotPhone on macOS and generic iOS Simulator respectively. Keep signing and physical networking separate. If this records an incorrect state, revert this checkpoint on the continuation branch only.
+
+## 2026-12-19 · Q1.2 · Trust and evidence · feature/topspot-continuation · active
+- Work: Add a controlled HTTPS payload probe that cannot silently honor a local proxy exclusion, and separate transfer, path and egress proof in the trial record.
+- Evidence: Four independent Python fixture cases passed: matching SOCKS-hostname transfer, digest/redirect rejection, unavailable proxy, and invalid input. No actual radios or carrier were used.
+- Blockers: Physical demo and Apple build remain open; GitHub App write authorization is unavailable.
+- Next: After unsigned builds and explicit device authorization, run the W1 procedure and require independent path and carrier proof. Revert this evidence-only commit to roll back.

@@ -56,11 +56,11 @@ Pass criteria are copied from the procedure as of 2026-12-19. If the procedure h
 |---|---|---|---|---|
 | 1 | iPhone: Start, then Pair a Mac. Mac: Pair an iPhone…, then Codes match on both. | Same six-digit code on both screens. Confirm on both. Both list the other as paired. | (do not write the code) | |
 | 2 | Mac: Connect with mode Auto. | Menu passes Looking → Verifying → Bluetooth connected (No Internet yet) → Connecting → Connected using peer-to-peer Wi-Fi. | states seen, in order: | |
-| 3 | Mac: `curl --socks5-hostname 127.0.0.1:17890 -o /tmp/obj https://<controlled endpoint>/<known object>` | Download completes; SHA-256 matches the known digest. | size, time, digest match yes/no (no host, no URL) | |
-| 4 | Check path. | The iPhone's data link was accepted only after `PathClassifier` saw `awdl`/`llw`: the iPhone's Share diagnostics trace shows `dataLinkReady` for `peerWiFi` and no `pathObserved` refusal before it. The trace does not name the accepted interface, so add a temporary debug log line for it. Record the interface name, never addresses. | interface name: … ; debug log line removed afterwards: yes/no | |
+| 3 | Mac: run the procedure’s controlled HTTPS probe. | Probe exits 0 with HTTP 200 and an independently known object digest match. | size, time, digest match yes/no (no host, no URL) | |
+| 4 | Check path. | For this transfer the iPhone trace shows `pathAccepted` with `peerToPeer for peerWiFi` before `dataLinkReady` for `peerWiFi`, with no intervening link loss or path refusal. Corroborate the active connection’s peer route independently: an available interface alone does not pass. | ordered positive events: yes/no/unknown; independent evidence of the active peer route: method and result, or unknown (no raw logs or addresses) | |
 | 5 | Check egress. | The controlled endpoint logs a source address in the carrier's range, not the Mac's or a home network's. Do not commit the address. | in carrier range: yes / no / unknown (no address) | |
-| 6 | iPhone: turn cellular data off mid-download. | Transfer stops; it does not continue over Wi-Fi. Status reports no cellular. | | |
-| 7 | Mac: Disconnect. | Menu reads Not connected; `127.0.0.1:17890` refuses connections; Mac network settings unchanged (`scutil --nwi`, `netstat -rn` before and after). | before/after outputs identical: yes / no; if no, which kind of entry changed (no addresses) | |
+| 6 | While a separate long-lived controlled transfer is receiving bytes, turn cellular data off. | Active transfer stops; fresh probe fails; status reports no cellular. If transfer ended before toggle, the result is inconclusive. | | |
+| 7 | Mac: Disconnect. | Menu reads Not connected; `127.0.0.1:17890` refuses connections; Mac network settings unchanged (`scutil --nwi`, `netstat -rn` before and after). | same controlled probe now fails: yes / no; before/after outputs identical: yes / no; if no, which kind of entry changed (no addresses) | |
 | 8 | Negative: unpaired Mac or revoked pairing. | No data path; iPhone shows no client; Mac reports Pairing required. | which case was run: | |
 | 9 | Negative: Bluetooth off on the Mac before Connect. | No connection over Wi-Fi or USB is attempted; Mac reports Bluetooth is off. | | |
 
@@ -78,7 +78,7 @@ Known gaps from the procedure to observe, not assume:
 | Verdict | pass (all 9 steps pass) / fail (list steps) / incomplete (list steps not run and why) |
 | Blocker | |
 | Next experiment | |
-| Rollback | e.g. revoke the pairing on both devices, remove the temporary debug log line |
+| Rollback | e.g. revoke the pairing on both devices and restore the original cellular setting |
 
 ## Attached files
 

@@ -6,7 +6,7 @@
 - `I1.1 | iPhone and widget | feature/topspot-continuation | Topspot/iOS, Activity, Widgets Swift | source only | verify entry and restoration safety; compile | Apple compile outstanding`
 - `D1.11 | Session correctness | feature/topspot-continuation | session/gateway machines and drivers, focused soak tests | R10 documented | reproduce peer-closed BLE data and USB-only no-cable states | wire change awaits decision`
 - `B2.1 | Data transport | feature/topspot-continuation | BLE flow, Bluetooth and network adapters, focused tests and benchmark | prior Linux CI only | verify bounded queue, readiness and path classification | no radio evidence`
-- `Q1.2 | Trust and evidence | feature/topspot-continuation | security except BluetoothDataChannel, SOCKS5/DNS overrides, isolated evidence tools | source only | audit trust, privacy and acceptance checks | device trials not run`
+- `Q1.2 | Trust and evidence | feature/topspot-continuation | W1 evidence and fixtures | four probe fixtures passed | corroborate active peer route and carrier egress on the same transfer | physical build and devices needed`
 
 **Historical handoff:** Duet's former active claims are retired, not erased. These rows record inherited work, not current ownership.
 - `S1.1 | Claude | same branch | Packages/TopspotCore/Sources/TopspotSecurity/ | Noise KK control and data-link binding, SAS pairing; Linux CI only | pairing flow and ledger pass Linux CI; next compile KeychainDeviceStore on a Mac | no Apple SDK`

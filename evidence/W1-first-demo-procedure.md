@@ -21,13 +21,25 @@ Nothing below has been run. It is the exact procedure for the first Topspot demo
 |---|---|---|
 | 1 | iPhone: Start, then Pair a Mac. Mac: Pair an iPhone…, then Codes match on both. | Same six-digit code on both screens. Confirm on both. Both list the other as paired. |
 | 2 | Mac: Connect with mode Auto. | Menu passes Looking → Verifying → Bluetooth connected (No Internet yet) → Connecting → Connected using peer-to-peer Wi-Fi. |
-| 3 | Mac: `curl --socks5-hostname 127.0.0.1:17890 -o /tmp/obj https://<controlled endpoint>/<known object>` | Download completes; SHA-256 matches the known digest. |
-| 4 | Check path. | The iPhone's Share diagnostics trace shows `pathAccepted` `peerToPeer for peerWiFi` before `dataLinkReady` `peerWiFi`, and no `pathObserved` refusal before it ([LINKS.md](../docs/LINKS.md)). The trace records the path class, not the interface; if you also want the interface name, take it from a temporary debug log line. Record names, never addresses. |
+| 3 | Mac: run the [controlled HTTPS probe](#controlled-https-probe) with the known digest. | Probe exits 0: an HTTP 200 response with the expected nonempty object arrived via the Mac’s loopback proxy. |
+| 4 | Check path. | Require both the iPhone’s positive `pathAccepted` (`peerToPeer for peerWiFi`) before `dataLinkReady` for the same transfer **and independent corroboration that the active data connection used a peer interface**. An interface merely listed as available, an empty refusal list, or successful HTTPS is not corroboration. Follow [LINKS.md](../docs/LINKS.md) with infrastructure and USB excluded. If the selected route cannot be independently identified, record unknown; do not pass this step. Do not add or commit diagnostic logs. |
 | 5 | Check egress. | The controlled endpoint logs a source address in the carrier's range, not the Mac's or a home network's. Do not commit the address. |
-| 6 | iPhone: turn cellular data off mid-download. | Transfer stops; it does not continue over Wi-Fi. Status reports no cellular. |
+| 6 | Start a separate long-lived controlled HTTPS transfer through the same proxy, confirm bytes are still arriving, then turn cellular data off while it is in progress. | The transfer stops rather than completing over Wi-Fi, a fresh probe fails, and status reports no cellular. If the transfer finished before the toggle, mark inconclusive and repeat with a slower or longer object. |
 | 7 | Mac: Disconnect. | Menu reads Not connected; `127.0.0.1:17890` refuses connections; Mac network settings unchanged (`scutil --nwi`, `netstat -rn` before and after). |
 | 8 | Negative: unpaired Mac or revoked pairing. | No data path; iPhone shows no client; Mac reports Pairing required. |
 | 9 | Negative: Bluetooth off on the Mac before Connect. | No connection over Wi-Fi or USB is attempted; Mac reports Bluetooth is off. |
+
+## Controlled HTTPS probe
+
+Use a small (at most 8 MiB) static HTTPS object you control, with no login, redirect, sensitive URL parameters or expiring link. Obtain its expected SHA-256 **independently of the download being tested**. Both apps must already be connected. On the Mac:
+
+```sh
+python3 evidence/tools/w1_probe.py "$CONTROLLED_HTTPS_URL" "$KNOWN_SHA256"
+```
+
+The probe uses curl with its startup file disabled, no proxy exclusions, normal TLS verification, and hostname-mode SOCKS5 on the fixed loopback port. It does not follow redirects. Only a size and verdict are printed; it deletes its temporary object. A matching digest proves the app-specific transfer check only: it does not prove where the phone resolved DNS, which radio was used, or which network carried the request to the server. Confirm steps 4 and 5 independently for the **same** transfer. After disconnecting, rerun the same probe: it must fail. Retain no raw URL, address, payload or log in the result sheet.
+
+The tool itself can be exercised without a device: `python3 -B -m unittest discover -s evidence/tools -p 'test_w1_probe.py' -v` (Python 3, curl, openssl). These tests use a synthetic HTTPS/SOCKS listener on loopback, not Topspot or a carrier. They verify curl sends the test hostname over SOCKS despite a wildcard proxy exclusion, and reject a mismatched digest, a redirect and an unavailable proxy.
 
 ## Known gaps before this run
 
