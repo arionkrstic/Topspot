@@ -787,3 +787,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Four Xcode Swift XCTest cases using Network.framework passed on macOS, including strict TCP/UDP parameters, inherited policy, DNS fallback opt-out and REFUSED encoding. Final Apple app builds passed; no live carrier policy claim.
 - Blockers: No device carrier observation, DNS server identity or provider-billing evidence.
 - Next: Run swift test --package-path Packages/PassthroughCore --filter TopspotEgressPolicyTests on Mac. Then collect independent W1 observations only with authorization. Revert this policy commit to roll back.
+
+## 2026-12-19 · B2.1 · Data transport · feature/topspot-continuation · active
+- Work: Revalidate established peer paths on update and at app I/O boundaries. Stop once, discard held output and ignore stale callbacks on rejection. Adopted USB and ordinary close behavior remain independent. Network writes already handed to the system are outside the held-output guarantee.
+- Evidence: Eleven synthetic production-adapter cases passed. The exact integrated Linux core suite passed 745 tests with zero failures. Xcode 27.2 compiled final macOS, Simulator and generic iPhoneOS unsigned; all three packaged bundles passed product checks and loopback fixture passed again. No radio trial.
+- Blockers: Physical W1 and R10 timing are open. Signed-device installation and test settings need the owner.
+- Next: Resume from the checked continuation tip: follow evidence/W1-first-demo-procedure.md after signing and permission, record independently matched peer route and carrier egress, then measure R10. Revert this transport commit to roll back.

@@ -5,7 +5,7 @@
 - `W1.1 | Mac client | feature/topspot-continuation | Mac discovery and pairing removal | final unsigned Mac compiled; callback and store tests passed | signed fresh pairing and removal check | owner authorization needed`
 - `I1.1 | iPhone and widget | feature/topspot-continuation | iOS pairing and consent | final simulator and device-SDK compile; production helper fixtures passed | signed mutual pairing and revocation trial | owner authorization needed`
 - `D1.11 | Session correctness | feature/topspot-continuation | session evidence and tests | reproduced two 11-second simulated divergences; one 30-second in-memory watchdog result | bounded after-W1 trials | wire decision deferred`
-- `B2.1 | Data transport | feature/topspot-continuation | BLE pump and path classifier | two focused pump tests passed | verify bounded real BLE forwarding after W1 | no radio or performance claim`
+- `B2.1 | Data transport | feature/topspot-continuation | Apple transport, BLE tests and path policy | eleven callback simulations, 745 integrated Linux tests and final Apple compiles verified | capture the active radio route in signed W1 | physical phone approval required`
 - `Q1.2 | Trust and evidence | feature/topspot-continuation | SOCKS/DNS policy and W1 evidence | four focused macOS tests passed | corroborate actual carrier and no fallback during signed W1 | live egress not tested`
 
 **Historical handoff:** Duet's former active claims are retired, not erased. These rows record inherited work, not current ownership.

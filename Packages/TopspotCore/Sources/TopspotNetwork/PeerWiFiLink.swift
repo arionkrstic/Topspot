@@ -135,6 +135,7 @@ public final class SecureConnection {
     private var session: SecureStreamSession
     private let queue: DispatchQueue
     private var announcedReady = false
+    private var stopped = false
     private let expected: TransportKind
     private let readyTimeout: TimeInterval?
     private let clock: () -> TimeInterval
@@ -165,7 +166,7 @@ public final class SecureConnection {
     }
 
     /// Ready for records, as reported by `.ready`.
-    public var isReady: Bool { session.isEstablished }
+    public var isReady: Bool { !stopped && session.isEstablished }
 
     /// T1.4: the path class the path check accepted, nil before `.ready` (and always nil for
     /// `adoptOpenConnection()`, which has no path to classify). A class only, never an
@@ -173,9 +174,17 @@ public final class SecureConnection {
     public private(set) var acceptedPath: ObservedPath?
 
     public func start() {
+        guard !stopped else { return }
         armDeadline()
         connection.stateUpdateHandler = { [weak self] state in
             if case .ready = state { self?.pathReady() } else { self?.stateChanged(state) }
+        }
+        if expected == .peerWiFi {
+            connection.pathUpdateHandler = { [weak self] path in
+                // Before the first .ready, the path may still be forming.
+                guard let self, self.acceptedPath != nil else { return }
+                _ = self.acceptPath(path)
+            }
         }
         connection.start(queue: queue)
     }
@@ -184,6 +193,7 @@ public final class SecureConnection {
     /// such as the Mac's usbmuxd socket (`USBMux.connect`). Authentication still comes
     /// from the bound handshake.
     public func adoptOpenConnection() {
+        guard !stopped else { return }
         armDeadline()
         connection.stateUpdateHandler = { [weak self] state in self?.stateChanged(state) }
         flush()
@@ -191,6 +201,7 @@ public final class SecureConnection {
     }
 
     public func send(_ bytes: Data) {
+        guard mayUseCurrentPath() else { return }
         do {
             try session.send(bytes)
         } catch {
@@ -201,19 +212,14 @@ public final class SecureConnection {
     }
 
     public func close(_ error: Error? = nil) {
-        // Sends held behind a write reach the connection before it ends, as each did unbatched.
-        // Only app sends are ever held, so a rejected path still gets no handshake.
+        guard !stopped else { return }
+        // Preserve ordinary close's drain, provided the current path is still allowed.
         if waiting.sends > 0 { flush() }
-        connection.cancel()
-        ended(error)
+        finish(.closed(error), stopping: connection.cancel)
     }
 
     /// Ends the connection without reporting an event: for an attempt the caller gave up.
-    public func cancel() {
-        disarmDeadline()
-        onEvent = nil
-        connection.cancel()
-    }
+    public func cancel() { finish(nil, stopping: connection.cancel) }
 
     private func armDeadline() {
         guard !session.isEstablished, !session.hasFailed, deadlineTimer == nil else { return }
@@ -231,7 +237,7 @@ public final class SecureConnection {
 
     private func deadlinePassed() {
         deadlineTimer = nil
-        guard !session.isEstablished, !session.hasFailed else { return }
+        guard !stopped, !session.isEstablished, !session.hasFailed else { return }
         do {
             try session.enforceDeadline(now: clock())
         } catch {
@@ -245,42 +251,72 @@ public final class SecureConnection {
     private func stateChanged(_ state: NWConnection.State) {
         switch state {
         case .failed(let error): close(error)
-        case .cancelled: ended(nil)
+        case .cancelled: finish(.closed(nil))
         default: break
         }
     }
 
-    private func ended(_ error: Error?) {
+    /// Mark the connection stopped before the owner or the stack can call back into it.
+    private func finish(_ event: PeerWiFiLinkEvent?, stopping: () -> Void = {}) {
+        guard !stopped else { return }
+        stopped = true
         disarmDeadline()
-        onEvent?(.closed(error))
+        connection.stateUpdateHandler = nil
+        connection.pathUpdateHandler = nil
+        waiting = (0, 0)
+        _ = session.takeOutput()
+        let report = onEvent
         onEvent = nil
+        stopping()
+        if let event { report?(event) }
     }
 
-    /// Every connected path is classified before the handshake starts.
+    /// Start I/O once; a later .ready still rechecks the path without rearming reads.
     private func pathReady() {
-        let path = connection.currentPath
-        let names = path?.availableInterfaces.map(\.name) ?? []
-        let endpoints = [path?.localEndpoint, path?.remoteEndpoint]
-        let observed = PathClassifier.classify(interfaceNames: names, addresses: endpoints.compactMap(Self.ipv4),
-                                               scopedInterfaceNames: endpoints.compactMap(Self.scope))
-        guard PathClassifier.accepts(observed, for: expected) else {
-            onEvent?(.pathRejected(observed))
-            close()
-            return
-        }
-        acceptedPath = observed
+        let first = acceptedPath == nil
+        guard acceptPath(connection.currentPath), first else { return }
         flush()
         receive()
     }
 
+    /// A path update callback can be queued behind an app send or a Network.framework
+    /// completion. Check the actual current peer path at I/O boundaries as well.
+    private func mayUseCurrentPath() -> Bool {
+        guard !stopped else { return false }
+        // USB (including adopted usbmuxd) retains its initial path rules.
+        return expected != .peerWiFi || acceptedPath == nil || acceptPath(connection.currentPath)
+    }
+
+    private func acceptPath(_ path: NWPath?) -> Bool {
+        guard !stopped else { return false }
+        let observed: ObservedPath
+        if expected == .peerWiFi, path?.status != .satisfied {
+            observed = .unknown
+        } else {
+            let names = path?.availableInterfaces.map(\.name) ?? []
+            let endpoints = [path?.localEndpoint, path?.remoteEndpoint]
+            observed = PathClassifier.classify(interfaceNames: names, addresses: endpoints.compactMap(Self.ipv4),
+                                               scopedInterfaceNames: endpoints.compactMap(Self.scope))
+        }
+        guard PathClassifier.accepts(observed, for: expected) else {
+            // Not ordinary close(): discard the held write instead of submitting it here.
+            acceptedPath = nil
+            finish(.pathRejected(observed), stopping: connection.forceCancel)
+            return false
+        }
+        acceptedPath = observed
+        return true
+    }
+
     /// Hands everything the session has sealed to the connection in one write, in order.
     private func flush() {
+        guard !stopped else { return }
         waiting = (0, 0)
         let bytes = session.takeOutput()
-        guard !bytes.isEmpty else { return }
+        guard !bytes.isEmpty, mayUseCurrentPath() else { return }
         writesInFlight += 1
         connection.send(content: bytes, completion: .contentProcessed { [weak self] error in
-            guard let self else { return }
+            guard let self, !self.stopped else { return }
             self.writesInFlight -= 1
             if let error { return self.close(error) }
             if self.writesInFlight == 0, self.waiting.sends > 0 { self.flush() }
@@ -293,9 +329,10 @@ public final class SecureConnection {
     /// one per segment. Each length prefix still reaches the session in the read that completes
     /// it, so an oversized or short frame fails as soon as before.
     private func receive() {
+        guard mayUseCurrentPath() else { return }
         let minimum = frameLeft > 0 ? frameLeft : (splitLength == nil ? 2 : 1)
         connection.receive(minimumIncompleteLength: minimum, maximumLength: 64 * 1024) { [weak self] data, _, complete, error in
-            guard let self else { return }
+            guard let self, self.mayUseCurrentPath() else { return }
             if let data, !data.isEmpty {
                 self.track(data)
                 do {
@@ -303,6 +340,7 @@ public final class SecureConnection {
                     let records = try self.session.receive(data, now: self.clock())
                     // The initiator's key confirmation is written here, ahead of all it sends after `.ready`.
                     self.flush()
+                    guard !self.stopped else { return }
                     if self.session.isEstablished, !self.announcedReady {
                         self.announcedReady = true
                         self.disarmDeadline()
