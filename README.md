@@ -17,12 +17,12 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | P0 | Done | Fork and handoff | Unchanged baseline, initial source map, rules and roadmap. |
 | A1 | Active | Baseline and licensing | Reproducible comparison or explicit build blockers, approved target graph. |
 | L1 | Active | Supported iOS runtime | Choose a legitimate execution host before investing in lock recovery. |
-| N1 | Queued | Topspot-only build | No Personal Hotspot dependency with default or stale preferences. |
+| N1 | Active | Topspot-only build | No Personal Hotspot dependency with default or stale preferences. |
 | T1 | Queued | Measurement harness | Redacted timeline distinguishes path, process and data stalls. |
 | S1 | Active | Trust boundary | Unpaired or revoked devices cannot use or resume the relay. |
 | W1 | Active | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
 | W2 | Queued | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
-| P1 | Queued | Pocket Mode | Explicit foreground fallback restores display state safely. |
+| P1 | Active | Pocket Mode | Explicit foreground fallback restores display state safely. |
 | B1 | Active | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
 | B2 | Active | Bluetooth forwarding | Real application bytes cross BLE with Wi-Fi and cable unavailable. |
 | M1 | Queued | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
@@ -132,6 +132,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · N1 — Added a separate Topspot Xcode project with Mac and iPhone apps that link only Topspot code: Bluetooth control, pairing with code confirmation, encrypted links and status. Not yet compiled; app traffic not forwarded yet.
+
+- 2026-12-19 · P1 — Added an explicit Pocket Mode screen with an unlocked warning and brightness and idle restoration. Not yet compiled or measured.
 
 - 2026-12-19 · I1 — Added shared status wording that never presents Bluetooth control as Internet, and fixed-length pairing messages for the control channel. Stream links and adapters passed CI earlier (127 tests, 0 failures).
 

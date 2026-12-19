@@ -1,0 +1,320 @@
+import Combine
+import Foundation
+import Network
+import TopspotBluetooth
+import TopspotCore
+import TopspotNetwork
+import TopspotSecurity
+
+/// The Mac side of Topspot: Bluetooth control, pairing and data links, driven by
+/// `SessionDriver`. Everything runs on the main queue; control traffic is small.
+///
+/// Status: not yet compiled on an Apple SDK. The loopback SOCKS proxy that would carry
+/// application traffic over the established data link is not wired yet (W1.2).
+final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdapter, WakeScheduler {
+    @Published private(set) var status: SessionStatus = .stopped
+    @Published private(set) var mode: DataMode = .auto
+    @Published private(set) var pairedPhones: [PeerID] = []
+    @Published var selectedPhone: PeerID?
+    @Published private(set) var pairingCode: String?
+    @Published private(set) var pairingMessage: String?
+
+    private let store: DeviceStore
+    private let identity: DeviceIdentity
+    private let central = ControlCentral(queue: .main)
+    private let listener = PeerWiFiListener(queue: .main)
+    private var driver: SessionDriver<SystemRandomSource>!
+    private var secure: SecureControlInitiator?
+    private var gatewayDevice: UUID?
+    private var dataLinks: [TransportKind: SecureConnection] = [:]
+    private var bleData: SecureStreamSession?
+    private var pairing: (initiator: PairingInitiator, confirmation: PairingConfirmation?)?
+    private var pairingMode = false
+
+    init(store: DeviceStore = KeychainDeviceStore(service: (Bundle.main.bundleIdentifier ?? "topspot") + ".keys")) {
+        self.store = store
+        identity = (try? store.identity()) ?? DeviceIdentity()
+        let peers = (try? store.pairedPeers()) ?? []
+        pairedPhones = Array(peers).sorted { $0.raw < $1.raw }
+        selectedPhone = pairedPhones.first
+        let machine = SessionMachine(pairedPeers: peers, localTransports: [.bluetooth, .peerWiFi, .usb])
+        driver = SessionDriver(machine: machine, control: self, data: self, scheduler: self,
+                               clock: { ProcessInfo.processInfo.systemUptime })
+        driver.onStatus = { [weak self] in self?.status = $0 }
+        wireCentral()
+    }
+
+    // MARK: User actions
+
+    func connect() {
+        guard let phone = selectedPhone else { return }
+        driver.post(.userConnect(phone))
+    }
+
+    func disconnect() { driver.post(.userDisconnect) }
+
+    func select(_ newMode: DataMode) {
+        mode = newMode
+        driver.post(.userSelectMode(newMode))
+    }
+
+    /// Starts pairing with a nearby iPhone that has its pairing window open.
+    func startPairing() {
+        driver.post(.userDisconnect)
+        pairingMode = true
+        pairingMessage = "Open Topspot on your iPhone and tap Pair a Mac."
+        central.startScanning()
+    }
+
+    func answerPairingCode(matches: Bool) {
+        guard var current = pairing, var confirmation = current.confirmation else { return }
+        let actions = confirmation.userAnswered(codesMatch: matches, now: ProcessInfo.processInfo.systemUptime)
+        current.confirmation = confirmation
+        pairing = current
+        perform(actions)
+    }
+
+    func revoke(_ phone: PeerID) {
+        try? store.revoke(phone)
+        pairedPhones.removeAll { $0 == phone }
+        if selectedPhone == phone { selectedPhone = pairedPhones.first }
+    }
+
+    // MARK: Bluetooth
+
+    private func wireCentral() {
+        central.onAvailability = { [weak self] in self?.driver.post(.bluetoothChanged($0)) }
+        central.onDiscovered = { [weak self] device in
+            guard let self, self.gatewayDevice == nil else { return }
+            // Identity is proven by Noise (or pairing), never by the advertisement.
+            self.gatewayDevice = device
+            self.central.stopScanning()
+            self.central.connect(device)
+        }
+        central.onLinkReady = { [weak self] _ in
+            guard let self else { return }
+            if self.pairingMode {
+                self.beginPairingExchange()
+            } else if let phone = self.selectedPhone {
+                self.driver.post(.controlConnected(phone))
+            }
+        }
+        central.onLinkLost = { [weak self] _, _ in
+            guard let self else { return }
+            self.gatewayDevice = nil
+            self.secure = nil
+            self.bleData = nil
+            if self.pairingMode { self.endPairing("The iPhone went out of range.") }
+            self.driver.post(.controlLost)
+        }
+        central.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
+        central.onProtocolError = { [weak self] _ in self?.central.disconnect() }
+    }
+
+    private func received(_ bytes: Data, on channel: BLEChannel) {
+        if channel == .data {
+            receivedBluetoothData(bytes)
+            return
+        }
+        if PairingMessage.isPairing(bytes) {
+            receivedPairing(bytes)
+            return
+        }
+        guard var link = secure, let phone = selectedPhone else { return }
+        let wasEstablished = link.isEstablished
+        do {
+            let plaintext = try link.receive(bytes)
+            secure = link
+            if !wasEstablished && link.isEstablished {
+                driver.post(.peerAuthenticated(phone))
+            } else if let plaintext {
+                driver.receiveControl(plaintext)
+            }
+        } catch {
+            secure = nil
+            driver.post(wasEstablished ? .controlLost : .peerAuthenticationFailed(phone))
+            central.disconnect()
+        }
+    }
+
+    // MARK: ControlLinkAdapter
+
+    func connectControl(to peer: PeerID) {
+        gatewayDevice = nil
+        central.startScanning()
+    }
+
+    func authenticate(_ peer: PeerID) {
+        guard let key = try? store.publicKey(for: peer),
+              var link = try? SecureControlInitiator(identity: identity, peerPublicKey: key),
+              let first = try? link.start() else {
+            driver.post(.peerAuthenticationFailed(peer))
+            return
+        }
+        secure = link
+        _ = try? central.send(first, on: .control)
+    }
+
+    func disconnectControl() {
+        secure = nil
+        central.disconnect()
+        gatewayDevice = nil
+    }
+
+    func sendControl(_ bytes: Data) -> Bool {
+        guard var link = secure, let sealed = try? link.seal(bytes) else { return false }
+        secure = link
+        return (try? central.send(sealed, on: .control)) ?? false
+    }
+
+    // MARK: DataPathAdapter
+
+    func openData(_ kind: TransportKind) {
+        guard let sessionHash = secure?.sessionHash, let phone = selectedPhone,
+              let key = try? store.publicKey(for: phone) else {
+            driver.post(.dataFailed(kind))
+            return
+        }
+        switch kind {
+        case .peerWiFi:
+            listener.onConnection = { [weak self] connection in
+                guard let self, self.dataLinks[.peerWiFi] == nil,
+                      let session = try? SecureStreamSession(initiator: self.identity, gatewayKey: key,
+                                                             sessionHash: sessionHash, transport: .peerWiFi) else {
+                    connection.cancel()
+                    return
+                }
+                let link = SecureConnection(connection: connection, session: session, queue: .main)
+                self.dataLinks[.peerWiFi] = link
+                link.onEvent = { [weak self] event in self?.dataEvent(event, kind: .peerWiFi) }
+                link.start()
+            }
+            do { try listener.start(sessionHash: sessionHash) } catch { driver.post(.dataFailed(.peerWiFi)) }
+        case .bluetooth:
+            guard var session = try? SecureStreamSession(initiator: identity, gatewayKey: key,
+                                                         sessionHash: sessionHash, transport: .bluetooth) else {
+                driver.post(.dataFailed(.bluetooth))
+                return
+            }
+            _ = try? central.send(session.takeOutput(), on: .data)
+            bleData = session
+        case .usb:
+            // Needs the usbmuxd device ID from the inherited USBMuxWatcher, which lives in
+            // PhoneTransport and still pulls iroh through its package (N1). Reported honestly.
+            driver.post(.dataFailed(.usb))
+        }
+    }
+
+    func closeData(_ kind: TransportKind) {
+        switch kind {
+        case .peerWiFi:
+            listener.stop()
+            dataLinks.removeValue(forKey: .peerWiFi)?.close()
+        case .bluetooth:
+            bleData = nil
+        case .usb:
+            dataLinks.removeValue(forKey: .usb)?.close()
+        }
+    }
+
+    private func dataEvent(_ event: PeerWiFiLinkEvent, kind: TransportKind) {
+        switch event {
+        case .ready:
+            driver.post(.dataReady(kind))
+        case .pathRejected, .closed:
+            if dataLinks.removeValue(forKey: kind) != nil { driver.post(.dataFailed(kind)) }
+        case .data:
+            break  // Proxy payload: wired with the loopback SOCKS front end (W1.2).
+        }
+    }
+
+    private func receivedBluetoothData(_ bytes: Data) {
+        guard var session = bleData else { return }
+        do {
+            let wasEstablished = session.isEstablished
+            _ = try session.receive(bytes)
+            let output = session.takeOutput()
+            if !output.isEmpty { _ = try? central.send(output, on: .data) }
+            bleData = session
+            if !wasEstablished && session.isEstablished { driver.post(.dataReady(.bluetooth)) }
+        } catch {
+            bleData = nil
+            driver.post(.dataFailed(.bluetooth))
+        }
+    }
+
+    // MARK: WakeScheduler
+
+    func schedule(at time: TimeInterval, _ fire: @escaping () -> Void) {
+        let delay = max(0, time - ProcessInfo.processInfo.systemUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fire)
+    }
+
+    // MARK: Pairing
+
+    private func beginPairingExchange() {
+        var initiator = PairingInitiator(localStatic: identity.privateKey)
+        guard let commitment = try? initiator.commit() else { return endPairing("Pairing could not start.") }
+        pairing = (initiator, nil)
+        _ = try? central.send(PairingMessage.commit(commitment).encoded(), on: .control)
+    }
+
+    private func receivedPairing(_ bytes: Data) {
+        guard pairingMode, var current = pairing, let message = try? PairingMessage(decoding: bytes) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        switch message {
+        case .offer(let offer):
+            guard current.confirmation == nil, let result = try? current.initiator.reveal(after: offer) else {
+                return endPairing("Pairing failed.")
+            }
+            let (reveal, outcome) = result
+            current.confirmation = PairingConfirmation(outcome: outcome, now: now)
+            pairing = current
+            pairingCode = outcome.code
+            pairingMessage = "Check that your iPhone shows the same code."
+            _ = try? central.send(PairingMessage.reveal(reveal).encoded(), on: .control)
+        case .confirm(let tag):
+            guard var confirmation = current.confirmation else { return }
+            let actions = confirmation.receivedPeerConfirmation(tag, now: now)
+            current.confirmation = confirmation
+            pairing = current
+            perform(actions)
+        case .abort:
+            endPairing("Pairing was cancelled on the iPhone.")
+        case .commit, .reveal:
+            endPairing("Pairing failed.")
+        }
+    }
+
+    private func perform(_ actions: [PairingConfirmation.Action]) {
+        for action in actions {
+            switch action {
+            case .sendConfirmation(let tag):
+                _ = try? central.send(PairingMessage.confirm(tag).encoded(), on: .control)
+            case .store(let remoteStatic):
+                try? store.addPaired(publicKey: remoteStatic)
+                let peer = DeviceIdentity.peerID(for: remoteStatic)
+                if !pairedPhones.contains(peer) { pairedPhones.append(peer) }
+                selectedPhone = peer
+                driver = SessionDriver(machine: SessionMachine(pairedPeers: Set(pairedPhones),
+                                                               localTransports: [.bluetooth, .peerWiFi, .usb]),
+                                       control: self, data: self, scheduler: self,
+                                       clock: { ProcessInfo.processInfo.systemUptime })
+                driver.onStatus = { [weak self] in self?.status = $0 }
+                endPairing("Paired.")
+            case .abort:
+                _ = try? central.send(PairingMessage.abort.encoded(), on: .control)
+                endPairing("Pairing failed. Nothing was saved.")
+            }
+        }
+    }
+
+    private func endPairing(_ message: String) {
+        pairingMode = false
+        pairing = nil
+        pairingCode = nil
+        pairingMessage = message
+        central.disconnect()
+        gatewayDevice = nil
+    }
+}

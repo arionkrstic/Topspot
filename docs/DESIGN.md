@@ -98,3 +98,11 @@ Track original routes, DNS, proxies and exclusions before mutation. Exclude the 
 **What Topspot adds around it.** A `ByteStream` adapter over `SealedRecordCodec` so the mux runs inside the data-link Noise transport (D08); resume allowed only on a link bound to the same control session; the resume exchange triggered by an accepted proposal over BLE control; and a version bump for any wire change. UDP datagrams are not retained across a switch.
 
 **Open questions for M1.** The mux uses no per-frame sequence numbers, so duplicate suppression relies on the byte counts; resend memory larger than one window ends the mux; and `Mux` depends on `os` logging and Network types, so its tests need an Apple toolchain. Validate with the byte-exact transfer tests in ROADMAP section 4 before claiming continuity.
+
+## D10 · Separate Topspot Xcode project · 2026-12-19
+
+**Decision.** Topspot apps are defined in `Topspot.yml` (XcodeGen) and generate `Topspot.xcodeproj`, leaving the inherited `project.yml` and its Passthrough targets untouched for comparison. `TopspotMac` (menu bar app, sandboxed with Bluetooth and network client/server entitlements) and `TopspotPhone` (iPhone gateway) link only the Topspot package products, so no iroh, OpenVPN, WireGuard, shell, screen, clipboard or hotspot code enters either app. `Config/Topspot.xcconfig` sets a placeholder `TOPSPOT_ID`; signing goes in the gitignored `Config/TopspotSigning.xcconfig`.
+
+**Consequences.** The inherited SOCKS5 server, mux and usbmuxd client live in `PassthroughCore`/`PhoneTransport`, whose package declares iroh-ffi for every product. Until that package is split, or the needed files are moved with attribution into a Topspot target, the apps establish authenticated control and data links but do not yet proxy application traffic, and the Mac cannot open the USB path. The iPhone declares only the `bluetooth-peripheral` background mode, for the BLE control link CoreBluetooth documents; it claims nothing about locked Wi-Fi data (W2).
+
+**Pocket Mode** (`Topspot/iOS/PocketModeView.swift`) follows D06: warning every time, black and minimum brightness, idle timer disabled only while shown, exit by a 1.5 s hold or accessibility action, restore on exit, backgrounding, serious thermal state or battery under 10 % unplugged.

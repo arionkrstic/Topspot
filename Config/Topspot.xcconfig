@@ -1,0 +1,6 @@
+// Reverse-DNS base for Topspot's bundle IDs and Keychain service. The placeholder
+// below builds unsigned; override it and DEVELOPMENT_TEAM in TopspotSigning.xcconfig
+// (gitignored; copy TopspotSigning.xcconfig.example). Never commit signing identities.
+TOPSPOT_ID = org.example.topspot
+
+#include? "TopspotSigning.xcconfig"

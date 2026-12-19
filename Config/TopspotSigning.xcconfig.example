@@ -1,0 +1,4 @@
+// Copy to Config/TopspotSigning.xcconfig (gitignored) and fill in locally.
+// A free Personal Team works for on-device development builds; profiles expire after 7 days.
+// TOPSPOT_ID = com.yourname.topspot
+// DEVELOPMENT_TEAM = ABCDE12345

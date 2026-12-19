@@ -133,3 +133,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: StatusPresentationTests (2) and PairingMessageTests (3) added; CI in the next record.
 - Blockers: none new.
 - Next: Topspot Xcode spec and app sources wiring these pieces (Apple-only, uncompiled).
+
+## 2026-12-19 · N1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added Topspot.yml, a separate XcodeGen project with TopspotMac and TopspotPhone targets that link only the Topspot package products (D10), Config/Topspot.xcconfig with a placeholder bundle ID and a gitignored signing override, and app sources: the Mac menu bar client (ClientController wires ControlCentral, SessionDriver, the encrypted control channel, SAS pairing with code confirmation, the peer Wi-Fi listener and BLE data; MenuView shows StatusPresentation, mode picker, pairing, connect and disconnect, quit) and the iPhone gateway (GatewayController wires ControlPeripheral, GatewayMachine, pairing window, cellular monitor, peer Wi-Fi dialer, USB loopback listener and BLE data; GatewayView with start, stop, pairing, revocation). Added GatewayMachine.clientPaired so a new pairing takes effect without a restart. The Mac's USB path reports failure until the usbmuxd client is available without iroh, and neither app forwards application traffic yet; both are logged as N1/W1.2 gaps.
+- Evidence: Topspot.yml parses as YAML (python yaml.safe_load). App code is NOT compiled: no Xcode or xcodegen here. GatewayMachineTests gained a clientPaired test; Linux CI result in the next record.
+- Blockers: Apple toolchain for every app file; splitting PassthroughCore's package so SOCKS5, Mux and USBMux can be linked without iroh.
+- Next: Confirm CI. Then split out the inherited SOCKS5/Mux/USBMux dependency or move those files with attribution, and wire the data link records into the mux.
+
+## 2026-12-19 · P1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Added PocketModeView and its warning sheet to the iPhone app as an explicit foreground fallback: warning every time, pure black, minimum brightness, idle timer override only while shown, 1.5 s hold or accessibility action to exit, restoration on exit, backgrounding, serious thermal state or low battery. It is never entered automatically.
+- Evidence: Not compiled; no brightness, crash-recovery or energy measurement.
+- Blockers: Apple toolchain and a device for P1.2.
+- Next: Device check of restoration paths and energy versus genuine lock.

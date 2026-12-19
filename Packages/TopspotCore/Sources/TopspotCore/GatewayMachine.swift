@@ -9,6 +9,8 @@ public enum GatewayEvent: Equatable, Sendable {
     /// The session layer proved this client holds a pairing (S1).
     case clientAuthenticated(PeerID)
     case clientRevoked(PeerID)
+    /// A pairing completed on this gateway (both users confirmed the code).
+    case clientPaired(PeerID)
     case received(ControlMessage)
     case localTransportsChanged(Set<TransportKind>)
     case usbAttachment(Bool)
@@ -125,6 +127,9 @@ public struct GatewayMachine: Sendable {
             controlUp = false
             client = nil
             return effects
+        case .clientPaired(let peer):
+            pairedClients.insert(peer)
+            return []
         case .received(let message):
             return received(message)
         case .localTransportsChanged(let transports):

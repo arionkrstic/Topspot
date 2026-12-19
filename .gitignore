@@ -31,3 +31,7 @@ build-device/
 
 # Spikes generate their own Xcode projects
 Spikes/*/*.xcodeproj/
+
+# Topspot: generated project and personal signing
+Topspot.xcodeproj/
+Config/TopspotSigning.xcconfig

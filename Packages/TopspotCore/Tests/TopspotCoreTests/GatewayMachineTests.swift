@@ -144,6 +144,16 @@ final class GatewayMachineTests: XCTestCase {
         XCTAssertEqual(gateway.status, .clientConnected(mac))
     }
 
+    func testNewlyPairedClientCanAuthenticate() {
+        var gateway = GatewayMachine(pairedClients: [], localTransports: [.peerWiFi])
+        _ = gateway.handle(.userStart, now: 0)
+        _ = gateway.handle(.controlConnected, now: 0)
+        XCTAssertEqual(gateway.handle(.clientAuthenticated(mac), now: 0), [])
+        _ = gateway.handle(.clientPaired(mac), now: 1)
+        XCTAssertFalse(gateway.handle(.clientAuthenticated(mac), now: 1).isEmpty)
+        XCTAssertEqual(gateway.client, mac)
+    }
+
     func testControlWhenStoppedIsRefused() {
         var gateway = GatewayMachine(pairedClients: [mac], localTransports: [.peerWiFi])
         XCTAssertEqual(gateway.handle(.controlConnected, now: 0), [.disconnectControl])

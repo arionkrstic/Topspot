@@ -1,0 +1,103 @@
+# Topspot's own Xcode project, separate from the inherited Passthrough project.yml.
+# Generate with: xcodegen generate --spec Topspot.yml   (creates Topspot.xcodeproj)
+# Links only the Topspot packages: no iroh, VPN engines, shell, screen or hotspot code.
+name: Topspot
+options:
+  bundleIdPrefix: $(TOPSPOT_ID)
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Topspot.xcconfig
+  Release: Config/Topspot.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    SWIFT_STRICT_CONCURRENCY: minimal
+packages:
+  TopspotCore:
+    path: Packages/TopspotCore
+
+targets:
+  TopspotMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: Topspot/macOS
+    dependencies:
+      - package: TopspotCore
+        product: TopspotCore
+      - package: TopspotCore
+        product: TopspotSecurity
+      - package: TopspotCore
+        product: TopspotBluetooth
+      - package: TopspotCore
+        product: TopspotNetwork
+    info:
+      path: Topspot/macOS/Info.plist
+      properties:
+        CFBundleDisplayName: Topspot
+        LSUIElement: true
+        NSBluetoothAlwaysUsageDescription: Topspot uses Bluetooth to find, verify and control your paired iPhone.
+        NSLocalNetworkUsageDescription: Topspot connects directly to your paired iPhone over peer-to-peer Wi-Fi.
+        NSBonjourServices: [_topspot._tcp]
+    entitlements:
+      path: Topspot/macOS/TopspotMac.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.device.bluetooth: true
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).mac
+        PRODUCT_NAME: Topspot
+
+  TopspotPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: Topspot/iOS
+    dependencies:
+      - package: TopspotCore
+        product: TopspotCore
+      - package: TopspotCore
+        product: TopspotSecurity
+      - package: TopspotCore
+        product: TopspotBluetooth
+      - package: TopspotCore
+        product: TopspotNetwork
+    info:
+      path: Topspot/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Topspot
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSBluetoothAlwaysUsageDescription: Topspot uses Bluetooth so your paired Mac can find, verify and control this iPhone.
+        NSLocalNetworkUsageDescription: Topspot lets your paired Mac connect directly over peer-to-peer Wi-Fi.
+        NSBonjourServices: [_topspot._tcp]
+        # Keeps the Bluetooth control link to the paired Mac while backgrounded, as
+        # CoreBluetooth documents for peripherals. Not a keepalive for Wi-Fi data;
+        # locked-screen data behavior is unverified (W2).
+        UIBackgroundModes: [bluetooth-peripheral]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).ios
+        PRODUCT_NAME: Topspot
+        TARGETED_DEVICE_FAMILY: "1"
+
+schemes:
+  TopspotMac:
+    build:
+      targets: { TopspotMac: all }
+    run:
+      config: Debug
+  TopspotPhone:
+    build:
+      targets: { TopspotPhone: all }
+    run:
+      config: Debug
