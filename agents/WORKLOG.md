@@ -205,3 +205,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: 17 TraceAnalysisTests and 7 RecoveryExperimentTests; expected outage, online-time and percentile values were cross-checked against a throwaway Python port of the same rules. Not compiled when written; no device data.
 - Blockers: Gateway has no trace export yet; LifecycleTracer not wired; recovery variant switches not implemented.
 - Next: Integrator runs CI; then add a gateway TraceRecorder with export and wire LifecycleTracer.
+
+## 2026-12-19 · R1 · Claude worker D · claude/topspot-foundation-yctv24 · active
+- Work: Parallel worker D reviewed the inherited routing stack (TunnelEngine, HotspotGuard, PacketFilter, HelperService, RecoverySweep, VPN endpoint routes, SessionCoordinator, HelperLogic Routes, KillSwitch, LocalNetworks, XPCInput) and wrote docs/ROUTING.md with file:line references and nine marked inferences. Added RouteJournal: typed Codable entries for routes, DNS resolvers and proxies written before each change; restore plans run newest first and touch a target only if it still holds what Topspot set; opt-in fail-closed holds only after an unexpected failure or crash; malformed journals rejected. Found that the inherited RecoverySweep deletes /2 split routes without checking ownership and resets disablesleep unconditionally (macOS/Helper/Shell.swift:154-159, 187-190), and that the peer Wi-Fi link parameters do not yet exclude a future utun.
+- Evidence: 10 RouteJournalTests; IPv6 text validation mirrored in a throwaway Python check of 14 samples. Nothing compiled and nothing run against a real system.
+- Blockers: System routing needs the owner's authorization for the privileged helper, user consent and Login Items approval.
+- Next: Integrator runs CI; exclude utun on the peer Wi-Fi link before any system routing.
