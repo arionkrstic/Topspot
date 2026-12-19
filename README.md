@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — CI passed with 511 tests on the connection deadline, test consolidation and app pass. The first A/B benchmark stopped before running because git refused the checkout's ownership inside the CI container; the step now marks the checkout as safe.
+
 - 2026-12-19 · P2 — App code shrank from 3670 to 3566 lines with behaviour kept, and the Mac's demand sample reads the Bluetooth counters once instead of twice. CI now benchmarks each new commit against the previous one on the same runner, alternating runs, so the roughly 30% difference between runners no longer hides or fakes a gain (P2.6). The four efficiency documents are merged into docs/EFFICIENCY.md, and the old files point to it. Not compiled; the comparison runs for the first time on this push.
 
 - 2026-12-19 · D1 — A Bluetooth connection attempt that finds no iPhone within 30 s now stops (the scan ends) and counts against the bounded recovery budget, so a Mac whose iPhone is gone goes offline instead of scanning until Disconnect; Connect restarts a session that gave up (D29). SessionMachine and BLEFlow shrank (−22 and −15 lines) and shared test fixtures cut 61 test lines with all 503 tests kept, plus new deadline and soak tests. Not yet compiled; CI next.

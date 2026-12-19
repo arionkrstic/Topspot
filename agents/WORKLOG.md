@@ -427,3 +427,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Topspot/ Swift 3670 to 3566 lines (per-file table in docs/SIMPLIFY.md). Workflow parsed with yaml.safe_load; bench scripts exercised with a fake swift and synthetic tables (normal, all-zero base, unknown base, failing base build, base without topspot-bench). Nothing compiled; the A/B step has never run.
 - Blockers: First Xcode build (risk spots in docs/SIMPLIFY.md). Found, not changed (behaviour changes for a reviewed pass): the Mac shows Paired. even when storing the peer fails, where the iPhone aborts; the iPhone's rate text would crash on a non-finite rate.
 - Next: Read the A/B table and its duration in this push's CI run and record it in docs/EFFICIENCY.md#measurements; fix the two found defects with tests where possible.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI run 50459355170 on 59ba374 and fixed the Benchmark A/B step: git in the swift:6.2-noble container (root) refused the runner-owned checkout ("dubious ownership"), so the step now adds $GITHUB_WORKSPACE to git's safe.directory before tools/bench-ab.sh.
+- Evidence: Run 50459355170: Test step success, Executed 511 tests, with 0 failures (503 + 8 new connection-deadline and soak tests); Benchmark A/B failed with exit 128 before building. Workflow parsed with yaml.safe_load after the change.
+- Blockers: None.
+- Next: Read the A/B table on the next run and record it in docs/EFFICIENCY.md#measurements.

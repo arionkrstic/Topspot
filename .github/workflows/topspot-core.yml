@@ -40,4 +40,6 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           command -v python3 >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 >/dev/null; }
+          # The container runs as root on a checkout owned by the runner user.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           bash tools/bench-ab.sh "$BASE"
