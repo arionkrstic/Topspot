@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · P2 — When encrypted data arrives in small pieces, the receiving side now copies each piece once and stops reserving and releasing large memory blocks for every split record, with six new tests that compare it piece by piece against a simple reference reader. A sweep for unused code found the code already lean and removed four small leftovers. The notes on code shrinking are now a fifth of their old length. Not yet compiled; CI and the benchmark comparison next.
+
 - 2026-12-19 · P2 — CI passed with 533 tests on round 13, first time, including the 10 new idle-traffic tests whose counts were worked out by hand. The same-runner benchmark shows no change beyond 10%, as expected for a round with no data-path changes.
 
 - 2026-12-19 · Q1 — Project documents trimmed by about a tenth (22 KB), with outdated status notes and repeated text removed and the architecture overview and file map brought up to date; no decision, number, procedure or privacy promise was dropped. A hand read of all the Apple-only app code found nothing certain to fail; the 16 places that might need a small fix at the first Mac build, and how to run it, are in docs/BUILD-RISKS.md. Nothing built yet.

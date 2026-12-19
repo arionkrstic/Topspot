@@ -8,8 +8,8 @@ What is proven, as of 2026-12-19:
 
 | Area | Code | Compiled and tested | Measured |
 |---|---|---|---|
-| [Data path](#data-path) (P2.1, P2.2 crypto) | `TopspotCore`, `TopspotSecurity` | Linux CI `swift test` (503 tests at the crypto pass, ceb1bd6) | Linux CI throughput only ([Measurements](#measurements)); no Mac or device numbers |
-| [Wakeups](#wakeups) (P2.2) | `TopspotCore` machines; `WakeTimer` in both apps (P2.3) | Core logic in Linux CI (`PowerTests`, `SoakTests`); app code not compiled | Nothing; counts are computed from the logic |
+| [Data path](#data-path) (P2.1, P2.2 crypto) | `TopspotCore`, `TopspotSecurity` | Linux CI `swift test` (503 tests at the crypto pass, ceb1bd6; 533 at c214ac0) | Linux CI throughput only ([Measurements](#measurements)); no Mac or device numbers |
+| [Wakeups](#wakeups) (P2.2) | `TopspotCore` machines; `WakeTimer` in both apps (P2.3) | Core logic in Linux CI (`PowerTests`, `SoakTests`, `IdleTrafficTests`, `IdleHeartbeatTests`); app code not compiled | Nothing; counts are computed from the logic |
 | [Apps](#apps) (P2.5) | `Topspot/` | Not compiled | Nothing; counts are computed from the code |
 | [Radio](#radio) (P2.4) | `TopspotBluetooth` (empty off Apple platforms), `GatewayController` | Not compiled | Nothing; expectations from Apple's documented behaviour |
 | [Network adapters](#network-adapters) (worker BC) | `TopspotNetwork` `SecureConnection`, `RecordByteStream` | Not compiled | Nothing; counts are computed from the code |
@@ -97,11 +97,35 @@ Tests (`Tests/TopspotSecurityTests/DataPathAllocationTests.swift`, 12 tests, `@t
 
 New benchmark rows (`topspot-bench`; existing names and columns unchanged): `noise seal` and `noise seal+open` at 16384 B, `noise open` at 64, 16384 and 65519 B, and `control seal+receive` at 16 and 1024 B. `noise open` opens one sealed message per round with a fresh copy of the receiving end (a few reference-count operations), so nothing is ever sealed twice under one nonce.
 
-What the next A/B run should show: no `faster` or `slower` flag on the existing rows (#16 is far below the 10% threshold); `control seal+receive` new on both sides (bench-ab copies HEAD's benchmark into the base build) and, if anything, a few percent faster at 16 B; `noise open` close to `noise seal+open` minus `noise seal` at each size, and the 16384 B rows placing the per-byte jump of (b) between 16 KiB and 64 KiB without the codec in the way. A flagged slowdown on any codec or stream row would mean #16 cost more than it saved: revert it.
+What A/B runs should show: no `faster` or `slower` flag on the existing rows (#16 is far below the 10% threshold; round 12 agreed, [Measurements](#measurements)); `control seal+receive` new on both sides (bench-ab copies HEAD's benchmark into the base build) and, if anything, a few percent faster at 16 B; `noise open` close to `noise seal+open` minus `noise seal` at each size, and the 16384 B rows placing the per-byte jump of (b) between 16 KiB and 64 KiB without the codec in the way. A codec or stream row flagged slower on a later run would mean #16 cost more than it saved: revert it.
+
+### P2.1 third pass: receive side (2026-12-19, not compiled)
+
+A trace of the receive path for a stream delivered in pieces (`SecureStreamSession.receive` → `SealedRecordCodec.decode`), in TCP-sized reads as the benchmark's `65536/1448` and `262144/16384` rows and in the reads `PeerWiFiLink` makes (at least the rest of the current frame, at most 64 KiB, so a read often ends one record and starts the next). Before this pass, with a record held from earlier reads:
+
+- every byte of each later read was appended to the codec's buffer, including the bytes after the end of the held record, and every record in that read was then opened from the buffer;
+- the buffer was reserved for the held record alone (#11), so the read that completed a record and also started the next one overran the reservation: `Data` regrew and moved the whole record (about 64 KiB) to a larger allocation, once per record that ended mid-read (every round of `65536/1448`, every record of `262144/16384`);
+- the unparsed tail was then copied into a new buffer, and the buffer was freed whenever a read ended on a record boundary, so the next split record allocated up to 65537 bytes again and freed them later: the large `malloc`/`free` pairs that P2.2 (b) blames for page churn on glibc.
+
+Unchanged and already minimal: a record that starts and ends within one read is opened from a view of the read (#4); the session hands each read straight to the codec with one owner of the buffer (#3); one plaintext `Data` per record comes from swift-crypto, and neither the codec nor the session joins plaintexts (the adapters pass each record on as it is). The handshake reader (`takeFrame`) copies the message and the rest of its read once per link; kept.
+
+| # | Where | Before | After | Expected effect |
+|---|---|---|---|---|
+| 19 | `SealedRecordCodec.decodeRecords` | With a record held, the whole read was appended to the buffer and every record in it opened from there. | The held record takes from the front of the read only the bytes it still lacks (the two-byte length first, if only one byte was held), is opened from the buffer, and the rest of the read is parsed in place as for a read that starts on a boundary. | No regrowth and no 64 KiB move at the end of a split record; records that follow a split one in the same read are no longer copied. The buffer never holds more than one record (it used to reach held plus one whole read, up to `maximumBuffered`). |
+| 20 | Same | The buffer was released whenever a read ended on a record boundary and a new one allocated for the next tail. | Once a held record is opened the buffer is emptied with `removeAll(keepingCapacity: true)` and reused for the next tail; a tail reserves its record's size only if the kept storage is smaller. | No allocation and no free per split record once the link has seen one: removes the large `malloc`/`free` pair per record (P2.2 (b)). |
+| 21 | Same | The length read and checked inline. | `recordSize(_:at:)`, used for a held prefix and in the loop. | None; same check, same error. |
+
+Memory: the codec now keeps, for the life of the link, storage of up to about one record (65537 bytes, at most `maximumBuffered`; more only if `Data` rounds a regrowth up when a larger record follows a smaller one) instead of releasing it after each split record. It is dropped when the codec fails and with the session. What it holds (`bufferedBytes`) is unchanged after every read.
+
+Why the output is identical: this pass changes receiving only; no byte is sealed, framed or sent differently, so the bytes `DataPathAllocationTests` pins are untouched. The checks are the same and in the same order: first `buffer.count + bytes.count <= maximumBuffered` on the bytes held before the read plus the whole read (so a read that would complete records but breaks the bound still fails, as before), then each length below 16 as soon as its two bytes are present, then each record's tag through `NoiseTransport.open` in stream order, with the same errors (`messageTooLarge`, `invalidMessage`, `decryptFailed`, then `wrongState` for good). A record is still returned only after its tag verifies, and records from a read that fails are still discarded with it. The bytes held after each read are the same count (the unparsed tail), still copied so the caller's buffer is never retained.
+
+Tests (`Tests/TopspotSecurityTests/StreamReceivePathTests.swift`, 6 tests): a reference reader written for clarity (append every read, parse from the front, the same bound and checks) is fed the same reads as the codec, and after every read both must return the same records or the same error and hold the same number of bytes, with reads passed alternately as copies and as slices of the stream. Over it: read sizes 1, 2, 3, 1447, 1448, 16384, 65537 and 131074 bytes and three seeded random splits across records of 0, 1, 2, 15, 16, 17, 1430, 1431, 4096, 65518 and 65519 bytes; the same through `SecureStreamSession` with sends of 0 to 131039 bytes (one to three records each) and a tampered tag; one flipped bit in each record's length (both bytes, a length below the tag), body (first, middle, last) and tag (first, last) under five or six read schedules; a stream cut after one length byte, after the length, mid-body, at the tag and one byte short, then resumed; a genuine and a forged largest record dribbled after their length (never a whole record held; the forged one refused at its last byte), a small bound refused at the first byte past it, and the bound counting a whole read that would complete records.
+
+What the next A/B run should show: `stream send+receive 65536/1448` and `262144/16384` faster, by an estimated 5 to 20% (the 64 KiB move and the large allocation and free per split record removed; the decrypt and the one copy into the buffer remain), likely flagged `faster` or `faster?`. No change beyond noise on `65536/all`, `1024/all` and the codec rows (a read that starts on a boundary takes the same path, with the length check now in a private helper that the optimiser inlines), nor on the noise, control and BLE rows, which do not use this code. A `slower` flag on either multi-read row means the kept buffer or the partial append cost more than they saved: revert #19 and #20 together.
 
 ## Wakeups
 
-P2.2 logic in `TopspotCore`, tested in `PowerTests.swift` and `SoakTests`; the apps' side is `WakeTimer` and the samplers (P2.3, applied, not compiled). DESIGN D26.
+P2.2 logic in `TopspotCore`; the apps' side is `WakeTimer` and the samplers (P2.3). DESIGN D26.
 
 **One wake per event.** `SessionMachine` and `GatewayMachine` compute `nextDeadline`: the earliest time a `tick` would act on something. Mac: heartbeat, end of the control-loss grace for live data, a recovery attempt, the authentication, setup and proposal answer deadlines (D24, D25), a data retry. iPhone: the armed path's setup deadline, the authentication deadline (unless pairing holds the link) and the grace window. After every event a machine emits at most one `.wake(at:)`, for `nextDeadline`, and only when it differs from the wake already requested (`WakePlan`). A deadline counts only while `tick` would act on it, so a wake never repeats without progress (a pending recovery while a connection attempt runs is not one). `tick` with nothing due returns nothing. Before, a scheduler that let a later request replace an earlier one (always allowed by `WakeScheduler`) could lose a deadline: a control loss with live data emitted the grace wake then the recovery wake, and keeping the latest lost the grace window. Now the latest request is the earliest deadline, so both kinds of scheduler are correct, and only one that keeps a single timer drops the stale wakeups of deadlines met early. `WakeTimer` (Topspot/Shared/SessionSupport.swift) is that timer in both apps: a new request cancels the pending one, with a 1 ms margin so the tick never runs before the deadline on the machine's clock.
 
@@ -114,7 +138,7 @@ P2.2 logic in `TopspotCore`, tested in `PowerTests.swift` and `SoakTests`; the a
 
 App timers: the Mac's one-shot sampler re-arms at `driver.recommendedSampleInterval` with leeway at most 250 ms (100 ms for 1 s readings since P2.5) so a 4 s reading stays inside the meter's 5 s gap; `sampleInterval` stays 1 s as the first reading's delay. The iPhone's repeating timer is replaced when the interval changes, tolerance at most 0.5 s (0.25 s for 1 s readings). The Live Activity is unaffected: `ActivityThrottle` pushes throughput at most every 30 s.
 
-**One ping per round trip.** The D18 latency probe pings only in Auto while BLE carries flowing data. The W2.3 heartbeat (off by default) sends no ping for an interval in which a pong arrived (`ControlHeartbeat.notePong`, fed for every pong from the authenticated peer: a probe's answer since P2.2, and the answer to the heartbeat's own ping since the idle pass below). Misses are counted as before, so the loss bound `(3 + 1) × interval` is unchanged.
+**One ping per round trip.** The D18 latency probe pings only in Auto while BLE carries flowing data. The W2.3 heartbeat (off by default) sends no ping for an interval in which a pong from the authenticated peer arrived (`ControlHeartbeat.notePong`): a probe's answer since P2.2, its own ping's answer since the [idle pass](#idle-control-traffic-worker-bf-2026-12-19-not-compiled). Misses are counted as before; the loss bound `(3 + 1) × interval` is unchanged.
 
 **Less code.** The per-deadline `.wake(at:)` code is gone from both machines, `retryIfNeeded` became `scheduleDataRetry` with no wake effect, and `DataSetupDeadlines` and `ControlDeadlines` share `Deadline.clamped(_:to:)`. `Deadline` and `WakePlan` live in `Backoff.swift` next to `RetryBackoff`.
 
@@ -174,7 +198,7 @@ Looked at and left alone:
 
 ## Apps
 
-P2.5, in `Topspot/`, not compiled. DESIGN D28.
+P2.5, in `Topspot/`. DESIGN D28.
 
 - **Publish only on change.** `assignIfChanged(_:_:)` (SessionSupport.swift) sets a `@Published` property only when the value differs; a setter otherwise announces a change even for the same value, re-evaluating every observing view. Used by the iPhone's `refreshPublished()` (after every effects pass: each control message, demand reading and cellular change; it assigned four properties every time), Bluetooth availability, the Mac's keep-awake and USB notes, and `DeviceConditions.refresh()` (a battery-level notification no longer republishes heat and charging).
 - **Traffic observed on its own.** `LiveValue<Value>` holds one value and publishes only when it changes. The Mac's `TrafficSummary` is seen only by `TrafficView` (before, each sample made seven `@Published` writes, each re-evaluating the app body, menu bar label and `MenuView`). The iPhone's `GatewayTraffic` is seen only by `TrafficRows` (before, each sample re-evaluated the whole `GatewayView`, and with Diagnostics open re-encoded the whole trace as JSON for its share item).
@@ -204,7 +228,7 @@ Considered and left alone: `NWPathMonitor` stays on for the app's life (event-dr
 
 ## Radio
 
-P2.4, in `ControlCentral.swift`, `ControlPeripheral.swift` and `GATT.swift` against public CoreBluetooth (iOS 17.5, macOS 14.5), not compiled. Every power statement is a reasoned expectation from Apple's documented behaviour. DESIGN D27.
+P2.4, in `ControlCentral.swift`, `ControlPeripheral.swift` and `GATT.swift` against public CoreBluetooth (iOS 17.5, macOS 14.5). Every power statement is a reasoned expectation from Apple's documented behaviour. DESIGN D27.
 
 | # | Decision | Where | Why | Power trade-off |
 |---|---|---|---|---|
@@ -226,7 +250,7 @@ API: `ControlCentral` keeps its signatures (`startScanning()` is remembered unti
 
 What stopping gives up, against keeping advertising on: a second Mac cannot see the gateway during a session (it could not use it either: `didSubscribeTo` ignores any central but the current client), so pairing a second Mac now finds no iPhone instead of one that never answers. If the iPhone notices a dropped link later than the Mac (longer supervision timeout), reconnection waits that difference, since the scan is not bounded. The one breaking case is an iPhone that never gets `didUnsubscribeFrom` for a client the Mac gave up, for example if macOS kept the physical link for another reason: the gateway would neither report the loss nor advertise (before P2.4 the stale client also stayed, but the gateway still advertised). RT2 decides it; the remedy is Apple's reconnection order on the Mac, `retrievePeripherals(withIdentifiers:)`, then `retrieveConnectedPeripherals(withServices: [TopspotGATT.service])`, then scanning. X1 must advertise while it has room for another client (`publishIfReady`'s `isLinkOpen` becomes "has room").
 
-**Control airtime while idle.** With the defaults an idle session sends nothing over BLE control after setup in either direction: no demand reports, no credit grants, no pings (`IdleTrafficTests`, [Idle control traffic](#idle-control-traffic-worker-bf-2026-12-19-not-compiled)), so under `.high` latency (R6) both radios only keep the connection events. The W2.3 heartbeat variants are the only idle senders; since the idle pass they send one ping and one pong every other interval (360 pairs an hour at `hb5`, was 720). Whether that difference shows in energy is for the RT trials.
+**Control airtime while idle.** With the defaults an idle session sends nothing over BLE control after setup, so under `.high` latency (R6) both radios only keep the connection events; the W2.3 heartbeat variants are the only idle senders (counts in [Idle control traffic](#idle-control-traffic-worker-bf-2026-12-19-not-compiled)). Whether they show in energy is for the RT trials.
 
 Not changed, with the reason: advertisement content (the service UUID alone, no local name: smallest packet and nothing that names the device, PRIVACY-TOPSPOT.md; the interval is chosen by iOS, fast in the foreground and slow or in the overflow area in the background, with no public setter); connection options (none of the public ones affects power); background modes (the iPhone keeps exactly `bluetooth-peripheral`, the Mac needs none; `restoreIdentifier` stays so the published service survives a relaunch, APPSTORE.md); L2CAP channels (D04 asks to compare credit-based L2CAP, but it would replace the GATT data path and its tested flow control, so it stays a B2.2 measurement); scan length during recovery (closed in D1: `ControlDeadlines.connect`, 30 s by default, ends a connection attempt that finds no iPhone, stops the scan and spends one recovery attempt, so a Mac whose iPhone is gone goes offline instead of scanning until Disconnect).
 
@@ -234,7 +258,7 @@ Integration state: R6's app line, the privacy policy's advertising sentence and 
 
 ## Network adapters
 
-Worker BC, 2026-12-19: `SecureConnection` in `PeerWiFiLink.swift` (peer Wi-Fi and USB data links), `Topspot/Shared/RecordByteStream.swift` (link to mux, every data link) and a review of the BLE adapters. Nothing was compiled or measured. In every item the bytes on the wire and their order are unchanged: the session seals and opens exactly the same bytes, and only the number of calls, wakes and copies that carry them changes. TCP segment boundaries may differ; they carry no meaning in the protocol.
+Worker BC, 2026-12-19: `SecureConnection` in `PeerWiFiLink.swift` (peer Wi-Fi and USB data links), `Topspot/Shared/RecordByteStream.swift` (link to mux, every data link) and a review of the BLE adapters. In every item the bytes on the wire and their order are unchanged: the session seals and opens exactly the same bytes, and only the number of calls, wakes and copies that carry them changes. TCP segment boundaries may differ; they carry no meaning in the protocol.
 
 | # | Change | Where | Expected effect | How a device check confirms it |
 |---|---|---|---|---|
@@ -289,7 +313,7 @@ The P2.1 "before" cannot be produced this way: `topspot-bench` was added with th
 
 ### Results (Linux CI)
 
-GitHub-hosted ubuntu-latest, swift:6.2-noble container, release build, 0.5 s per case. dfc89ae is the first run (50454821600, after P2.1; no before run exists); ceb1bd6 is after the P2.2 crypto pass (run 50457306023).
+GitHub-hosted ubuntu-latest, swift:6.2-noble container, release build, 0.5 s per case. dfc89ae is the first run (50454821600, after P2.1; for the missing before run see [Comparing two commits](#comparing-two-commits-p26)); ceb1bd6 is after the P2.2 crypto pass (run 50457306023).
 
 | Case | Parameter | dfc89ae MB/s | ceb1bd6 MB/s | Change |
 |---|---|---|---|---|
@@ -314,7 +338,7 @@ Round 12, run 50460842294: base 24be9b6 against HEAD 242ac15 (core pass four, da
 
 Round 13, run 50463224044: base 3eec113 against HEAD c214ac0 (trace third pass and heartbeat change; no data-path code changed). No case beyond ±10%; the large stream rows read −3.6% to −6.3% and codec 65519 B −3.7% while codec 1024 B was +3.1%, which is within the noise seen on the no-change run above. This runner was the fastest so far (noise seal 64 B 48.9 MB/s).
 
-To fill from real runs, with commit, machine and toolchain per column. "Before" is the P2.1 parent with the same benchmark source; Linux CI "after" is the dfc89ae column above.
+To fill from real runs, with commit, machine and toolchain per column. "Before" is the P2.1 parent with the same benchmark source (built by hand, above); Linux CI "after" is the dfc89ae column.
 
 | Case | Parameter | Mac before MB/s | Mac after MB/s | Linux CI before MB/s |
 |---|---|---|---|---|
@@ -361,6 +385,6 @@ Radio (compare a build with R6's app line against the same commit with `prefersL
 
 ### Next
 
-- Run the A/B comparison on the next `claude/**` push and record its table here; produce the Mac columns and the P2.1 Linux "before".
+- Record each `claude/**` push's A/B table here (done through round 13); produce the Mac columns and the P2.1 Linux "before".
 - Device checks above (B2.2, B1.2); decide `.high` or `.medium` for control-only links from RT5.
 - X1: advertise while there is room for another client.

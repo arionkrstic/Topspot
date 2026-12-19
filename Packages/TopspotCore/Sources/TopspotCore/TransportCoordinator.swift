@@ -40,8 +40,8 @@ public struct TransportCoordinator<Random: RandomSource> {
     public private(set) var machine: SessionMachine<Random>
     public private(set) var policy: TransportPolicy
     /// The Mac's demand meter, fed by `record(_:)` and by gateway reports and pongs.
-    public private(set) var meter: DemandMeter
-    public private(set) var probe: ControlLatencyProbe
+    public private(set) var meter = DemandMeter()
+    public private(set) var probe = ControlLatencyProbe()
     /// The latest BLE control round-trip time measured, whatever carried data at the time.
     public private(set) var lastControlRoundTrip: TimeInterval?
     /// What the policy said about the most recent sample, whether or not it was forwarded.
@@ -59,13 +59,9 @@ public struct TransportCoordinator<Random: RandomSource> {
     private var random: Random
     private var reportedActive: TransportKind?
 
-    public init(machine: SessionMachine<Random>, policy: TransportPolicy = TransportPolicy(),
-                meter: DemandMeter = DemandMeter(), probe: ControlLatencyProbe = ControlLatencyProbe(),
-                random: Random) {
+    public init(machine: SessionMachine<Random>, policy: TransportPolicy = TransportPolicy(), random: Random) {
         self.machine = machine
         self.policy = policy
-        self.meter = meter
-        self.probe = probe
         self.random = random
         let bounds = policy.configuration
         self.demotionBackoff = RetryBackoff(minimum: bounds.promotionBackoffMinimum,

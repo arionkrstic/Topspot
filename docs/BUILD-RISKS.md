@@ -64,8 +64,8 @@ type checker resolves the code.
 
 ## SIMPLIFY risk spots: verdicts
 
-Verdicts on the "Risks for the first Xcode/Apple build" items in docs/SIMPLIFY.md that touch
-Apple-only code.
+Verdicts on the "Risks for the first Xcode/Apple build" items that the compression passes listed for
+Apple-only code (those lists were dropped from docs/SIMPLIFY.md; they remain in the commits it names).
 
 | SIMPLIFY item | Verdict | Rule |
 |---|---|---|

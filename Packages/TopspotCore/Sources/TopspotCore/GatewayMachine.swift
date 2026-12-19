@@ -112,7 +112,6 @@ public struct GatewayMachine: Sendable {
     private var controlLostAt: TimeInterval?
     private var demand: GatewayDemand
     private var lastPongAt: TimeInterval?
-    private var acceptedMode: DataMode?
     /// True only once the client on the current control link has authenticated. A control
     /// link that reconnects during the grace window inherits nothing until it authenticates
     /// again, so neither its messages nor a data link count before then.
@@ -272,7 +271,6 @@ public struct GatewayMachine: Sendable {
             lastPongAt = now
             return [.send(.pong(ping))]
         case .settings(let settings):
-            acceptedMode = settings.mode
             // A path armed for an earlier mode is no longer wanted; the client closes its side
             // too. Without this a USB arm outlived USB only until another proposal (D1.4).
             if let armed, !settings.mode.allowedTransports.contains(armed) {
@@ -287,7 +285,6 @@ public struct GatewayMachine: Sendable {
             var effects: [GatewayEffect] = []
             if let previous = armed, previous != proposal.transport { effects.append(.closeData(previous)) }
             armed = proposal.transport
-            acceptedMode = proposal.mode
             // Each accepted proposal starts its own deadline, so a re-armed path gets a fresh one.
             armedDeadline = now + dataSetupDeadlines.seconds(for: proposal.transport)
             return effects + [.armData(proposal.transport),

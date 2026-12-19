@@ -157,39 +157,70 @@ public struct SealedRecordCodec {
         }
     }
 
-    /// Records are parsed in place behind a read index and opened from views of the input;
-    /// only the unparsed tail (less than one record) is kept, once per call. Each received
-    /// byte is therefore copied at most once into `buffer` and once out of it, instead of the
-    /// whole remainder being copied again after every record (O(n) per call, not O(n²)).
-    /// A read that starts on a record boundary is parsed straight from `bytes`. A kept tail is
-    /// sized for its whole record (declared length, capped at `maximumBuffered`), so the reads
-    /// that complete it append in place: a 64 KiB record in 1448-byte reads used to regrow the
-    /// buffer nine times, moving up to about three times the record.
+    /// Records are parsed in place behind a read index and opened from views of the input.
+    /// `buffer` only ever holds one partial record: the unparsed tail of a read (less than one
+    /// record), and then only the bytes of later reads that belong to that record.
+    ///
+    /// - A record that arrives whole within one read is opened straight from `bytes`, never
+    ///   copied, including the records that follow a held one in the same read.
+    /// - A record split over reads is copied once into `buffer`, which is reserved for the whole
+    ///   record when its two-byte length is known (capped at `maximumBuffered`), so the reads that
+    ///   complete it append in place. The read that completes it contributes only the bytes the
+    ///   record still lacks; the old code appended that whole read, which overran the reservation
+    ///   and moved the record (about 64 KiB) to a larger allocation whenever the next record began
+    ///   in the same read.
+    /// - Once that record is opened, `buffer` is emptied but keeps its storage (at most about one
+    ///   record), so the next split record reuses it instead of allocating and freeing up to
+    ///   65537 bytes each time. `decode` drops it when the codec fails.
+    ///
+    /// Same checks in the same order as before: the bound on held plus new bytes, then each
+    /// length as soon as its two bytes are present, then each record's tag, in stream order.
     private mutating func decodeRecords(_ bytes: Data) throws -> [Data] {
         guard buffer.count + bytes.count <= maximumBuffered else { throw NoiseError.messageTooLarge }
-        let fromBuffer = !buffer.isEmpty
-        if fromBuffer { buffer.append(bytes) }
-        let pending = fromBuffer ? buffer : bytes
-        var cursor = pending.startIndex
         var records: [Data] = []
+        var cursor = bytes.startIndex
+        if !buffer.isEmpty {
+            // Finish the held record from the front of `bytes`, taking no more than it lacks.
+            if buffer.count == 1 {
+                guard cursor < bytes.endIndex else { return records }
+                buffer.append(bytes[cursor])
+                cursor += 1
+                // The length is complete only now: check it, then reserve for the whole record.
+                let declared = try Self.recordSize(buffer, at: buffer.startIndex)
+                buffer.reserveCapacity(min(declared, maximumBuffered))
+            }
+            // Checked when its second byte arrived (above, or before the tail was kept).
+            let size = try Self.recordSize(buffer, at: buffer.startIndex)
+            let take = min(size - buffer.count, bytes.endIndex - cursor)
+            buffer.append(bytes[cursor..<(cursor + take)])
+            cursor += take
+            guard buffer.count == size else { return records } // Still partial: all of `bytes` is held.
+            records.append(try link.open(buffer[(buffer.startIndex + 2)..<buffer.endIndex]))
+            buffer.removeAll(keepingCapacity: true)
+        }
         var needed = 0
-        while pending.endIndex - cursor >= 2 {
-            let length = Int(pending[cursor]) << 8 | Int(pending[cursor + 1])
-            guard length >= 16 else { throw NoiseError.invalidMessage }
-            needed = 2 + length
-            guard pending.endIndex - cursor >= needed else { break }
-            records.append(try link.open(pending[(cursor + 2)..<(cursor + needed)]))
+        while bytes.endIndex - cursor >= 2 {
+            needed = try Self.recordSize(bytes, at: cursor)
+            guard bytes.endIndex - cursor >= needed else { break }
+            records.append(try link.open(bytes[(cursor + 2)..<(cursor + needed)]))
             cursor += needed
             needed = 0
         }
-        if cursor == pending.endIndex {
-            buffer = Data()
-        } else if cursor != pending.startIndex || !fromBuffer {
-            // A fresh copy of the tail alone: never retains the caller's buffer or parsed records.
-            buffer = Data(capacity: max(pending.endIndex - cursor, min(needed, maximumBuffered)))
-            buffer.append(pending[cursor...])
+        if cursor < bytes.endIndex {
+            // Less than one record is left (`buffer` is empty here): copy it, so the caller's
+            // bytes are never retained, into storage reserved for its whole record when the
+            // length is known.
+            buffer.reserveCapacity(max(bytes.endIndex - cursor, min(needed, maximumBuffered)))
+            buffer.append(bytes[cursor...])
         }
-        // Otherwise nothing was parsed and `buffer` already holds exactly `pending`.
         return records
+    }
+
+    /// The size on the wire (prefix included) of the record whose two-byte length starts at
+    /// `index`. A length below the 16-byte tag can never open.
+    private static func recordSize(_ data: Data, at index: Int) throws -> Int {
+        let length = Int(data[index]) << 8 | Int(data[index + 1])
+        guard length >= 16 else { throw NoiseError.invalidMessage }
+        return 2 + length
     }
 }

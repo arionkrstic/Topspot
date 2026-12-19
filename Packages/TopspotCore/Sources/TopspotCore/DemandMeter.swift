@@ -273,19 +273,6 @@ public struct DemandMeter: Sendable {
     }
 }
 
-public struct ControlProbeConfiguration: Equatable, Sendable {
-    /// Pings are at least this far apart (less a twentieth, for timer jitter).
-    public var interval: TimeInterval = 5
-    /// A ping unanswered this long is given up. The wait so far is reported as a round trip of
-    /// at least this long, because control that slow is itself unacceptable interactive delay.
-    public var timeout: TimeInterval = 5
-
-    public init(interval: TimeInterval = 5, timeout: TimeInterval = 5) {
-        self.interval = interval
-        self.timeout = timeout
-    }
-}
-
 /// Paces BLE control round-trip probes and turns answers into round-trip times. Pure: the
 /// caller supplies times from one monotonic clock and sends the pings it returns.
 ///
@@ -300,7 +287,11 @@ public struct ControlProbeConfiguration: Equatable, Sendable {
 /// queued data, which the queue age covers. It says nothing about peer Wi-Fi or USB latency,
 /// so it is never used while another transport carries data.
 public struct ControlLatencyProbe: Sendable {
-    public let configuration: ControlProbeConfiguration
+    /// Pings are at least this far apart (less a twentieth, for timer jitter).
+    public static let interval: TimeInterval = 5
+    /// A ping unanswered this long is given up. The wait so far is reported as a round trip of
+    /// at least this long, because control that slow is itself unacceptable interactive delay.
+    public static let timeout: TimeInterval = 5
     public private(set) var pingsSent = 0
     public private(set) var answered = 0
     public private(set) var timedOut = 0
@@ -309,12 +300,7 @@ public struct ControlLatencyProbe: Sendable {
     private var outstandingSince: TimeInterval = 0
     private var lastSentAt: TimeInterval?
 
-    public init(configuration: ControlProbeConfiguration = ControlProbeConfiguration()) {
-        var configuration = configuration
-        if !(configuration.interval > 0) || !configuration.interval.isFinite { configuration.interval = 5 }
-        if !(configuration.timeout > 0) || !configuration.timeout.isFinite { configuration.timeout = 5 }
-        self.configuration = configuration
-    }
+    public init() {}
 
     /// True while a ping waits for its answer.
     public var awaitingAnswer: Bool { outstanding != nil }
@@ -328,7 +314,7 @@ public struct ControlLatencyProbe: Sendable {
 
     /// Gives up a ping unanswered for `timeout`; returns how long it has waited.
     public mutating func expire(now: TimeInterval) -> TimeInterval? {
-        guard outstanding != nil, now.isFinite, now - outstandingSince >= configuration.timeout else { return nil }
+        guard outstanding != nil, now.isFinite, now - outstandingSince >= Self.timeout else { return nil }
         outstanding = nil
         timedOut += 1
         return now - outstandingSince
@@ -337,7 +323,7 @@ public struct ControlLatencyProbe: Sendable {
     /// A ping to send now, if `eligible` and one is due.
     public mutating func pingIfDue(now: TimeInterval, eligible: Bool) -> ControlPing? {
         guard eligible, now.isFinite, outstanding == nil else { return nil }
-        if let last = lastSentAt, now >= last, now - last < configuration.interval - configuration.interval / 20 { return nil }
+        if let last = lastSentAt, now >= last, now - last < Self.interval - Self.interval / 20 { return nil }
         let ping = ControlPing(id: nextID)
         nextID &+= 1
         if nextID == 0 { nextID = 1 }

@@ -170,16 +170,14 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
     /// low-demand lock run and a separate burst run. The control is always included
     /// first so the overnight results have a baseline. Invalid strategies and duplicates
     /// are dropped.
-    public static func overnight(best: [Strategy],
-                                 duration: TimeInterval = RecoveryExperiment.overnightDuration,
-                                 burstDuration: TimeInterval = RecoveryExperiment.overnightDuration) -> [RecoveryExperiment] {
+    public static func overnight(best: [Strategy]) -> [RecoveryExperiment] {
         var strategies: [Strategy] = [.control]
         for strategy in best where strategy.changedVariables.count <= 1 && !strategies.contains(strategy) {
             strategies.append(strategy)
         }
         return strategies.flatMap {
-            [RecoveryExperiment(strategy: $0, lifecycle: .lockIdle, duration: duration),
-             RecoveryExperiment(strategy: $0, lifecycle: .lockBursts, duration: burstDuration)]
+            [RecoveryExperiment(strategy: $0, lifecycle: .lockIdle, duration: overnightDuration),
+             RecoveryExperiment(strategy: $0, lifecycle: .lockBursts, duration: overnightDuration)]
         }
     }
 }
