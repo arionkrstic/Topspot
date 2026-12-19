@@ -219,6 +219,11 @@ public enum TraceReport {
         public let gateway: LineCounts?
         public let gatewayRejections: [RejectionReason: Int]
         public let analysis: TraceAnalysis.Report
+        /// T1.4: the Mac's BLE flow, credit-mode and path entries, on the Mac timeline.
+        public let clientFlow: TraceAnalysis.BLEFlowSide
+        /// The iPhone's, on the Mac timeline when an offset was used, otherwise on the
+        /// iPhone's own clock; nil when no iPhone trace was given.
+        public let gatewayFlow: TraceAnalysis.BLEFlowSide?
 
         public var isUnreliable: Bool { client.isUnreliable || (gateway?.isUnreliable ?? false) }
         /// True when at least one Mac entry survived screening and parsing.
@@ -257,6 +262,12 @@ public enum TraceReport {
         options.gatewayOffset = used ?? 0
         if let end = observationEnd, end.isFinite { options.observationEnd = end }
         let analysis = TraceAnalysis.analyze(client: client, gateway: used == nil ? nil : gateway, options: options)
+        // Flow figures need no alignment, so an unaligned iPhone trace still gives its own,
+        // on its own clock; only an aligned one is cut at the observation end.
+        let clientFlow = TraceAnalysis.bleFlow(of: client, side: .client, end: options.observationEnd)
+        let gatewayFlow = gateway.map {
+            TraceAnalysis.bleFlow(of: $0, side: .gateway, offset: used ?? 0, end: used == nil ? nil : options.observationEnd)
+        }
 
         let clientCounts = LineCounts(lines: clientScreen.lineCount, rejected: clientScreen.rejectedCount,
                                       malformed: client.malformedLines, outOfOrder: client.outOfOrderLines)
@@ -268,7 +279,7 @@ public enum TraceReport {
         return Trial(variant: variant, lifecycle: lifecycle, offset: used, offsetSource: source, options: options,
                      client: clientCounts, clientRejections: clientScreen.rejections,
                      gateway: gatewayCounts, gatewayRejections: gatewayScreen?.rejections ?? [:],
-                     analysis: analysis)
+                     analysis: analysis, clientFlow: clientFlow, gatewayFlow: gatewayFlow)
     }
 
     /// The first transport, in the Mac's order, whose `dataLinkReady` both ends recorded.
@@ -403,6 +414,7 @@ public enum TraceReport {
             }
         }
         out.append("")
+        out.append(contentsOf: flowMarkdown(trial))
         out.append("## Method")
         out.append("")
         out.append("- Timeline: the Mac trace; iPhone times plus the gateway offset.")
@@ -412,6 +424,143 @@ public enum TraceReport {
         out.append("- Failure lookback: \(seconds(trial.options.failureLookback)) s. First data kinds: \(kinds.isEmpty ? "none" : kinds); a `resume` counts only with streams above zero.")
         out.append("- Statistics: \(TraceAnalysis.DurationSummary.methodDescription). D14: percentiles only at \(threshold) or more samples; below that, ranges.")
         return out.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: - BLE flow and paths (T1.4)
+
+    /// Rows shown per side in the run and path tables; the rest are counted.
+    static let flowRowLimit = 50
+
+    static func mebibytes(_ bytes: UInt64) -> Double { Double(bytes) / 1_048_576 }
+
+    /// `part` per MiB of `bytes`, one decimal; "n/a" with no bytes.
+    static func perMiB(_ part: UInt64, of bytes: UInt64) -> String {
+        bytes > 0 ? fixed(Double(part) / mebibytes(bytes), decimals: 1) : "n/a"
+    }
+
+    static func flowModes(_ side: TraceAnalysis.BLEFlowSide) -> String {
+        let modes = side.creditModes.filter { TraceAnalysis.creditModeNames.contains($0) }
+        return modes.isEmpty ? "none recorded" : modes.map { "`\($0)`" }.joined(separator: " then ")
+    }
+
+    static func flowMarkdown(_ trial: Trial) -> [String] {
+        let sides: [TraceAnalysis.BLEFlowSide] = [trial.clientFlow] + (trial.gatewayFlow.map { [$0] } ?? [])
+        var out: [String] = ["## BLE flow and data-link paths", ""]
+        if sides.allSatisfy({ $0.isEmpty }) {
+            out.append("No `bleFlow`, `bleGrants`, `creditMode`, `pathAccepted` or `path` entries in \(trial.gatewayFlow == nil ? "the Mac trace" : "either trace").")
+            out.append("")
+            return out
+        }
+        let gatewayAligned = trial.offset != nil
+        out.append("Counters are cumulative per BLE link and counted from zero again after a reset. Bytes are BLE flow payload (sealed data-link records), not application bytes. Sustained rates use each run's interior intervals only. \(trial.gatewayFlow == nil ? "" : (gatewayAligned ? "iPhone times are on the Mac timeline." : "iPhone times are on the iPhone's own clock (no offset)."))".trimmingCharacters(in: .whitespaces))
+        out.append("")
+        func cells(_ value: (TraceAnalysis.BLEFlowSide) -> String) -> String {
+            let mac = value(trial.clientFlow)
+            let phone = trial.gatewayFlow.map(value) ?? "not supplied"
+            return "| \(mac) | \(phone) |"
+        }
+        out.append("| Item | Mac | iPhone |")
+        out.append("|---|---|---|")
+        out.append("| Credit mode " + cells(flowModes))
+        out.append("| Flow samples " + cells({ String($0.samples) }))
+        out.append("| Data sent (B) " + cells({ String($0.bytesSent) }))
+        out.append("| Data received (B) " + cells({ String($0.bytesReceived) }))
+        out.append("| Grants sent / received " + cells({ "\($0.grantsSent) / \($0.grantsReceived)" }))
+        out.append("| Control bytes sent / received " + cells({ "\($0.controlBytesSent) / \($0.controlBytesReceived)" }))
+        out.append("| Grants sent per MiB received " + cells({ perMiB($0.grantsSent, of: $0.bytesReceived) }))
+        out.append("| Grants received per MiB sent " + cells({ perMiB($0.grantsReceived, of: $0.bytesSent) }))
+        out.append("| Control bytes sent, % of data received " + cells({ percent(Double($0.controlBytesSent), of: Double($0.bytesReceived)) }))
+        out.append("| Credit stalls " + cells({ String($0.creditStalls) }))
+        out.append("| Peak queued (B) " + cells({ String($0.peakQueuedBytes) }))
+        out.append("| Peak oldest queued age (s) " + cells({ seconds($0.peakOldestQueuedAge) }))
+        out.append("| Counter resets " + cells({ String($0.counterResets) }))
+        out.append("| Unusable flow entries " + cells({ String($0.unusableEntries) }))
+        out.append("")
+
+        out.append("### Runs")
+        out.append("")
+        if sides.allSatisfy({ $0.runs.isEmpty }) {
+            out.append("No run: no data moved between two flow samples.")
+        } else {
+            out.append("| Side | # | Start (s) | End (s) | Sent (B) | Received (B) | Sustained send (B/s) | Sustained receive (B/s) | Interior intervals | Grants sent / received | Control bytes sent / received | Stalls | Peak queue age (s) |")
+            out.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+            for side in sides {
+                for (index, run) in side.runs.prefix(flowRowLimit).enumerated() {
+                    let send = run.sustainedSendRate.map { fixed($0, decimals: 0) } ?? "n/a"
+                    let receive = run.sustainedReceiveRate.map { fixed($0, decimals: 0) } ?? "n/a"
+                    var grants = "n/a"
+                    if let s = run.grantsSent, let r = run.grantsReceived { grants = "\(s) / \(r)" }
+                    var control = "n/a"
+                    if let s = run.controlBytesSent, let r = run.controlBytesReceived { control = "\(s) / \(r)" }
+                    out.append("| \(sideName(side.side)) | \(index + 1) | \(seconds(run.start)) | \(seconds(run.end)) | \(run.bytesSent) | \(run.bytesReceived) | \(send) | \(receive) | \(run.interiorIntervals) | \(grants) | \(control) | \(run.creditStalls) | \(seconds(run.peakOldestQueuedAge)) |")
+                }
+                if side.runs.count > flowRowLimit {
+                    out.append("| \(sideName(side.side)) | \(side.runs.count - flowRowLimit) more runs not shown; see `--format flowcsv` | | | | | | | | | | | |")
+                }
+            }
+        }
+        out.append("")
+
+        out.append("### Data-link paths")
+        out.append("")
+        if sides.allSatisfy({ $0.paths.isEmpty }) {
+            out.append("No `pathAccepted` or `path` entries.")
+        } else {
+            out.append("| Side | Time (s) | Check | Path for transport |")
+            out.append("|---|---|---|---|")
+            for side in sides {
+                for item in side.paths.prefix(flowRowLimit) {
+                    let check = item.entry.kind == "pathAccepted" ? "accepted" : "refused"
+                    out.append("| \(sideName(side.side)) | \(seconds(item.time)) | \(check) | \(code(item.entry.value)) |")
+                }
+                if side.paths.count > flowRowLimit {
+                    out.append("| \(sideName(side.side)) | \(side.paths.count - flowRowLimit) more not shown | | |")
+                }
+            }
+        }
+        out.append("")
+        return out
+    }
+
+    /// T1.4: one `side` row per trace and one `run` row per run, for spreadsheets. Not read
+    /// by `summarize`; the trial CSV (`csv(_:)`) is unchanged.
+    public static let flowCSVHeader: [String] = [
+        "record", "variant", "lifecycle", "side", "index", "start_s", "end_s",
+        "bytes_sent", "bytes_received", "intervals", "interior_intervals",
+        "sustained_send_bytes_per_s", "sustained_receive_bytes_per_s",
+        "grants_sent", "grants_received", "control_bytes_sent", "control_bytes_received",
+        "credit_stalls", "peak_queued_bytes", "peak_oldest_queued_age_s", "credit_modes", "counter_resets",
+    ]
+
+    public static func flowCSV(_ trial: Trial) -> String {
+        let variant = variantLabel(trial.variant)
+        let lifecycle = lifecycleLabel(trial.lifecycle)
+        let sides: [TraceAnalysis.BLEFlowSide] = [trial.clientFlow] + (trial.gatewayFlow.map { [$0] } ?? [])
+        var rows: [[String]] = [flowCSVHeader]
+        func text(_ value: UInt64?) -> String { value.map { String($0) } ?? "" }
+        func rate(_ value: Double?) -> String { value.map { fixed($0, decimals: 0) } ?? "" }
+        for side in sides {
+            let modes: String = side.creditModes.filter { TraceAnalysis.creditModeNames.contains($0) }.joined(separator: "+")
+            var row: [String] = ["side", variant, lifecycle, side.side.rawValue, "", "", ""]
+            row += [String(side.bytesSent), String(side.bytesReceived), "", "", "", ""]
+            row += [String(side.grantsSent), String(side.grantsReceived)]
+            row += [String(side.controlBytesSent), String(side.controlBytesReceived)]
+            row += [String(side.creditStalls), String(side.peakQueuedBytes), seconds(side.peakOldestQueuedAge)]
+            row += [modes, String(side.counterResets)]
+            rows.append(row)
+            for (index, run) in side.runs.enumerated() {
+                var runRow: [String] = ["run", variant, lifecycle, side.side.rawValue, String(index + 1)]
+                runRow += [seconds(run.start), seconds(run.end), String(run.bytesSent), String(run.bytesReceived)]
+                runRow += [String(run.intervals), String(run.interiorIntervals)]
+                runRow += [rate(run.sustainedSendRate), rate(run.sustainedReceiveRate)]
+                runRow += [text(run.grantsSent), text(run.grantsReceived)]
+                runRow += [text(run.controlBytesSent), text(run.controlBytesReceived)]
+                runRow += [String(run.creditStalls), String(run.peakQueuedBytes), seconds(run.peakOldestQueuedAge)]
+                runRow += ["", ""]
+                rows.append(runRow)
+            }
+        }
+        return rows.map { $0.map(csvEscape).joined(separator: ",") }.joined(separator: "\n") + "\n"
     }
 
     static func offsetText(_ trial: Trial) -> String {
@@ -961,12 +1110,13 @@ public enum TraceReport {
         """
         usage:
           topspot-trace analyze --mac FILE --phone FILE [--offset SECONDS] [--end SECONDS]
-                                [--variant NAME] [--lifecycle NAME] [--format markdown|csv]
+                                [--variant NAME] [--lifecycle NAME] [--format markdown|csv|flowcsv]
           topspot-trace summarize FILE...
           topspot-trace help
 
         analyze    Aligns one trial's Mac and iPhone trace exports (JSON Lines) and prints a
-                   Markdown report, or with --format csv the trial and its outages as CSV.
+                   Markdown report, or with --format csv the trial and its outages as CSV,
+                   or with --format flowcsv each trace's BLE flow totals and runs as CSV.
         summarize  Pools CSV files written by `analyze --format csv`, one file per trial, by
                    lifecycle and variant, and prints a Markdown summary.
 
@@ -1067,7 +1217,9 @@ public enum TraceReport {
             lifecycle = l
         }
         let format = values["--format"] ?? "markdown"
-        guard format == "markdown" || format == "csv" else { return usageError("--format must be markdown or csv") }
+        guard ["markdown", "csv", "flowcsv"].contains(format) else {
+            return usageError("--format must be markdown, csv or flowcsv")
+        }
 
         let macText: String
         let phoneText: String
@@ -1088,7 +1240,12 @@ public enum TraceReport {
         if trial.offsetSource == .unaligned {
             warnings.append("topspot-trace: warning: no shared dataLinkReady event; the Mac trace was analyzed alone\n")
         }
-        let output = format == "csv" ? csv(trial) : markdown(trial)
+        let output: String
+        switch format {
+        case "csv": output = csv(trial)
+        case "flowcsv": output = flowCSV(trial)
+        default: output = markdown(trial)
+        }
         return CommandResult(exitCode: ExitCode.success, standardOutput: output, standardError: warnings.joined())
     }
 

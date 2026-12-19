@@ -26,6 +26,50 @@ public enum BLEFlowError: Error, Equatable, Sendable {
     case sealedCreditRefused
     /// The caller's sealed grant is longer than `BLECreditGrant.maximumSealedLength`.
     case sealedCreditTooLarge(Int)
+    /// `sendSealedControl` / `queueSealedControl`: the sealed message is longer than the room
+    /// reserved for it before sealing. Nothing was queued, but the seal spent a control-session
+    /// nonce, so the caller must treat its control session as lost. The endpoint is not failed.
+    case sealedControlTooLarge(Int)
+    /// `queueSealedControl`: the control queue refused a sealed message although room was
+    /// checked first, because the caller did not check (`canQueueControl`) or changed the queue
+    /// in between. Nothing was queued; as above the control session is lost.
+    case sealedControlNotQueued
+}
+
+/// Sizes of a control message sealed by Topspot's Noise control session (`SecureControl` in
+/// TopspotSecurity): `[envelope kind:1][ciphertext:plaintext length][tag:16]`. TopspotCore cannot
+/// import TopspotSecurity, so the figures are restated here; `BLECreditGrant.maximumSealedLength`
+/// relies on the same envelope (1 + 10 + 16 = 27 bytes).
+public enum BLESealedControl {
+    public static let envelopeLength = 1
+    public static let tagLength = 16
+    /// Bytes sealing adds to a plaintext: 17.
+    public static let overhead = envelopeLength + tagLength
+
+    /// The length of the sealed control message, as passed to `sendControl` or reserved with
+    /// `sendSealedControl`, for `plaintextLength` bytes of control plaintext:
+    /// `plaintextLength + 1 + 16`. The flow layer then adds its own 1-byte `BLEControlKind`
+    /// envelope and fragment headers; `BLEFlowEndpoint.controlWireLength(byteCount:)` counts those.
+    public static func sealedLength(plaintextLength: Int) -> Int { max(0, plaintextLength) + overhead }
+}
+
+/// What `BLEFlowEndpoint.cutPendingData()` dropped. Every byte counted here was refunded to this
+/// end's credit: the peer never counts a data message it did not receive whole.
+public struct BLEDataCut: Equatable, Sendable {
+    /// Payload bytes accepted from the application and never released to the link.
+    public var droppedUnreleasedBytes: Int
+    /// Payload bytes of the one message released to the link and not completely written.
+    public var droppedReleasedBytes: Int
+    /// Part of that message was already written. The peer holds a partial data message and must
+    /// drop it with `discardInboundData()` at the boundary the apps agree on, or its next data
+    /// fragment fails its endpoint (fail closed, never a spliced message).
+    public var cutMessageInFlight: Bool
+
+    public init(droppedUnreleasedBytes: Int = 0, droppedReleasedBytes: Int = 0, cutMessageInFlight: Bool = false) {
+        self.droppedUnreleasedBytes = droppedUnreleasedBytes
+        self.droppedReleasedBytes = droppedReleasedBytes
+        self.cutMessageInFlight = cutMessageInFlight
+    }
 }
 
 /// How credit grants travel on one BLE link (B2.3, docs/SECURITY.md gap 2).
@@ -142,8 +186,16 @@ public struct BLEFlowConfiguration: Equatable, Sendable {
     /// Fragment bytes for an `length`-byte message at the smallest usable write length. No
     /// larger write length needs more, so this bounds a message at any usable write length.
     static func worstCaseWireLength(_ length: Int) -> Int {
-        let firstRoom = BLEFragmenter.minimumWriteLength - BLEFragmenter.firstHeaderLength
-        let laterRoom = BLEFragmenter.minimumWriteLength - BLEFragmenter.continuationHeaderLength
+        wireLength(length, maximumWriteLength: BLEFragmenter.minimumWriteLength)
+    }
+
+    /// Exact fragment bytes `BLEFragmenter` produces for an `length`-byte message at
+    /// `maximumWriteLength` (at least `BLEFragmenter.minimumWriteLength`): the message, a 4-byte
+    /// header on the first fragment and a 2-byte header on each continuation.
+    static func wireLength(_ length: Int, maximumWriteLength: Int) -> Int {
+        let write = max(BLEFragmenter.minimumWriteLength, maximumWriteLength)
+        let firstRoom = write - BLEFragmenter.firstHeaderLength
+        let laterRoom = write - BLEFragmenter.continuationHeaderLength
         let rest = max(0, length - firstRoom)
         let continuations = (rest + laterRoom - 1) / laterRoom
         return length + BLEFragmenter.firstHeaderLength + continuations * BLEFragmenter.continuationHeaderLength
@@ -241,8 +293,14 @@ private struct BLEFlowFIFO<Element: Sendable>: Sendable {
 ///   control fragments ≤ `controlQueueLimit`; partial reassembly ≤ one message per channel
 ///   and `reassemblyTimeout`; unread received data ≤ `receiveWindow`.
 ///
-/// Only one data message is in the outbox at a time, so cancelling never cuts a message in
-/// half on the wire and never loses credit.
+/// Only one data message is in the outbox at a time, so `cancelPendingData()` never cuts a
+/// message in half on the wire and never loses credit. `cutPendingData()` also drops that
+/// message, written in part or not, for a data session that is being abandoned; see there.
+///
+/// Room before sealing (B2.4): a sealed control message spends a Noise nonce, so it must never
+/// be dropped for want of queue room after sealing. `canQueueControl(byteCount:)` answers the
+/// question exactly before sealing, and `sendSealedControl(maximumLength:seal:)` checks, seals
+/// and queues in one step, as sealed grants do.
 public struct BLEFlowEndpoint: Sendable {
     public let configuration: BLEFlowConfiguration
 
@@ -252,7 +310,11 @@ public struct BLEFlowEndpoint: Sendable {
     }
 
     private var outbox: BLEOutbox
-    private var reassembler: BLEReassembler
+    /// One reassembler per channel, so a data boundary can drop a partial data message
+    /// (`discardInboundData()`) without touching a partial control message. Each holds only its
+    /// own channel; together they behave as one `BLEReassembler` keyed by channel.
+    private var controlReassembler: BLEReassembler
+    private var dataReassembler: BLEReassembler
 
     // Credit mode.
     private let initialCreditMode: BLECreditMode
@@ -265,6 +327,10 @@ public struct BLEFlowEndpoint: Sendable {
     private var pending = BLEFlowFIFO<Queued>()
     private var pendingBytes = 0
     private var releasedEnqueuedAt: TimeInterval?
+    /// Payload bytes of the message in the outbox (0 if none), counted in `sentTotal` at release.
+    private var releasedLength = 0
+    /// At least one fragment of that message has been committed to the link.
+    private var releasedWritten = false
     private var sentTotal: UInt64 = 0
     private var creditLimit: UInt64 = 0
     private var stalled = false
@@ -304,9 +370,9 @@ public struct BLEFlowEndpoint: Sendable {
         outbox = BLEOutbox(maximumWriteLength: max(BLEFragmenter.minimumWriteLength, maximumWriteLength),
                            dataByteLimit: BLEFlowConfiguration.worstCaseWireLength(configuration.maximumDataMessageLength),
                            controlByteLimit: configuration.controlQueueLimit)
-        reassembler = BLEReassembler(maximumMessageLength: max(configuration.maximumDataMessageLength,
-                                                               configuration.maximumControlMessageLength + 1),
-                                     maximumAge: configuration.reassemblyTimeout)
+        let reassemblyBound = max(configuration.maximumDataMessageLength, configuration.maximumControlMessageLength + 1)
+        controlReassembler = BLEReassembler(maximumMessageLength: reassemblyBound, maximumAge: configuration.reassemblyTimeout)
+        dataReassembler = BLEReassembler(maximumMessageLength: reassemblyBound, maximumAge: configuration.reassemblyTimeout)
     }
 
     /// Applies a renegotiated write length to messages released from now on.
@@ -454,7 +520,8 @@ public struct BLEFlowEndpoint: Sendable {
     }
 
     /// Queues an application control message ahead of all data. Returns false when the
-    /// control queue is full.
+    /// control queue is full. A message that is sealed before this call should check room
+    /// first (`canQueueControl(byteCount:)`) or use `sendSealedControl(maximumLength:seal:)`.
     @discardableResult
     public mutating func sendControl(_ message: Data) throws -> Bool {
         guard message.count <= configuration.maximumControlMessageLength else {
@@ -465,6 +532,68 @@ public struct BLEFlowEndpoint: Sendable {
         return try outbox.enqueue(envelope, on: .control)
     }
 
+    // MARK: Control room (B2.4)
+
+    /// Control-queue bytes (fragment bytes, headers included) still free.
+    public var freeControlQueueBytes: Int { configuration.controlQueueLimit - outbox.queuedControlBytes }
+
+    /// Fragment bytes a `byteCount`-byte control message (as passed to `sendControl`) takes in
+    /// the control queue at the current write length: `BLEFragmenter` framing of the message plus
+    /// its 1-byte `BLEControlKind` envelope. For a sealed message, `byteCount` is
+    /// `BLESealedControl.sealedLength(plaintextLength:)`.
+    public func controlWireLength(byteCount: Int) -> Int {
+        BLEFlowConfiguration.wireLength(1 + max(0, byteCount), maximumWriteLength: outbox.maximumWriteLength)
+    }
+
+    /// Whether `sendControl` would queue a `byteCount`-byte message now: exactly, not a
+    /// bound. Cheap (arithmetic only), so a caller can ask before sealing and spend no Noise
+    /// nonce on a message the queue would refuse. False for a message over
+    /// `maximumControlMessageLength`, which `sendControl` refuses by throwing. Holds until the
+    /// queue or the write length changes; nothing in this endpoint changes either on its own.
+    public func canQueueControl(byteCount: Int) -> Bool {
+        guard byteCount >= 0, byteCount <= configuration.maximumControlMessageLength else { return false }
+        return controlWireLength(byteCount: byteCount) <= freeControlQueueBytes
+    }
+
+    /// Checks room for a sealed control message of up to `maximumLength` bytes, then calls
+    /// `seal` and queues what it returns ahead of all data, with nothing in between: the
+    /// pattern sealed credit grants use, for application control. Returns false, without
+    /// calling `seal`, when there is no room (backpressure: nothing was spent, try later), and
+    /// false when `seal` returns nil (it sealed nothing, by contract). Throws
+    /// `controlMessageTooLarge` before sealing if `maximumLength` can never fit; rethrows what
+    /// `seal` throws, queuing nothing; and throws `sealedControlTooLarge` if the sealed message
+    /// is longer than `maximumLength`, queuing nothing. No room stays reserved after any outcome.
+    /// `seal` must not use this endpoint.
+    @discardableResult
+    public mutating func sendSealedControl(maximumLength: Int, seal: () throws -> Data?) throws -> Bool {
+        guard maximumLength <= configuration.maximumControlMessageLength else {
+            throw BLEFlowError.controlMessageTooLarge(maximumLength)
+        }
+        guard canQueueControl(byteCount: maximumLength) else { return false }
+        guard let sealed = try seal() else { return false }
+        try queueSealedControl(sealed, reservedLength: maximumLength)
+        return true
+    }
+
+    /// The second half of `sendSealedControl`, for an adapter that must run the sealing
+    /// closure outside its own access to this endpoint: queues `sealed`, which the caller sealed
+    /// right after `canQueueControl(byteCount: reservedLength)` returned true, with no change to
+    /// this endpoint in between. Throws `sealedControlTooLarge` if `sealed` is longer than
+    /// `reservedLength`, and `sealedControlNotQueued` if the queue refuses it anyway; either way
+    /// nothing is queued and the caller's control session is lost (a nonce was spent).
+    public mutating func queueSealedControl(_ sealed: Data, reservedLength: Int) throws {
+        guard sealed.count <= reservedLength, sealed.count <= configuration.maximumControlMessageLength else {
+            throw BLEFlowError.sealedControlTooLarge(sealed.count)
+        }
+        var envelope = Data([BLEControlKind.application])
+        envelope.append(sealed)
+        guard (try? outbox.enqueue(envelope, on: .control)) == true else {
+            throw BLEFlowError.sealedControlNotQueued
+        }
+    }
+
+    // MARK: Cancelling data
+
     /// Drops data not yet released to the link and returns its size. A message already being
     /// written finishes, so the peer's reassembly and both credit counts stay consistent.
     @discardableResult
@@ -474,6 +603,66 @@ public struct BLEFlowEndpoint: Sendable {
         pendingBytes = 0
         stalled = false
         return dropped
+    }
+
+    /// Ends this end's outgoing data stream at a boundary, for a data session being abandoned
+    /// while the link stays up (B2.4): nothing written after this call belongs to the old
+    /// session. Drops every data byte not yet on the link: unreleased data, and the released
+    /// message even if part of it was already written. Control fragments, sealed grants
+    /// included, are never touched, and nothing else changes (credit mode, control queue).
+    ///
+    /// Credit stays consistent with the peer, which counts a data message only when it has
+    /// arrived whole: the released message's bytes are refunded to this end's credit
+    /// (`availableCredit` rises by `droppedReleasedBytes`), and unreleased bytes never consumed
+    /// any. Granted-but-unsent credit is therefore kept, not returned or lost: grants are
+    /// cumulative limits, so it simply carries the next data session's first bytes. Credit this
+    /// end granted the peer is untouched. `dataBytesSent` still counts what was already written.
+    ///
+    /// If `cutMessageInFlight` is true the peer holds the first part of a message whose rest
+    /// will never come. Both apps must agree on a boundary in the ordered link, normally a
+    /// control message this end queues after the cut: the peer calls `discardInboundData()`
+    /// when it reads that message, before any later data fragment. A peer that does not fails
+    /// its endpoint on the next data fragment (`interleavedMessage`) or when the partial ages
+    /// out (`partialDataExpired`): detected and fail closed, never a spliced message. So the
+    /// boundary must follow the cut within `reassemblyTimeout`; where no boundary will follow
+    /// (a data path that simply failed), use `cancelPendingData()`, which lets the message in
+    /// flight finish. After a failure there is nothing left to cut; the result is empty.
+    @discardableResult
+    public mutating func cutPendingData() -> BLEDataCut {
+        guard failure == nil else { return BLEDataCut() }
+        var cut = BLEDataCut(droppedUnreleasedBytes: pendingBytes)
+        pending.removeAll()
+        pendingBytes = 0
+        stalled = false
+        if outbox.queuedDataBytes > 0 {
+            cut.droppedReleasedBytes = releasedLength
+            cut.cutMessageInFlight = releasedWritten
+            sentTotal -= UInt64(releasedLength)
+            outbox.discardData()
+        }
+        releasedLength = 0
+        releasedWritten = false
+        releasedEnqueuedAt = nil
+        return cut
+    }
+
+    /// The receiving half of a data boundary: drops a partly received data message and every
+    /// received data message the application has not read, and returns their size. Unread
+    /// messages count as read, so their credit goes back to the peer (a grant becomes owed, as
+    /// after `readData()`); a partial message never counted against credit on either end once
+    /// the peer cut it. Call it exactly where the peer's boundary falls in the ordered link
+    /// (see `cutPendingData()`): a data fragment of the old session that arrives later fails the
+    /// endpoint or reaches the new data session, which refuses it. A partial control message is
+    /// never touched. A failed endpoint stays failed.
+    @discardableResult
+    public mutating func discardInboundData() -> Int {
+        let partial = dataReassembler.bufferedBytes
+        dataReassembler.reset()
+        let unread = unreadBytes
+        inbox.removeAll()
+        unreadBytes = 0
+        if unread > 0 { consumed(unread) }
+        return partial + unread
     }
 
     /// The fragment to write when the link can accept one, without removing it, so a write
@@ -493,7 +682,13 @@ public struct BLEFlowEndpoint: Sendable {
         if flags & 0x3F == BLEChannel.data.rawValue {
             let header = flags & 0x80 != 0 ? BLEFragmenter.firstHeaderLength : BLEFragmenter.continuationHeaderLength
             dataBytesSent += UInt64(taken.count - header)
-            if outbox.queuedDataBytes == 0 { releasedEnqueuedAt = nil }
+            if outbox.queuedDataBytes == 0 {
+                releasedEnqueuedAt = nil
+                releasedLength = 0
+                releasedWritten = false
+            } else {
+                releasedWritten = true
+            }
         } else {
             controlBytesSent += UInt64(taken.count)
         }
@@ -514,11 +709,20 @@ public struct BLEFlowEndpoint: Sendable {
     public mutating func receive(_ fragment: Data, now: TimeInterval) throws -> BLEFlowInbound? {
         if let failure { throw failure }
         do {
-            if reassembler.expire(now: now).contains(.data) { throw BLEFlowError.partialDataExpired }
+            controlReassembler.expire(now: now)
+            if dataReassembler.expire(now: now).contains(.data) { throw BLEFlowError.partialDataExpired }
             if let flags = fragment.first, flags & 0x3F == BLEChannel.control.rawValue {
                 controlBytesReceived += UInt64(fragment.count)
             }
-            guard case let (channel, message)? = try reassembler.accept(fragment, now: now) else { return nil }
+            // Data fragments go to the data reassembler; everything else, including empty
+            // fragments and unknown channels, to the control one, which rejects them as before.
+            let accepted: (BLEChannel, Data)?
+            if let flags = fragment.first, flags & 0x3F == BLEChannel.data.rawValue {
+                accepted = try dataReassembler.accept(fragment, now: now)
+            } else {
+                accepted = try controlReassembler.accept(fragment, now: now)
+            }
+            guard case let (channel, message)? = accepted else { return nil }
             switch channel {
             case .control: return try acceptControl(message)
             case .data: return try acceptData(message)
@@ -536,12 +740,7 @@ public struct BLEFlowEndpoint: Sendable {
     public mutating func readData() -> Data? {
         guard let message = inbox.pop() else { return nil }
         unreadBytes -= message.count
-        consumedTotal += UInt64(message.count)
-        let window = UInt64(configuration.receiveWindow)
-        let reclaimable = consumedTotal + window - advertisedLimit
-        if reclaimable >= max(1, window / 4) || (unreadBytes == 0 && reclaimable > 0) {
-            grantOwed = true
-        }
+        consumed(message.count)
         return message
     }
 
@@ -563,6 +762,16 @@ public struct BLEFlowEndpoint: Sendable {
     }
 
     // MARK: Internals
+
+    /// Counts `count` received bytes as read and owes a grant once enough credit is reclaimable.
+    private mutating func consumed(_ count: Int) {
+        consumedTotal += UInt64(count)
+        let window = UInt64(configuration.receiveWindow)
+        let reclaimable = consumedTotal + window - advertisedLimit
+        if reclaimable >= max(1, window / 4) || (unreadBytes == 0 && reclaimable > 0) {
+            grantOwed = true
+        }
+    }
 
     private mutating func append(_ message: Data, now: TimeInterval) {
         pending.push(Queued(message: message, enqueuedAt: now))
@@ -604,6 +813,8 @@ public struct BLEFlowEndpoint: Sendable {
         pendingBytes -= head.message.count
         sentTotal += cost
         releasedEnqueuedAt = head.enqueuedAt
+        releasedLength = head.message.count
+        releasedWritten = false
         stalled = false
     }
 
@@ -660,5 +871,7 @@ public struct BLEFlowEndpoint: Sendable {
         stalled = false
         outbox.discardData()
         releasedEnqueuedAt = nil
+        releasedLength = 0
+        releasedWritten = false
     }
 }

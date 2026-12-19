@@ -306,4 +306,134 @@ final class TraceAnalysisTests: XCTestCase {
         XCTAssertNil(TraceAnalysis.failureLayer(of: TraceEntry(t: 0, kind: "lifecycle", value: "locked")))
         XCTAssertNil(TraceAnalysis.failureLayer(of: TraceEntry(t: 0, kind: "cellular", value: "available")))
     }
+
+    // MARK: BLE flow (T1.4)
+
+    private func flow(_ t: Double, tx: Int, stalls: Int = 0, queue: Int = 0, age: String = "0.0",
+                      grants: (Int, Int), control: (Int, Int)) -> [(Double, String, String)] {
+        [(t, "bleFlow", "tx \(tx), rx 0, queue \(queue), age \(age) s, stalls \(stalls)"),
+         (t, "bleGrants", "grants tx/rx \(grants.0)/\(grants.1), control bytes tx/rx \(control.0)/\(control.1)")]
+    }
+
+    /// A Mac sending: one bulk run (0-20 s), an idle gap, a reset at 50 s and a short run.
+    private var flowTrace: String {
+        var items: [(Double, String, String)] = [(0, "creditMode", "awaiting")]
+        items += flow(0, tx: 0, grants: (1, 1), control: (14, 14))
+        items += [(1, "creditMode", "sealed"), (1.5, "creditMode", "sealed")]
+        items += flow(10, tx: 1000, stalls: 1, grants: (1, 1), control: (14, 14))
+        items += flow(12, tx: 3000, stalls: 1, grants: (1, 2), control: (14, 28))
+        items += flow(14, tx: 5000, stalls: 2, queue: 8192, age: "0.5", grants: (1, 3), control: (14, 42))
+        items += flow(16, tx: 7000, stalls: 2, age: "1.25", grants: (1, 4), control: (14, 56))
+        items += flow(20, tx: 7500, stalls: 2, grants: (1, 4), control: (14, 56))
+        items += [(30, "bleFlow", "tx 5, rx"), (35, "bleGrants", "grants tx/rx 1/4, control bytes tx/rx 14/56")]
+        items += flow(40, tx: 7500, stalls: 2, grants: (1, 4), control: (14, 56))
+        items += [(41, "pathAccepted", "peerToPeer for peerWiFi"), (42, "path", "infrastructureWiFi for peerWiFi"),
+                  (43, "pathAccepted", "wlan0 for peerWiFi"), (44, "creditMode", "bogus")]
+        items += flow(50, tx: 100, grants: (0, 0), control: (0, 0))
+        items += flow(52, tx: 300, grants: (1, 1), control: (14, 14))
+        return traceLines(items)
+    }
+
+    func testFlowValuesParseStrictly() {
+        XCTAssertEqual(TraceAnalysis.parseBLEFlow("tx 1, rx 2, queue 3, age 0.5 s, stalls 4, stalled"),
+                       TraceAnalysis.BLEFlowFigures(sent: 1, received: 2, queued: 3, oldestQueuedAge: 0.5, stalls: 4, stalled: true))
+        XCTAssertEqual(TraceAnalysis.parseBLEFlow("tx 0, rx 0, queue 0, age 0.0 s, stalls 0")?.stalled, false)
+        XCTAssertEqual(TraceAnalysis.parseBLEFlow("tx 999999999999, rx 999999999999, queue 999999999, age 99999.999 s, stalls 999999999, stalled")?.sent,
+                       999_999_999_999)
+        for bad in ["", "tx 1", "tx -1, rx 2, queue 3, age 0.5 s, stalls 4", "tx 1, rx 2, queue 3, age nan s, stalls 4",
+                    "tx 1, rx 2, queue 3, age 1e5 s, stalls 4", "tx 1, rx 2, queue 3, age 1.2.3 s, stalls 4",
+                    "tx 1, rx 2, queue 3, age 0.5 s, stalls 4, stalled, x", "tx 1, rx 2, queue 3, age 0.5 s, stalls 4, idle",
+                    "tx 99999999999999999999, rx 2, queue 3, age 0.5 s, stalls 4",
+                    "tx 1, rx 2, queue 3, age  s, stalls 4", "rx 1, tx 2, queue 3, age 0.5 s, stalls 4"] {
+            XCTAssertNil(TraceAnalysis.parseBLEFlow(bad), bad)
+        }
+        XCTAssertEqual(TraceAnalysis.parseBLEGrants("grants tx/rx 1/2, control bytes tx/rx 3/4"),
+                       TraceAnalysis.BLEGrantFigures(grantsSent: 1, grantsReceived: 2, controlBytesSent: 3, controlBytesReceived: 4))
+        for bad in ["grants tx/rx 1/, control bytes tx/rx 3/4", "grants tx/rx 1/2/3, control bytes tx/rx 3/4",
+                    "grants tx/rx 1/2", "grants 1/2, control bytes tx/rx 3/4"] {
+            XCTAssertNil(TraceAnalysis.parseBLEGrants(bad), bad)
+        }
+        XCTAssertTrue(TraceAnalysis.isPathValue("peerToPeer for peerWiFi"))
+        XCTAssertFalse(TraceAnalysis.isPathValue("awdl0 for peerWiFi"))
+        XCTAssertFalse(TraceAnalysis.isPathValue("peerToPeer for wifi"))
+    }
+
+    func testFlowRunsTotalsAndResets() throws {
+        let side = TraceAnalysis.bleFlow(of: TraceAnalysis.parse(jsonLines: flowTrace), side: .client)
+        XCTAssertEqual(side.samples, 9)
+        XCTAssertEqual(side.unusableEntries, 4, "a bad bleFlow, an orphan bleGrants, a bad pathAccepted, a bad creditMode")
+        XCTAssertEqual(side.counterResets, 1)
+        XCTAssertEqual(side.creditModes, ["awaiting", "sealed"])
+        XCTAssertEqual(side.bytesSent, 7800, "7500 on the first link, 300 after the reset")
+        XCTAssertEqual(side.bytesReceived, 0)
+        XCTAssertEqual(side.grantsSent, 2)
+        XCTAssertEqual(side.grantsReceived, 5)
+        XCTAssertEqual(side.controlBytesSent, 28)
+        XCTAssertEqual(side.controlBytesReceived, 70)
+        XCTAssertEqual(side.creditStalls, 2)
+        XCTAssertEqual(side.peakQueuedBytes, 8192)
+        XCTAssertEqual(side.peakOldestQueuedAge, 1.25, accuracy: analysisAccuracy)
+        XCTAssertEqual(side.paths.map { $0.entry.kind }, ["pathAccepted", "path"])
+
+        XCTAssertEqual(side.runs.count, 2)
+        let bulk = side.runs[0]
+        XCTAssertEqual(bulk.start, 0, accuracy: analysisAccuracy)
+        XCTAssertEqual(bulk.end, 20, accuracy: analysisAccuracy)
+        XCTAssertEqual(bulk.bytesSent, 7500)
+        XCTAssertEqual(bulk.intervals, 5)
+        XCTAssertEqual(bulk.interiorIntervals, 3)
+        XCTAssertEqual(try XCTUnwrap(bulk.sustainedSendRate), 1000, accuracy: analysisAccuracy, "6000 B over 6 s")
+        XCTAssertEqual(try XCTUnwrap(bulk.sustainedReceiveRate), 0, accuracy: analysisAccuracy)
+        XCTAssertEqual(bulk.grantsSent, 0)
+        XCTAssertEqual(bulk.grantsReceived, 3)
+        XCTAssertEqual(bulk.controlBytesReceived, 42)
+        XCTAssertEqual(bulk.creditStalls, 2)
+        XCTAssertEqual(bulk.peakQueuedBytes, 8192)
+
+        let short = side.runs[1]
+        XCTAssertEqual(short.start, 40, accuracy: analysisAccuracy)
+        XCTAssertEqual(short.end, 52, accuracy: analysisAccuracy)
+        XCTAssertEqual(short.bytesSent, 300)
+        XCTAssertEqual(short.intervals, 2)
+        XCTAssertEqual(short.interiorIntervals, 0)
+        XCTAssertNil(short.sustainedSendRate, "fewer than three intervals: no sustained rate")
+        XCTAssertEqual(short.grantsSent, 1)
+        XCTAssertEqual(short.controlBytesSent, 14)
+    }
+
+    func testFlowOffsetEndAndMissingGrants() {
+        let lines = traceLines([
+            (0, "bleFlow", "tx 0, rx 0, queue 0, age 0.0 s, stalls 0"),
+            (1, "bleFlow", "tx 0, rx 100, queue 0, age 0.0 s, stalls 0"),
+            (2, "bleFlow", "tx 0, rx 300, queue 0, age 0.0 s, stalls 0"),
+            (3, "bleFlow", "tx 0, rx 600, queue 0, age 0.0 s, stalls 0"),
+            (4, "bleFlow", "tx 0, rx 700, queue 0, age 0.0 s, stalls 0"),
+            (9, "bleFlow", "tx 0, rx 900, queue 0, age 0.0 s, stalls 0"),
+        ])
+        let side = TraceAnalysis.bleFlow(of: TraceAnalysis.parse(jsonLines: lines), side: .gateway, offset: 2, end: 6)
+        XCTAssertEqual(side.samples, 5, "the sample at 9 + 2 = 11 s is after the end")
+        XCTAssertEqual(side.bytesReceived, 700)
+        XCTAssertEqual(side.runs.count, 1)
+        XCTAssertEqual(side.runs[0].start, 2, accuracy: analysisAccuracy)
+        XCTAssertEqual(side.runs[0].end, 6, accuracy: analysisAccuracy)
+        XCTAssertEqual(side.runs[0].sustainedReceiveRate ?? -1, 250, accuracy: analysisAccuracy, "500 B over 2 s")
+        XCTAssertNil(side.runs[0].grantsReceived, "no bleGrants entries")
+        XCTAssertEqual(side.grantsSent, 0)
+    }
+
+    func testFlowAnalysisNeverCrashesOnHostileCounters() {
+        let lines = traceLines([
+            (0, "bleFlow", "tx 18446744073709551615, rx 18446744073709551615, queue 0, age 0.0 s, stalls 18446744073709551615"),
+            (1, "bleFlow", "tx 1, rx 1, queue 0, age 0.0 s, stalls 1"),
+            (2, "bleFlow", "tx 18446744073709551615, rx 18446744073709551615, queue 18446744073709551615, age 0.0 s, stalls 0"),
+            (2, "bleFlow", "tx 18446744073709551615, rx 0, queue 0, age 0.0 s, stalls 0"),
+        ])
+        let side = TraceAnalysis.bleFlow(of: TraceAnalysis.parse(jsonLines: lines), side: .client)
+        XCTAssertEqual(side.bytesSent, UInt64.max, "sums saturate")
+        XCTAssertEqual(side.samples, 4)
+        XCTAssertTrue(side.runs.allSatisfy { $0.sustainedSendRate == nil || $0.sustainedSendRate!.isFinite })
+        let empty = TraceAnalysis.bleFlow(of: TraceAnalysis.parse(jsonLines: ""), side: .client)
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertEqual(empty.runs, [])
+    }
 }

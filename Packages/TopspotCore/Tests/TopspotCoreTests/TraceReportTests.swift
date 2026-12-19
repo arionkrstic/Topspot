@@ -88,14 +88,30 @@ final class TraceReportTests: XCTestCase {
             .pathObserved(.peerToPeer, for: .peerWiFi), .pathObserved(.personalHotspot, for: .usb),
             .resume(streams: 4), .queue(bytes: 65_536, oldestAge: 1.234), .cellular(false),
             .controlRecovered(after: 12.5), .heartbeat(interval: 15),
+            .lifecycle("pairingRevoked"), .lifecycle("probeControlReplay"), .lifecycle("probeDataReplay"),
+            .lifecycle("probePlaintextGrant"),
+            .pathAccepted(.peerToPeer, for: .peerWiFi), .pathAccepted(.usb, for: .usb),
+            .creditMode(.awaitingAuthentication), .creditMode(.sealed), .creditMode(.plaintext),
+            .bleFlow(BLEFlowSample()),
+            .bleFlow(BLEFlowSample(dataBytesSent: 1_234_567, dataBytesReceived: 89, queuedDataBytes: 81_920,
+                                   oldestQueuedAge: 2.345, creditStalls: 17, isCreditStalled: true,
+                                   grantsSent: 300, grantsReceived: 2, controlBytesSent: 9_600, controlBytesReceived: 40)),
+            // The largest values the recorder can write, and values it caps or cleans.
+            .bleFlow(BLEFlowSample(dataBytesSent: .max, dataBytesReceived: .max, queuedDataBytes: .max,
+                                   oldestQueuedAge: 1e300, creditStalls: .max, isCreditStalled: true,
+                                   grantsSent: .max, grantsReceived: .max, controlBytesSent: .max, controlBytesReceived: .max)),
+            .bleFlow(BLEFlowSample(queuedDataBytes: -5, oldestQueuedAge: .nan, creditStalls: -1, grantsSent: .min)),
+            .bleFlow(BLEFlowSample(oldestQueuedAge: .infinity)),
         ]
+        // `bleFlow` writes two entries (`bleFlow` and `bleGrants`).
+        let flowEvents = events.filter { if case .bleFlow = $0 { return true } else { return false } }.count
         for (index, event) in events.enumerated() {
             recorder.record(event, now: Double(index) * 1.5 + 1234.001)
         }
         let screened = TraceReport.screen(jsonLines: recorder.exportJSONLines())
-        XCTAssertEqual(screened.lineCount, events.count)
+        XCTAssertEqual(screened.lineCount, events.count + flowEvents)
         XCTAssertEqual(screened.rejectedCount, 0)
-        XCTAssertEqual(TraceAnalysis.parse(jsonLines: screened.acceptedJSONLines).entries.count, events.count)
+        XCTAssertEqual(TraceAnalysis.parse(jsonLines: screened.acceptedJSONLines).entries.count, events.count + flowEvents)
     }
 
     func testSensitiveLookingLinesAreRefusedByReason() {
@@ -388,7 +404,7 @@ final class TraceReportTests: XCTestCase {
             (["analyze", "--mac", "mac.jsonl", "--phone", "phone.jsonl", "--lifecycle", "pocket"], "--lifecycle must be one of"),
             (["analyze", "--mac", "mac.jsonl", "--phone", "phone.jsonl", "--offset", "nan"], "--offset needs a number"),
             (["analyze", "--mac", "mac.jsonl", "--phone", "phone.jsonl", "--end", "-1"], "--end needs a number"),
-            (["analyze", "--mac", "mac.jsonl", "--phone", "phone.jsonl", "--format", "html"], "--format must be markdown or csv"),
+            (["analyze", "--mac", "mac.jsonl", "--phone", "phone.jsonl", "--format", "html"], "--format must be markdown, csv or flowcsv"),
             (["frobnicate"], "unknown command frobnicate"),
         ]
         for (arguments, message) in usageCases {

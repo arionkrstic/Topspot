@@ -15,19 +15,35 @@ import TopspotCore
 /// loss resets the characteristics and the flow, so the next link starts clean, and
 /// callbacks from the old service's characteristics are ignored.
 ///
+/// `disconnect()` is quiet (B2.4): the app calls it when it has already declared control lost
+/// (or never had a link), so the link it ends never reports `onLinkLost`. Links are told apart
+/// by generation: each `connect(_:)` starts a new one, and a callback from a superseded link
+/// (its late `didDisconnect`, or delegate callbacks before the new link's `didConnect`) is
+/// ignored, even when the gateway keeps the same identifier. CoreBluetooth gives callbacks no
+/// link token, but delivers them in order on `queue`, so a link this central ended itself owes
+/// exactly the `didDisconnect` that arrives before any later `didConnect` for that identifier.
+///
+/// Room and boundaries (B2.4): `canQueueControl(byteCount:)` and
+/// `sendSealedControl(plaintextLength:seal:)` let the app avoid sealing (spending a Noise
+/// nonce on) a control message the queue would refuse; `cutPendingData()` and
+/// `discardInboundData()` cut an abandoned BLE data session's bytes at an agreed boundary, and
+/// `cancelPendingData()` drops unsent data where there is no boundary.
+///
 /// Credit (B2.3): each link starts with `BLECreditMode.awaitingAuthentication`, so no data
 /// credit moves before the app has authenticated the gateway. The app then calls
 /// `negotiateCredit(sealed:)` from the gateway's capability advert, seals the grants this end
 /// owes through `sealCredit`, and passes opened grants to `receiveSealedCredit(_:)`.
 ///
 /// Status: written against the public CoreBluetooth API; not yet compiled on an Apple SDK.
-/// The `BLEFlowEndpoint` wiring and the sealed-credit plumbing are not yet compiled either.
+/// The `BLEFlowEndpoint` wiring, the sealed-credit plumbing and the B2.4 room check, data cut
+/// and quiet-disconnect changes are not yet compiled either.
 public final class ControlCentral: NSObject {
     public var onAvailability: ((BluetoothAvailability) -> Void)?
     /// A gateway advertising the Topspot service was seen. Identity is not yet proven.
     public var onDiscovered: ((UUID) -> Void)?
     public var onLinkReady: ((UUID) -> Void)?
-    /// Control is gone. Called once per link; the error is `ControlServiceInvalidated`
+    /// Control is gone. Called at most once per link, never for a link ended by
+    /// `disconnect()`, and never for a superseded link; the error is `ControlServiceInvalidated`
     /// when the gateway withdrew the service. Rediscover by scanning again.
     public var onLinkLost: ((UUID, Error?) -> Void)?
     public var onMessage: ((BLEChannel, Data) -> Void)?
@@ -53,9 +69,15 @@ public final class ControlCentral: NSObject {
     private var linkReady = false
     /// The current link's loss has been reported, or there is no link.
     private var lossReported = true
-    /// Disconnects this central asked for after already reporting the loss; their
-    /// callbacks must not report it again or reset a newer connection.
-    private var quietDisconnects = 0
+    /// `didConnect` has arrived for the current link. Peripheral callbacks before it come from a
+    /// superseded link of the same gateway and are ignored.
+    private var connected = false
+    /// `didDisconnect` callbacks owed, by gateway identifier, for links this central ended
+    /// itself after their loss was reported or with no loss to report (`disconnect()`, a
+    /// withdrawn service). Each one is consumed silently, so it can neither report a second loss
+    /// nor reset a newer link of the same gateway. A `didConnect` for the identifier clears its
+    /// count, because callbacks arrive in order and an owed one would have come first.
+    private var owedQuietDisconnects: [UUID: Int] = [:]
     private let clock: () -> TimeInterval
 
     /// - Parameter restoreIdentifier: enables CoreBluetooth state restoration where supported.
@@ -78,9 +100,11 @@ public final class ControlCentral: NSObject {
 
     public func stopScanning() { manager.stopScan() }
 
-    /// Connects to a previously discovered or retrieved gateway, from a clean state.
+    /// Connects to a previously discovered or retrieved gateway, from a clean state. Starts a
+    /// new link generation: a link still current is ended quietly first.
     public func connect(_ identifier: UUID) {
         guard let target = manager.retrievePeripherals(withIdentifiers: [identifier]).first else { return }
+        if let current = peripheral { endQuietly(current) }
         resetLink()
         peripheral = target
         target.delegate = self
@@ -88,14 +112,21 @@ public final class ControlCentral: NSObject {
         manager.connect(target, options: nil)
     }
 
+    /// Ends the current link without reporting it: call it when the app has already declared
+    /// control lost, or wants no report (pairing ended, a fallback to scanning). The link's
+    /// later `didDisconnect` is consumed, so it neither fires `onLinkLost` (a second control
+    /// loss) nor resets a newer `connect(_:)` to the same gateway.
     public func disconnect() {
-        if let peripheral { manager.cancelPeripheralConnection(peripheral) }
+        if let peripheral { endQuietly(peripheral) }
+        peripheral = nil
+        lossReported = true
         resetLink()
     }
 
     /// Queues a message. Data is a byte stream, split into flow-sized messages and queued
     /// all or nothing. Returns false when the send buffer or control queue is full
-    /// (backpressure).
+    /// (backpressure). A control message sealed before this call should check
+    /// `canQueueControl(byteCount:)` first, or go through `sendSealedControl`.
     @discardableResult
     public func send(_ message: Data, on channel: BLEChannel) throws -> Bool {
         let queued: Bool
@@ -105,6 +136,72 @@ public final class ControlCentral: NSObject {
         }
         pump()
         return queued
+    }
+
+    /// Whether `send(_:on: .control)` would queue a `byteCount`-byte control message now.
+    /// Exact and cheap; for a message sealed by the control session pass
+    /// `BLESealedControl.sealedLength(plaintextLength:)` (plaintext + 1 + 16). Stays true until
+    /// something is queued or the write length changes, both only on this central's queue.
+    public func canQueueControl(byteCount: Int) -> Bool { flow.canQueueControl(byteCount: byteCount) }
+
+    /// Checks room, seals and queues one control message with nothing in between, so no Noise
+    /// nonce is ever spent on a message the queue refuses. Room is reserved for
+    /// `BLESealedControl.sealedLength(plaintextLength:)` bytes. Returns false, without calling
+    /// `seal`, when the control queue lacks room (backpressure, nothing spent: not control loss),
+    /// and false when `seal` returns nil (nothing sealed). Throws `controlMessageTooLarge` before
+    /// sealing if the message can never fit, rethrows `seal`'s error, and throws
+    /// `sealedControlTooLarge` or `sealedControlNotQueued` if the sealed message could not be
+    /// queued after sealing: then a nonce was spent and control is lost. `seal` runs outside this
+    /// central's flow access and may store the session it advanced; it must not call back into
+    /// this central. After queuing, the pump may seal an owed credit grant through `sealCredit`,
+    /// which sees the session `seal` stored.
+    @discardableResult
+    public func sendSealedControl(plaintextLength: Int, seal: () throws -> Data?) throws -> Bool {
+        let reserved = BLESealedControl.sealedLength(plaintextLength: plaintextLength)
+        guard reserved <= flow.configuration.maximumControlMessageLength else {
+            throw BLEFlowError.controlMessageTooLarge(reserved)
+        }
+        guard flow.canQueueControl(byteCount: reserved) else { return false }
+        guard let sealed = try seal() else { return false }
+        try flow.queueSealedControl(sealed, reservedLength: reserved)
+        pump()
+        return true
+    }
+
+    /// Drops data not yet released to the radio (`BLEFlowEndpoint.cancelPendingData()`) and
+    /// returns its size. A message already being written finishes, so the gateway's reassembly and
+    /// both credit counts stay whole without any boundary. Use it when a BLE data session ends
+    /// with no agreed boundary (a failure, a close); the gateway app drops the finished message
+    /// because its own session for it is gone or refuses it.
+    @discardableResult
+    public func cancelPendingData() -> Int {
+        let dropped = flow.cancelPendingData()
+        pump()
+        return dropped
+    }
+
+    /// Cuts this end's BLE data stream at an agreed boundary (`BLEFlowEndpoint.cutPendingData()`):
+    /// every data byte not yet written is dropped, a message part-written included; control is never
+    /// touched; credit for dropped bytes is refunded, so the next data session starts with all
+    /// the credit the gateway granted. Call it just before queuing the control message that marks
+    /// the boundary; the gateway must call `discardInboundData()` when it reads that message, or a
+    /// part-written message fails its flow (fail closed). May seal an owed grant through `sealCredit`.
+    @discardableResult
+    public func cutPendingData() -> BLEDataCut {
+        let cut = flow.cutPendingData()
+        pump()
+        return cut
+    }
+
+    /// Drops a partly received data message and any unread data at the gateway's boundary
+    /// (`BLEFlowEndpoint.discardInboundData()`), returning their credit. Call it when the control
+    /// message that marks the gateway's boundary is read, before any later data fragment is.
+    /// May seal an owed credit grant through `sealCredit`.
+    @discardableResult
+    public func discardInboundData() -> Int {
+        let dropped = flow.discardInboundData()
+        pump()
+        return dropped
     }
 
     public var queuedDataBytes: Int { flow.metrics(now: clock()).queuedDataBytes }
@@ -149,6 +246,7 @@ public final class ControlCentral: NSObject {
     private func resetLink() {
         characteristics = [:]
         linkReady = false
+        connected = false
         flow = BLEFlowEndpoint(configuration: flow.configuration,
                                maximumWriteLength: BLEFragmenter.minimumWriteLength,
                                creditMode: .awaitingAuthentication)
@@ -166,17 +264,43 @@ public final class ControlCentral: NSObject {
         } catch {}
     }
 
-    /// Resets the link and reports its loss, once per link.
-    private func linkLost(_ peripheral: CBPeripheral, _ error: Error?) {
+    /// Cancels `target`'s connection, owing its `didDisconnect` if one will come.
+    private func endQuietly(_ target: CBPeripheral) {
+        if target.state == .connected || target.state == .connecting {
+            owedQuietDisconnects[target.identifier, default: 0] += 1
+        }
+        manager.cancelPeripheralConnection(target)
+    }
+
+    /// Consumes an owed `didDisconnect` for `identifier`, if there is one.
+    private func consumeQuietDisconnect(_ identifier: UUID) -> Bool {
+        guard let owed = owedQuietDisconnects[identifier], owed > 0 else { return false }
+        owedQuietDisconnects[identifier] = owed > 1 ? owed - 1 : nil
+        return true
+    }
+
+    /// Ends the current link and reports its loss, once per link. The link is cleared before
+    /// `onLinkLost` runs, so a `connect(_:)` the app makes from inside it starts a new
+    /// generation that nothing here touches afterwards. `cancel` also ends the radio link
+    /// quietly (a withdrawn service).
+    private func linkLost(_ peripheral: CBPeripheral, _ error: Error?, cancel: Bool = false) {
         resetLink()
+        if cancel { endQuietly(peripheral) }
+        self.peripheral = nil
         guard !lossReported else { return }
         lossReported = true
         onLinkLost?(peripheral.identifier, error)
     }
 
-    /// Whether a callback belongs to the current gateway.
+    /// Whether a central-manager callback belongs to the current gateway.
     private func isCurrent(_ peripheral: CBPeripheral) -> Bool {
         self.peripheral.map { $0 === peripheral || $0.identifier == peripheral.identifier } ?? false
+    }
+
+    /// Whether a peripheral callback belongs to the current, connected link rather than a
+    /// superseded one of the same gateway.
+    private func isCurrentLink(_ peripheral: CBPeripheral) -> Bool {
+        connected && isCurrent(peripheral)
     }
 
     /// Whether a characteristic is one of the current link's, not a stale one from a
@@ -213,9 +337,9 @@ extension ControlCentral: CBCentralManagerDelegate {
         // connection, and CoreBluetooth need not call didDisconnect for them, so report
         // the loss here. `.unknown` (as at launch) is not a loss.
         let ended: Set<CBManagerState> = [.poweredOff, .resetting, .unauthorized, .unsupported]
-        if ended.contains(central.state), let peripheral {
-            quietDisconnects = 0
-            linkLost(peripheral, nil)
+        if ended.contains(central.state) {
+            owedQuietDisconnects.removeAll()
+            if let peripheral { linkLost(peripheral, nil) }
         }
         onAvailability?(BluetoothAvailability(central.state))
     }
@@ -226,6 +350,7 @@ extension ControlCentral: CBCentralManagerDelegate {
             peripheral = restored
             restored.delegate = self
             lossReported = false
+            connected = restored.state == .connected
         }
     }
 
@@ -237,25 +362,25 @@ extension ControlCentral: CBCentralManagerDelegate {
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard isCurrent(peripheral) else { return }
         // A quiet disconnect still owed would have arrived before this connection.
-        quietDisconnects = 0
+        owedQuietDisconnects[peripheral.identifier] = nil
         resetLink()
         lossReported = false
+        connected = true
         peripheral.discoverServices([TopspotGATT.service])
     }
 
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-        guard isCurrent(peripheral) else { return }
+        // Not consumed as quiet: cancelling a pending connection does not report a failure,
+        // so a failure here belongs to the current attempt.
+        guard isCurrent(peripheral), !connected else { return }
         linkLost(peripheral, error)
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        // The end of a link this central ended itself (its loss already reported, or none to
+        // report). A newer connection to the same gateway may be pending; leave it alone.
+        if consumeQuietDisconnect(peripheral.identifier) { return }
         guard isCurrent(peripheral) else { return }
-        if quietDisconnects > 0 {
-            // The end of a link whose loss was already reported. A newer connection may
-            // be pending; leave its state alone.
-            quietDisconnects -= 1
-            return
-        }
         linkLost(peripheral, error)
     }
 }
@@ -270,16 +395,14 @@ extension ControlCentral: CBPeripheralDelegate {
     /// disconnect, so the next link is a fresh connection, discovery and handshake
     /// (the app rediscovers by scanning on `onLinkLost`).
     public func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
-        guard isCurrent(peripheral), invalidatedServices.contains(where: { $0.uuid == TopspotGATT.service }) else { return }
-        linkLost(peripheral, ControlServiceInvalidated())
-        if peripheral.state == .connected || peripheral.state == .connecting {
-            quietDisconnects += 1
-            manager.cancelPeripheralConnection(peripheral)
-        }
+        guard isCurrentLink(peripheral), invalidatedServices.contains(where: { $0.uuid == TopspotGATT.service }) else { return }
+        // Cancelled before the loss is reported, so a reconnect from inside `onLinkLost`
+        // is never cancelled by this link's teardown.
+        linkLost(peripheral, ControlServiceInvalidated(), cancel: true)
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard isCurrent(peripheral) else { return }
+        guard isCurrentLink(peripheral) else { return }
         guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == TopspotGATT.service }) else {
             manager.cancelPeripheralConnection(peripheral)
             return
@@ -288,7 +411,7 @@ extension ControlCentral: CBPeripheralDelegate {
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard isCurrent(peripheral), service.uuid == TopspotGATT.service else { return }
+        guard isCurrentLink(peripheral), service.uuid == TopspotGATT.service else { return }
         for characteristic in service.characteristics ?? [] {
             guard let channel = TopspotGATT.channel(for: characteristic.uuid) else { continue }
             characteristics[channel] = characteristic
@@ -302,7 +425,7 @@ extension ControlCentral: CBPeripheralDelegate {
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        guard isCurrent(peripheral), isCurrent(characteristic) else { return }
+        guard isCurrentLink(peripheral), isCurrent(characteristic) else { return }
         let subscribed = characteristics.values.filter(\.isNotifying).count
         if error == nil, subscribed == BLEChannel.allCases.count, !linkReady {
             linkReady = true
@@ -312,7 +435,7 @@ extension ControlCentral: CBPeripheralDelegate {
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard isCurrent(peripheral), isCurrent(characteristic), error == nil, let value = characteristic.value,
+        guard isCurrentLink(peripheral), isCurrent(characteristic), error == nil, let value = characteristic.value,
               let expected = TopspotGATT.channel(for: characteristic.uuid) else { return }
         if let flags = value.first, flags & 0x3F != expected.rawValue {
             onProtocolError?(.framing(.unknownChannel(flags & 0x3F)))
@@ -333,7 +456,7 @@ extension ControlCentral: CBPeripheralDelegate {
     }
 
     public func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
-        guard isCurrent(peripheral) else { return }
+        guard isCurrentLink(peripheral) else { return }
         pump()
         onDataSpace?()
     }

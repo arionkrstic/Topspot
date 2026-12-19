@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · B2 — The Bluetooth adapters can now check for room before sealing a control message, so a full queue no longer wastes an encryption nonce; they can drop stale data at a data-session boundary with consistent credit; and the Mac no longer reports a link loss twice or lets a late callback from an old link disturb a new one. The traces can record Bluetooth data counters, how credit was sent and which network path a link was accepted on, and topspot-trace reports them. Procedures with provisional pass numbers now exist for the Bluetooth throughput trial and the security device checks. Written by parallel workers; CI result in the next record.
+
 - 2026-12-19 · D1 — Neither device now waits on the other over Bluetooth control without a bound: a control link must authenticate within 10 seconds (the iPhone pauses this during pairing), and a proposal must be answered within 10 seconds or it is handled like a rejection, with backoff in Auto. Written by a parallel worker with soak faults for silent handshakes and lost decisions; CI result in the next record.
 
 - 2026-12-19 · D1 — CI on the setup-deadline change ran 432 tests with 1 failure: a security test expected the gateway's acceptance without its new deadline wake. Updated that expectation; no production change.

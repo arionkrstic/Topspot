@@ -385,3 +385,384 @@ public enum TraceAnalysis {
         return true
     }
 }
+
+// MARK: - BLE flow (T1.4)
+
+/// T1.4 / B2.2: what one trace's `bleFlow`, `bleGrants`, `creditMode`, `pathAccepted` and
+/// `path` entries say about its BLE link and its data-link path checks.
+///
+/// Counters are cumulative per BLE link and restart from zero when the endpoint resets, so a
+/// counter that goes down starts a new baseline: the increase is counted from zero, as
+/// `DemandMeter` does. Totals count the first sample from zero too (the counters start at zero
+/// when the link starts); if the recorder dropped its oldest entries, bytes moved before the
+/// first kept sample are attributed to it.
+///
+/// A run is a stretch of consecutive sample intervals in which data moved (sent or received).
+/// `BLEFlowTraceGate` records one unchanged sample after each burst, so bursts separated by
+/// more than its interval form separate runs.
+/// Its first interval starts while the link may still have been idle and its last one ends
+/// after data stopped, so sustained rates use only the run's interior intervals (all but the
+/// first and the last), and need at least three intervals. Rates are payload bytes of the BLE
+/// flow layer, which carries the sealed data-link records, not application bytes.
+extension TraceAnalysis {
+    /// Figures of one `bleFlow` entry.
+    public struct BLEFlowFigures: Equatable, Sendable {
+        public let sent: UInt64
+        public let received: UInt64
+        public let queued: UInt64
+        public let oldestQueuedAge: Double
+        public let stalls: UInt64
+        public let stalled: Bool
+
+        public init(sent: UInt64, received: UInt64, queued: UInt64, oldestQueuedAge: Double, stalls: UInt64, stalled: Bool) {
+            self.sent = sent
+            self.received = received
+            self.queued = queued
+            self.oldestQueuedAge = oldestQueuedAge
+            self.stalls = stalls
+            self.stalled = stalled
+        }
+    }
+
+    /// Figures of one `bleGrants` entry.
+    public struct BLEGrantFigures: Equatable, Sendable {
+        public let grantsSent: UInt64
+        public let grantsReceived: UInt64
+        public let controlBytesSent: UInt64
+        public let controlBytesReceived: UInt64
+
+        public init(grantsSent: UInt64, grantsReceived: UInt64, controlBytesSent: UInt64, controlBytesReceived: UInt64) {
+            self.grantsSent = grantsSent
+            self.grantsReceived = grantsReceived
+            self.controlBytesSent = controlBytesSent
+            self.controlBytesReceived = controlBytesReceived
+        }
+    }
+
+    /// One stretch of moving data on one side.
+    public struct BLEFlowRun: Equatable, Sendable {
+        public let start: Double
+        public let end: Double
+        public let bytesSent: UInt64
+        public let bytesReceived: UInt64
+        /// Intervals of the run, and interior intervals with a positive duration.
+        public let intervals: Int
+        public let interiorIntervals: Int
+        /// Payload bytes per second over the interior intervals; nil with none.
+        public let sustainedSendRate: Double?
+        public let sustainedReceiveRate: Double?
+        /// Nil unless every sample of the run had its `bleGrants` entry.
+        public let grantsSent: UInt64?
+        public let grantsReceived: UInt64?
+        public let controlBytesSent: UInt64?
+        public let controlBytesReceived: UInt64?
+        public let creditStalls: UInt64
+        public let peakQueuedBytes: UInt64
+        public let peakOldestQueuedAge: Double
+
+        public var duration: Double { end - start }
+
+        public init(start: Double, end: Double, bytesSent: UInt64, bytesReceived: UInt64,
+                    intervals: Int, interiorIntervals: Int,
+                    sustainedSendRate: Double?, sustainedReceiveRate: Double?,
+                    grantsSent: UInt64?, grantsReceived: UInt64?,
+                    controlBytesSent: UInt64?, controlBytesReceived: UInt64?,
+                    creditStalls: UInt64, peakQueuedBytes: UInt64, peakOldestQueuedAge: Double) {
+            self.start = start
+            self.end = end
+            self.bytesSent = bytesSent
+            self.bytesReceived = bytesReceived
+            self.intervals = intervals
+            self.interiorIntervals = interiorIntervals
+            self.sustainedSendRate = sustainedSendRate
+            self.sustainedReceiveRate = sustainedReceiveRate
+            self.grantsSent = grantsSent
+            self.grantsReceived = grantsReceived
+            self.controlBytesSent = controlBytesSent
+            self.controlBytesReceived = controlBytesReceived
+            self.creditStalls = creditStalls
+            self.peakQueuedBytes = peakQueuedBytes
+            self.peakOldestQueuedAge = peakOldestQueuedAge
+        }
+    }
+
+    /// One side's BLE flow and path entries.
+    public struct BLEFlowSide: Equatable, Sendable {
+        public let side: Side
+        /// `bleFlow` entries used.
+        public let samples: Int
+        /// Flow entries (`bleFlow`, `bleGrants`, `creditMode`, `pathAccepted`) whose value did
+        /// not parse, and `bleGrants` entries with no `bleFlow` entry at the same time.
+        public let unusableEntries: Int
+        public let counterResets: Int
+        /// `creditMode` values in time order, repeats in a row collapsed.
+        public let creditModes: [String]
+        public let bytesSent: UInt64
+        public let bytesReceived: UInt64
+        public let grantsSent: UInt64
+        public let grantsReceived: UInt64
+        public let controlBytesSent: UInt64
+        public let controlBytesReceived: UInt64
+        public let creditStalls: UInt64
+        public let peakQueuedBytes: UInt64
+        public let peakOldestQueuedAge: Double
+        public let runs: [BLEFlowRun]
+        /// `pathAccepted` and `path` (refused) entries, in time order.
+        public let paths: [AlignedEntry]
+
+        public init(side: Side, samples: Int, unusableEntries: Int, counterResets: Int, creditModes: [String],
+                    bytesSent: UInt64, bytesReceived: UInt64, grantsSent: UInt64, grantsReceived: UInt64,
+                    controlBytesSent: UInt64, controlBytesReceived: UInt64, creditStalls: UInt64,
+                    peakQueuedBytes: UInt64, peakOldestQueuedAge: Double, runs: [BLEFlowRun], paths: [AlignedEntry]) {
+            self.side = side
+            self.samples = samples
+            self.unusableEntries = unusableEntries
+            self.counterResets = counterResets
+            self.creditModes = creditModes
+            self.bytesSent = bytesSent
+            self.bytesReceived = bytesReceived
+            self.grantsSent = grantsSent
+            self.grantsReceived = grantsReceived
+            self.controlBytesSent = controlBytesSent
+            self.controlBytesReceived = controlBytesReceived
+            self.creditStalls = creditStalls
+            self.peakQueuedBytes = peakQueuedBytes
+            self.peakOldestQueuedAge = peakOldestQueuedAge
+            self.runs = runs
+            self.paths = paths
+        }
+
+        /// True when the side holds no flow, credit-mode or path entry at all.
+        public var isEmpty: Bool { samples == 0 && creditModes.isEmpty && paths.isEmpty && unusableEntries == 0 }
+    }
+
+    // MARK: Parsing flow values
+
+    /// A decimal count of at most 20 digits after `prefix`, or nil.
+    static func flowCount<S: StringProtocol>(_ text: S, prefix: String) -> UInt64? {
+        guard text.hasPrefix(prefix) else { return nil }
+        return plainCount(text.dropFirst(prefix.count))
+    }
+
+    static func plainCount<S: StringProtocol>(_ digits: S) -> UInt64? {
+        guard !digits.isEmpty, digits.count <= 20,
+              digits.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }) else { return nil }
+        return UInt64(String(digits))
+    }
+
+    /// Two counts written as `a/b` after `prefix`.
+    static func flowPair<S: StringProtocol>(_ text: S, prefix: String) -> (UInt64, UInt64)? {
+        guard text.hasPrefix(prefix) else { return nil }
+        let pair = text.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard pair.count == 2, let a = plainCount(pair[0]), let b = plainCount(pair[1]) else { return nil }
+        return (a, b)
+    }
+
+    /// Parses `tx N, rx N, queue N, age A s, stalls N[, stalled]`, as `TraceRecorder` writes it.
+    public static func parseBLEFlow(_ value: String) -> BLEFlowFigures? {
+        let parts = value.components(separatedBy: ", ")
+        guard parts.count == 5 || (parts.count == 6 && parts[5] == "stalled"),
+              let sent = flowCount(parts[0], prefix: "tx "),
+              let received = flowCount(parts[1], prefix: "rx "),
+              let queued = flowCount(parts[2], prefix: "queue "),
+              let stalls = flowCount(parts[4], prefix: "stalls "),
+              parts[3].hasPrefix("age "), parts[3].hasSuffix(" s") else { return nil }
+        let ageText = parts[3].dropFirst("age ".count).dropLast(" s".count)
+        guard !ageText.isEmpty, ageText.count <= 24,
+              ageText.unicodeScalars.allSatisfy({ ($0.value >= 48 && $0.value <= 57) || $0 == "." }),
+              let age = Double(String(ageText)), age.isFinite, age >= 0 else { return nil }
+        return BLEFlowFigures(sent: sent, received: received, queued: queued, oldestQueuedAge: age,
+                              stalls: stalls, stalled: parts.count == 6)
+    }
+
+    /// Parses `grants tx/rx A/B, control bytes tx/rx C/D`.
+    public static func parseBLEGrants(_ value: String) -> BLEGrantFigures? {
+        let parts = value.components(separatedBy: ", ")
+        guard parts.count == 2,
+              let grants = flowPair(parts[0], prefix: "grants tx/rx "),
+              let control = flowPair(parts[1], prefix: "control bytes tx/rx ") else { return nil }
+        return BLEGrantFigures(grantsSent: grants.0, grantsReceived: grants.1,
+                               controlBytesSent: control.0, controlBytesReceived: control.1)
+    }
+
+    /// The credit-mode names `TraceRecorder.creditModeName` writes.
+    public static let creditModeNames: Set<String> = ["awaiting", "sealed", "plaintext"]
+
+    /// Whether a `pathAccepted` or `path` value is `<ObservedPath> for <TransportKind>`.
+    public static func isPathValue(_ value: String) -> Bool {
+        let parts = value.components(separatedBy: " for ")
+        return parts.count == 2 && ObservedPath(rawValue: parts[0]) != nil && TransportKind(rawValue: parts[1]) != nil
+    }
+
+    // MARK: Summarizing one side
+
+    static func saturatingAdd(_ a: UInt64, _ b: UInt64) -> UInt64 {
+        let (sum, overflow) = a.addingReportingOverflow(b)
+        return overflow ? UInt64.max : sum
+    }
+
+    /// The increase from `previous` to `current`, counting from zero after a reset.
+    static func counterDelta(_ previous: UInt64?, _ current: UInt64) -> UInt64 {
+        guard let previous = previous else { return current }
+        return current >= previous ? current - previous : current
+    }
+
+    private struct FlowPoint {
+        let time: Double
+        let rawTime: Double
+        let flow: BLEFlowFigures
+        var grants: BLEGrantFigures?
+    }
+
+    /// Summarizes one side's flow and path entries. `offset` is added to every time (the
+    /// gateway offset for an aligned iPhone trace, otherwise 0); entries whose shifted time is
+    /// after `end`, when given, are left out.
+    public static func bleFlow(of trace: ParsedTrace, side: Side, offset: Double = 0, end: Double? = nil) -> BLEFlowSide {
+        var points: [FlowPoint] = []
+        var unusable = 0
+        var modes: [String] = []
+        var paths: [AlignedEntry] = []
+        for entry in trace.entries {
+            let time = entry.t + offset
+            if let end = end, time > end { continue }
+            switch entry.kind {
+            case "bleFlow":
+                if let flow = parseBLEFlow(entry.value) {
+                    points.append(FlowPoint(time: time, rawTime: entry.t, flow: flow, grants: nil))
+                } else {
+                    unusable += 1
+                }
+            case "bleGrants":
+                if let grants = parseBLEGrants(entry.value), let last = points.last,
+                   last.rawTime == entry.t, last.grants == nil {
+                    points[points.count - 1].grants = grants
+                } else {
+                    unusable += 1
+                }
+            case "creditMode":
+                if creditModeNames.contains(entry.value) {
+                    if modes.last != entry.value { modes.append(entry.value) }
+                } else {
+                    unusable += 1
+                }
+            case "pathAccepted", "path":
+                if isPathValue(entry.value) {
+                    paths.append(AlignedEntry(time: time, side: side, entry: entry))
+                } else if entry.kind == "pathAccepted" {
+                    unusable += 1
+                }
+            default:
+                break
+            }
+        }
+
+        // Per-sample increases. Grant increases are from the last sample that had grants.
+        var dSent: [UInt64] = []
+        var dReceived: [UInt64] = []
+        var dStalls: [UInt64] = []
+        var dGrantsSent: [UInt64?] = []
+        var dGrantsReceived: [UInt64?] = []
+        var dControlSent: [UInt64?] = []
+        var dControlReceived: [UInt64?] = []
+        var resets = 0
+        var previous: BLEFlowFigures?
+        var previousGrants: BLEGrantFigures?
+        for point in points {
+            let f = point.flow
+            if let p = previous, f.sent < p.sent || f.received < p.received { resets += 1 }
+            dSent.append(counterDelta(previous?.sent, f.sent))
+            dReceived.append(counterDelta(previous?.received, f.received))
+            dStalls.append(counterDelta(previous?.stalls, f.stalls))
+            previous = f
+            if let g = point.grants {
+                dGrantsSent.append(counterDelta(previousGrants?.grantsSent, g.grantsSent))
+                dGrantsReceived.append(counterDelta(previousGrants?.grantsReceived, g.grantsReceived))
+                dControlSent.append(counterDelta(previousGrants?.controlBytesSent, g.controlBytesSent))
+                dControlReceived.append(counterDelta(previousGrants?.controlBytesReceived, g.controlBytesReceived))
+                previousGrants = g
+            } else {
+                dGrantsSent.append(nil)
+                dGrantsReceived.append(nil)
+                dControlSent.append(nil)
+                dControlReceived.append(nil)
+            }
+        }
+
+        func total(_ values: [UInt64]) -> UInt64 { values.reduce(UInt64(0)) { saturatingAdd($0, $1) } }
+        func totalKnown(_ values: [UInt64?]) -> UInt64 { values.reduce(UInt64(0)) { saturatingAdd($0, $1 ?? 0) } }
+
+        // Runs: maximal stretches of intervals (i-1, i), i >= 1, in which data moved.
+        var runs: [BLEFlowRun] = []
+        var i = 1
+        while i < points.count {
+            guard dSent[i] > 0 || dReceived[i] > 0 else {
+                i += 1
+                continue
+            }
+            let first = i
+            while i + 1 < points.count && (dSent[i + 1] > 0 || dReceived[i + 1] > 0) { i += 1 }
+            let last = i
+            runs.append(makeRun(points: points, first: first, last: last, dSent: dSent, dReceived: dReceived,
+                                dStalls: dStalls, dGrantsSent: dGrantsSent, dGrantsReceived: dGrantsReceived,
+                                dControlSent: dControlSent, dControlReceived: dControlReceived))
+            i += 1
+        }
+
+        return BLEFlowSide(side: side, samples: points.count, unusableEntries: unusable, counterResets: resets,
+                           creditModes: modes, bytesSent: total(dSent), bytesReceived: total(dReceived),
+                           grantsSent: totalKnown(dGrantsSent), grantsReceived: totalKnown(dGrantsReceived),
+                           controlBytesSent: totalKnown(dControlSent), controlBytesReceived: totalKnown(dControlReceived),
+                           creditStalls: total(dStalls),
+                           peakQueuedBytes: points.map { $0.flow.queued }.max() ?? 0,
+                           peakOldestQueuedAge: points.map { $0.flow.oldestQueuedAge }.max() ?? 0,
+                           runs: runs, paths: paths)
+    }
+
+    private static func makeRun(points: [FlowPoint], first: Int, last: Int,
+                                dSent: [UInt64], dReceived: [UInt64], dStalls: [UInt64],
+                                dGrantsSent: [UInt64?], dGrantsReceived: [UInt64?],
+                                dControlSent: [UInt64?], dControlReceived: [UInt64?]) -> BLEFlowRun {
+        let range = first...last
+        var sent: UInt64 = 0
+        var received: UInt64 = 0
+        var stalls: UInt64 = 0
+        for k in range {
+            sent = saturatingAdd(sent, dSent[k])
+            received = saturatingAdd(received, dReceived[k])
+            stalls = saturatingAdd(stalls, dStalls[k])
+        }
+        // Interior intervals: all but the run's first and last, with a positive duration.
+        var interiorSent = 0.0
+        var interiorReceived = 0.0
+        var interiorTime = 0.0
+        var interior = 0
+        if last - first >= 2 {
+            for k in (first + 1)...(last - 1) {
+                let duration = points[k].time - points[k - 1].time
+                guard duration > 0, duration.isFinite else { continue }
+                interior += 1
+                interiorTime += duration
+                interiorSent += Double(dSent[k])
+                interiorReceived += Double(dReceived[k])
+            }
+        }
+        let haveTime = interior > 0 && interiorTime > 0
+        // Grant figures only when the sample opening the run and every sample in it had grants.
+        let complete = points[(first - 1)...last].allSatisfy { $0.grants != nil }
+        func sum(_ values: [UInt64?]) -> UInt64? {
+            guard complete else { return nil }
+            return range.reduce(UInt64(0)) { saturatingAdd($0, values[$1] ?? 0) }
+        }
+        let window = points[(first - 1)...last]
+        return BLEFlowRun(start: points[first - 1].time, end: points[last].time,
+                          bytesSent: sent, bytesReceived: received,
+                          intervals: last - first + 1, interiorIntervals: interior,
+                          sustainedSendRate: haveTime ? interiorSent / interiorTime : nil,
+                          sustainedReceiveRate: haveTime ? interiorReceived / interiorTime : nil,
+                          grantsSent: sum(dGrantsSent), grantsReceived: sum(dGrantsReceived),
+                          controlBytesSent: sum(dControlSent), controlBytesReceived: sum(dControlReceived),
+                          creditStalls: stalls,
+                          peakQueuedBytes: window.map { $0.flow.queued }.max() ?? 0,
+                          peakOldestQueuedAge: window.map { $0.flow.oldestQueuedAge }.max() ?? 0)
+    }
+}
