@@ -950,7 +950,8 @@ final class AdversarialTests: XCTestCase {
         // Once the same client authenticates again, it negotiates as before.
         XCTAssertFalse(gateway.handle(.clientAuthenticated(client), now: 7).isEmpty)
         XCTAssertEqual(gateway.handle(.received(.proposeMode(ModeProposal(id: 2, mode: .auto, transport: .bluetooth))), now: 7),
-                       [.armData(.bluetooth), .send(.modeDecision(ModeDecision(proposalID: 2, accepted: true)))])
+                       [.armData(.bluetooth), .send(.modeDecision(ModeDecision(proposalID: 2, accepted: true))),
+                        .wake(at: 7 + DataSetupDeadlines().seconds(for: .bluetooth))])  // D24 setup deadline
         XCTAssertEqual(gateway.status, .serving(client, .peerWiFi))
     }
 }

@@ -325,3 +325,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Templates only; no run. Criteria checked against the procedures by script; links resolve; git diff --check clean.
 - Blockers: No clear pass criteria for B2.2 and B1.2 (no procedure, flow metrics not exported), the security device checks (no replay tooling or loopback test app; creditMode not traced), U1 trials 4, 6 and 8 and all of U1.2, first-build steps 1, 3, 5, 8f, 9 and 10, LT3 visibility, LT5 routing and the W2 repeat count.
 - Next: Write B2.2 and security device procedures with criteria; export BLEFlowMetrics and creditMode in the trace.
+
+## 2026-12-19 · D1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Fixed the one failure from the D24 setup-deadline commit: AdversarialTests.testGatewayMachineAcceptsNoControlBeforeAuthentication expected the gateway's acceptance effects without the new setup-deadline wake. The expectation now includes .wake(at: 7 + the BLE deadline). No production change.
+- Evidence: CI run 50449377685 on 856b53b: Executed 432 tests, with 1 failure (this assertion). All new D1.5 tests, including CandidateDeadlineTests and the stalled-setup soak, passed in that run. Result of this fix in the next record.
+- Blockers: none.
+- Next: Confirm CI and start round 7.
