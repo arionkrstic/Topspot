@@ -214,6 +214,14 @@ final class GatewayController: ObservableObject {
         }
         pairingMessage = "On your Mac, choose Pair an iPhone."
         peripheral.startAdvertising()
+        // A window that lapses unused while stopped must not leave BLE advertising on: nothing
+        // else stops it (an exchange that starts ends through `endPairing`, which does).
+        let until = window.openUntil
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, (until ?? 0) - wallClock) + 1) { [weak self] in
+            guard let self, self.window.openUntil == until, !self.running, self.pairing == nil,
+                  !self.window.isOpen(now: self.wallClock) else { return }
+            self.peripheral.stopAdvertising()
+        }
     }
 
     /// Seconds until pairing is possible again, in wall-clock time like the window and its
@@ -780,7 +788,12 @@ final class GatewayController: ObservableObject {
             awaitingResume = kind
             mux.streamStates { [weak self] states in
                 guard let record = try? ResumeRecord.encode(states.map(StreamPosition.init)) else { return }
-                DispatchQueue.main.async { self?.sendRecord(record, on: kind) }
+                DispatchQueue.main.async {
+                    // Only on the link this resume is for: a later link of the same kind sends its
+                    // own positions, and a second record there would reach the Mac's mux as data.
+                    guard let self, self.streams[kind] === stream else { return }
+                    self.sendRecord(record, on: kind)
+                }
             }
             return
         }
@@ -875,6 +888,9 @@ final class GatewayController: ObservableObject {
         let output = session.takeOutput()
         bleData = session
         queueBluetooth(output)
+        // Queuing can close the path (a backlog overflow or a flow failure): a closed session
+        // is not reported ready, as on the Mac.
+        guard bleData != nil else { return }
         if !wasEstablished && session.isEstablished { linkReady(.bluetooth) }
         for record in records {
             guard bleData != nil else { return }

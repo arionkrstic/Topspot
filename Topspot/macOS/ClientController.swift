@@ -604,8 +604,13 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             }
             listener.onAttemptFailed = { [weak self] _, observed in if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) } }
             listener.onFailure = { [weak self] _ in
-                self?.stopListener()  // a confirmed failure: the next open starts a new listener
-                self?.driver.post(.dataFailed(.peerWiFi))
+                guard let self else { return }
+                self.stopListener()  // a confirmed failure: the next open starts a new listener
+                // The listener keeps running after it hands over a link; a link already bound
+                // stays open and reports its own end, so only an open still waiting fails here
+                // (as the iPhone's USB listener does).
+                guard self.dataLinks[.peerWiFi] == nil else { return }
+                self.driver.post(.dataFailed(.peerWiFi))
             }
             // RECOVERY.md edit 4 (W2.3 `listener`): the control always starts a new listener;
             // the variant reuses one already running for this authenticated control session,
@@ -631,12 +636,18 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                                                          sessionHash: sessionHash, transport: .bluetooth) else {
                 return driver.post(.dataFailed(.bluetooth))
             }
-            queueBluetooth(session.takeOutput())
+            // Stored before the first message is queued: queuing can end the path (a backlog
+            // overflow, or a flow failure the pump reports), and that close must find this
+            // session and stream rather than be undone by storing them afterwards.
+            let output = session.takeOutput()
             bleData = session
-            // Only this stream may use or close the BLE path, as on the iPhone.
+            // Only this stream may use or close the BLE path, as on the iPhone. Its close is like
+            // a peer Wi-Fi or USB link closing under the mux: close and report it, so the
+            // machine does not keep BLE active with nothing open.
             streams[.bluetooth] = RecordByteStream.forBluetoothSession(
                 owner: self, current: { $0.streams[.bluetooth] },
-                send: { $0.sendBluetoothData($1) }, close: { $0.closeData(.bluetooth) })
+                send: { $0.sendBluetoothData($1) }, close: { $0.failBluetoothData() })
+            queueBluetooth(output)
         case .usb:
             usb.open(sessionHash: sessionHash, identity: identity, gatewayKey: key,
                      onEvent: { [weak self] event in self?.dataEvent(event, kind: .usb) }) { [weak self] result in
@@ -723,7 +734,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         mux.resume(on: stream, peerStreams: positions.map(\.muxState)) { [weak self] mine in
             guard let reply = try? ResumeRecord.encode(mine.map(StreamPosition.init)) else { return }
             DispatchQueue.main.async {
-                if kind == .bluetooth { self?.sendBluetoothData(reply) } else { link?.send(reply) }
+                // Only on the link this resume ran on: a later BLE session of the same kind would
+                // refuse it before its handshake (and fail), or carry it as mux data after.
+                guard let self, self.streams[kind] === stream else { return }
+                if kind == .bluetooth { self.sendBluetoothData(reply) } else { link?.send(reply) }
             }
         }
         muxTransport = kind
@@ -777,7 +791,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         // Sole owner while receiving, so a held partial record is not copied on every read.
         bleData = nil
         let wasEstablished = session.isEstablished
-        guard let records = try? session.receive(bytes) else { return driver.post(.dataFailed(.bluetooth)) }
+        // Closed, not only dropped, as when a send fails: the stream, its sealed backlog and the
+        // unsent fragments of the failed session must not linger under the mux.
+        guard let records = try? session.receive(bytes) else { return failBluetoothData() }
         // Store the session first: a backlog overflow in queueBluetooth closes the BLE
         // path, and that close must not be undone by writing the old session back.
         let output = session.takeOutput()

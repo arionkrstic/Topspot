@@ -71,6 +71,8 @@ final class SealedBacklog {
     static let limit = 1 << 20
     private var chunks: [Data] = []
     private(set) var byteCount = 0
+    /// Bumped by `removeAll`, so a drain notices that `write` emptied the backlog under it.
+    private var epoch = 0
 
     /// Queues `bytes`; false if that passed the bound, which empties the backlog.
     func append(_ bytes: Data) -> Bool {
@@ -81,12 +83,16 @@ final class SealedBacklog {
         return false
     }
 
-    /// Hands chunks to `write`, oldest first, until it refuses one.
+    /// Hands chunks to `write`, oldest first, until it refuses one. `write` can end the path
+    /// before it returns (the flow's pump reports a failure synchronously, and the owner's close
+    /// calls `removeAll`); the drain then stops instead of removing from an emptied queue.
     func drain(_ write: (Data) -> Bool) {
-        while let next = chunks.first, write(next) { byteCount -= chunks.removeFirst().count }
+        let current = epoch
+        while let next = chunks.first, write(next), epoch == current { byteCount -= chunks.removeFirst().count }
     }
 
     func removeAll() {
+        epoch &+= 1
         chunks.removeAll()
         byteCount = 0
     }
