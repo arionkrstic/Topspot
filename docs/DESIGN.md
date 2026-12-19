@@ -6,9 +6,9 @@
 flowchart LR
   App[Mac apps] --> Front[Loopback SOCKS / reviewed route helper]
   Front --> Session[Session and policy]
-  Session <-->|light data or control| BLE[BLE]
+  Session <-->|mandatory control + light data| BLE[BLE]
   Session <-->|bursts| Peer[Peer Wi-Fi]
-  Session <-->|authorized cable| Cable[USB]
+  Session <-->|selected cable| Cable[USB]
   BLE <--> Gateway[iPhone session host]
   Peer <--> Gateway
   Cable <--> Gateway
@@ -31,18 +31,20 @@ Proposed adapter operations: connect, authenticate, send/receive frames, publish
 
 ## D03 · Auto policy, initial hypotheses only
 
-Manual BLE only, peer Wi-Fi only and USB only never change transport. Disable unsupported modes with a reason. Auto prefers authorized, authenticated USB, then a healthy validated wireless data path. Start on BLE for light use if proved usable, else peer Wi-Fi. A control-only connection is not Internet access.
+**BLE is the mandatory control channel.** Every Mac and iPad session begins over BLE, including USB use. Discovery, confirmed pairing, peer authentication, configuration and settings synchronization, proxy mode proposals and acknowledgements always use BLE. Bind each new data path to the authenticated session. Data-plane framing, transport security, stream ACKs and offsets are distinct from mode decisions. Never use Wi-Fi, cable or a QR code as a substitute control path. Without control, block new sessions and changes, report control loss, attempt bounded BLE recovery and preserve local Stop. Document and test an explicit bounded policy for already-live traffic; do not silently renegotiate elsewhere.
+
+**Auto starts with peer Wi-Fi (intended AWDL), especially with the display on.** A dark display alone does not prove link loss. No ordinary LAN substitution. Build BLE forwarding for light traffic and failure recovery; validate it separately from mandatory control. A control link alone is not Internet access. Manual BLE only, peer Wi-Fi only and USB only constrain data, never control. Never silently override a manual selection.
 
 | Trigger | Action |
 |---|---|
 | Offered load above 30 KB/s for 3 s, backlog above 64 KiB, or unacceptable interactive delay | Attempt peer Wi-Fi while continuing BLE. Calibrate latency against interactive controls. |
-| Under 10 KB/s continuously for 60 s, queues drained, BLE healthy and at least 30 s on high speed | Move back to BLE after readiness. |
+| Under 10 KB/s continuously for 60 s, queues drained, BLE healthy and at least 30 s on high speed | Agree via BLE, migrate, then close Topspot’s Wi-Fi stream, not the system radio. |
 | Promotion fails | Keep working path. Retry with exponential backoff and jitter bounded to 1–60 s, with a finite attempt budget. |
 | Peer Wi-Fi fails | Immediately try viable BLE data, independent of Wi-Fi retry. Safety and link loss override dwell. |
-| USB arrives or leaves | Authenticate before preferring cable; on removal reevaluate wireless immediately in Auto. |
+| USB arrives or leaves | Charging alone does nothing. Choose USB explicitly via BLE and authenticate the cable. On detach USB-only reports offline; resume wireless on an agreed return to Auto. |
 | No usable link or cellular egress | Show offline or reconnecting, expire retained work, offer explicit retry. Never report connected from discovery alone. |
 
-Measure arrivals before throttling: bytes offered, oldest queue age, flow starts, RTT, loss, credits and delivered rate. Compare keeping BLE control warm against rediscovery for power cost. Test exact boundaries, noisy inputs and repeated failure. Energy superiority is not assumed.
+Measure arrivals before throttling: bytes offered, oldest queue age, flow starts, RTT, loss, credits and delivered rate. Measure mandatory BLE control overhead while Wi-Fi or USB carries data. Test exact boundaries, noisy inputs and repeated failure. Energy superiority is not assumed.
 
 ## D04 · Radio and execution boundaries
 

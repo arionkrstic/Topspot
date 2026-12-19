@@ -2,6 +2,10 @@
 
 No Topspot device runs recorded. Use `ID-run.md` for sanitized summaries. Keep raw traces private. No device names, network identifiers, destinations, keys or personal paths.
 
+## Control acceptance before proxy trials
+
+On each supported client, verify every data mode starts via BLE. With BLE denied, no new proxy may open, even over an authorized cable. Capture redacted event ordering for pairing, settings, mode proposal, peer acknowledgement and data readiness. Interrupt each step. Require no mode change without agreement, bounded recovery, local Stop and revocation. Verify that charging does not select USB and that Auto starts on peer Wi-Fi. Force Wi-Fi loss and sustained negligible demand separately: prove application bytes cross BLE, confirm closure of the old Wi-Fi stream and verify promotion under renewed demand. Record unavailable data separately from control failure.
+
 ## Trial procedure
 
 1. Record commit, approved build variant, hardware family, OS, settings, lifecycle, USB, radio permissions, Low Power Mode, infrastructure association, cellular conditions, battery, temperature and workload. Use matching starts and an idle control. Keep the phone ventilated. Stop on thermal warnings. Never stress a closed bag.

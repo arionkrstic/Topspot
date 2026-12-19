@@ -1,6 +1,8 @@
 # Topspot
 
-**An iPhone cellular connection for your Mac, without Personal Hotspot.** The goal is to carry light traffic over Bluetooth, switch to peer-to-peer Wi-Fi for bursts and prefer an authorized USB cable when attached. Topspot is a palindrome and a play on “hotspot.”
+**An iPhone cellular connection for your Mac, without Personal Hotspot.** Every session starts over Bluetooth LE. BLE always handles pairing, settings and proxy mode negotiation. Peer-to-peer Wi-Fi (target: AWDL) carries traffic by default. Auto switches to BLE data on Wi-Fi loss or sustained negligible demand, and back when needed. USB is a user-selected high-speed option, not a charging-triggered override. Topspot is a palindrome and a play on “hotspot.”
+
+[Current work](agents/BOARD.md) · [Engineering log](agents/WORKLOG.md) · [Mandatory recording rules](AGENTS.md)
 
 **Design stage · No Topspot build yet.** The inherited apps are still Passthrough. They can use Personal Hotspot. Do not run the upstream installer expecting the restrictions below. No speed, battery, carrier classification or locked-screen guarantees.
 
@@ -21,11 +23,11 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | W1 | Queued | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
 | W2 | Queued | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
 | P1 | Queued | Pocket Mode | Explicit foreground fallback restores display state safely. |
-| B1 | Queued | Bluetooth feasibility | Decide data, control only, foreground only or unsupported per lifecycle. |
+| B1 | Queued | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
 | B2 | Queued | Bluetooth forwarding | Real application bytes cross BLE with Wi-Fi and cable unavailable. |
 | M1 | Queued | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
 | D1 | Queued | Adaptive selection | Auto follows demand without flapping or silently using hotspot. |
-| U1 | Queued | Cable migration | Authorized USB wins in Auto; unplugging returns to verified wireless. |
+| U1 | Queued | Cable migration | Use USB by choice; test detach and explicit return to Auto. |
 | R1 | Queued | System routing and safety | Connect and disconnect leave no unintended network or power state. |
 | I1 | Queued | Native status surfaces | Every displayed state matches the data plane. |
 | Q1 | Queued | Release validation | Reproducible results for each advertised device, mode and lifecycle. |
@@ -61,7 +63,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ### S1 · Trust boundary
 
-- [ ] **S1.1** Require verified code or QR confirmation on both ends, Keychain keys, per-device revoke and encrypted links including cable. Review upstream TLS before reuse.
+- [ ] **S1.1** Pair over BLE with verified code or QR confirmation on both ends, Keychain keys, per-device revoke and encrypted links including cable. Review upstream TLS before reuse.
 - [ ] **S1.2** Test denied permissions, wrong peers, stale resumes, invalid lengths and quotas. No proxy beyond loopback without an authenticated channel.
 
 ### W1 · First usable connection
@@ -79,9 +81,9 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **P1.1** Warn that the phone remains unlocked. Use an animation-free black view, minimum brightness, temporary idle override and deliberate exit.
 - [ ] **P1.2** Restore on exit, interruption and lifecycle change; test crash recovery limits, battery and thermal stops. Measure power independently of lock.
 
-### B1 · Bluetooth feasibility
+### B1 · Bluetooth control and data trials
 
-- [ ] **B1.1** Try Mac central and phone peripheral, then reverse if needed. Compare GATT and supported L2CAP, restoration, app versus extension eligibility and IPC limits.
+- [ ] **B1.1** Implement BLE discovery, authenticated startup, settings sync and mode agreement. Test missing BLE and interruption. Begin with Mac central and phone peripheral. Compare GATT and supported L2CAP, restoration, app versus extension eligibility and IPC limits.
 - [ ] **B1.2** Measure authenticated two-way payloads, latency, energy, stalls and control responsiveness under load. Test with and without Live Activity. Discovery alone fails the data gate.
 
 ### B2 · Bluetooth forwarding
@@ -101,7 +103,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ### U1 · Cable migration
 
-- [ ] **U1.1** Authenticate before cutover. Cover trust denial, reconnect storms, mid-transfer detach and USB-only offline behavior.
+- [ ] **U1.1** Require BLE agreement and authenticate before cutover. Test charging without switching, trust denial, reconnect storms, mid-transfer detach and USB-only offline behavior.
 - [ ] **U1.2** Prove SSH, HTTPS and SSE continuity where sockets survive; compare route, resolver and proxy snapshots before and after.
 
 ### R1 · System routing and safety
@@ -130,6 +132,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-18 · P0 — Made Bluetooth control mandatory, corrected AWDL and USB policy, and added per-commit engineering logs. No application code changed.
 
 - 2026-12-18 · P0 — Pinned Passthrough, mapped existing code, separated fork automation and defined acceptance gates. No app changes or device trials.
 
