@@ -589,3 +589,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled (Apple SDK). Link and anchor check over the edited docs: none broken. No Swift under Topspot/ names SealedBacklog, queueBluetooth, drainBluetooth, takeOutput or gateway.handle.
 - Blockers: Xcode build (spots 17-19).
 - Next: First Xcode build.
+
+## 2026-12-19 · S1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 20 and recorded the A/B result.
+- Evidence: Run 50480652841 on fc1abc3: Executed 650 tests, with 0 failures (642 + 8 ReconnectGraceTests), first compile of the D31 fix. A/B base 13d7ca2: no row confirmed; six noise rows +16.4 to +16.6% in the median only, 1-3 of 3 runs overlapping, base spreads 15-17%; no data-path code changed, so runner variance.
+- Blockers: None.
+- Next: Round 21 or the final handoff.
