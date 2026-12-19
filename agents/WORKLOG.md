@@ -517,3 +517,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled (Apple-only). No Swift code still uses SealedBacklog, queueBluetooth, drainBluetooth or bluetoothBacklog. ClientController 919 to 899, GatewayController 1067 to 1042, SessionSupport 99 to 65 lines.
 - Blockers: Xcode build (BUILD-RISKS row 17) and a BLE-only device trial.
 - Next: First Xcode build; BLE-only trial with handshake, bulk transfer under backpressure and a mode switch away from and back to BLE.
+
+## 2026-12-19 · P2 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 16 and recorded its A/B table in docs/EFFICIENCY.md#measurements.
+- Evidence: Run 50471583115 on 61245dd: Executed 597 tests, with 0 failures (578 + 19 new), first compile of round 16's package changes. A/B base df9a254, 9 cases flagged faster in every run: codec 65519 B +77.6%, codec 65519/1448 +140.7%, codec 65519/kept +103.9%, stream 65536/all +77.3%, stream 65536/1448 +123.8%, stream 262144/16384 +16.5%, codec 1024 B +20.9%, codec 64 B +18.2%, stream 1024/all +18.2%; no case slower.
+- Blockers: None.
+- Next: Round 17.
