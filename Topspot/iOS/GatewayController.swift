@@ -97,6 +97,7 @@ final class GatewayController: ObservableObject {
         return SOCKS5Server(configuration: configuration, authenticator: nil)
     }()
     private var window = PairingWindow()
+    private var pairingConsent = GatewayPairingConsent()
     private let activity = GatewayActivity()
     private var meter = TrafficMeter(windowSize: 2)
     private var sampler: Timer?
@@ -215,7 +216,9 @@ final class GatewayController: ObservableObject {
     private func saveLedger() -> Bool { (try? store.save(window.ledger)) != nil }
 
     func openPairingWindow() {
-        guard identity != nil else { return }
+        // An explicit new window can allow a formerly removed Mac, but must not
+        // lift the revocation fence on an exchange already in progress.
+        guard identity != nil, pairing == nil else { return }
         let opened = window.open(now: wallClock)
         refreshPairingLock()
         guard opened else {
@@ -225,9 +228,10 @@ final class GatewayController: ObservableObject {
         }
         guard saveLedger() else {
             window.close()
-            pairingMessage = "Pairing is unavailable: this iPhone could not save its pairing record."
+            pairingStorageUnavailable()
             return
         }
+        pairingConsent.openNewWindow()
         pairingMessage = "On your Mac, choose Pair an iPhone."
         advertiseWithIdentity()
         // A window that lapses unused while stopped must not leave BLE advertising on: nothing
@@ -257,6 +261,7 @@ final class GatewayController: ObservableObject {
     /// Removes a Mac: its stored key, any live or held session, its data links and its mux.
     func revoke(_ client: PeerID) {
         guard identity != nil else { return }
+        if pairingConsent.revoke(client) { cancelRevokedPairing() }
         record(.lifecycle("pairingRevoked"))  // T1.4: live access ends even if the Keychain refuses
         let keyRemoved = (try? store.revoke(client)) != nil
         // The machine no longer accepts this Mac for the rest of this run, and replacing the
@@ -306,9 +311,14 @@ final class GatewayController: ObservableObject {
             guard let self else { return }
             if availability != self.bluetooth { self.record(.bluetooth(availability)) }
             self.assignIfChanged(\.bluetooth, availability)
-            // Let CoreBluetooth restore its state so we can clear any old service or
-            // advertisement after a relaunch without credentials.
-            if availability == .poweredOn, self.identity == nil { self.peripheral.stop() }
+            // CoreBluetooth stops the restored advertisement when powered on and not
+            // requested. Also remove its stale service after the delegate returns.
+            if availability == .poweredOn, self.identity == nil {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.identity == nil, self.bluetooth == .poweredOn else { return }
+                    self.peripheral.stop()
+                }
+            }
         }
         peripheral.onClientSubscribed = { [weak self] central in
             guard let self, self.identity != nil else { return }
@@ -328,12 +338,16 @@ final class GatewayController: ObservableObject {
             // While stopped, a subscriber may only pair (and only inside an open window).
             if self.running { self.beginControlSession() }
         }
-        peripheral.onClientGone = { [weak self] _ in self?.controlLinkGone() }
+        peripheral.onClientGone = { [weak self] _ in
+            guard let self, self.identity != nil else { return }
+            self.controlLinkGone()
+        }
         peripheral.onMessage = { [weak self] channel, bytes in self?.received(bytes, on: channel) }
         peripheral.onDataSpace = { [weak self] in self?.bleData?.drain() }
         peripheral.onProtocolError = { [weak self] _ in
+            guard let self, self.identity != nil else { return }
             // The flow is failed and cannot recover without a reset of both ends.
-            self?.endClientSession()
+            self.endClientSession()
         }
         // BLE credit grants travel sealed in the control session (B2.3). Not yet compiled.
         peripheral.sealCredit = { [weak self] grant in self?.sealCreditGrant(grant) }
@@ -929,20 +943,30 @@ final class GatewayController: ObservableObject {
         guard let identity, let message = try? PairingMessage(decoding: bytes) else { return }
         switch message {
         case .commit(let commitment):
-            guard pairing == nil, window.beginAttempt(now: wallClock) else { return sendPairing(.abort) }
-            saveLedger()
-            var responder = PairingResponder(localStatic: identity.privateKey)
-            guard let offer = try? responder.respond(toCommitment: commitment) else { return endPairing("Pairing failed.", failed: true) }
-            pairing = (responder, nil)
-            // D1.6: the exchange holds this link, so its authentication deadline is suspended
-            // until the pairing ends; without this the gateway drops the link after 10 s.
-            driver.post(.pairingInProgress(true))
-            pairingAttempt &+= 1
-            schedulePairingTimeout()
-            sendPairing(.offer(offer))
+            guard pairing == nil else { return sendPairing(.abort) }
+            switch GatewayPairingStart.prepare(commitment: commitment, identity: identity, window: &window,
+                                               now: wallClock, store: store) {
+            case .refused:
+                sendPairing(.abort)
+            case .storageUnavailable:
+                sendPairing(.abort)
+                pairingStorageUnavailable()
+            case .invalidCommitment:
+                endPairing("Pairing failed.", failed: true)
+            case .ready(let responder, let offer):
+                pairing = (responder, nil)
+                // D1.6: the exchange holds this link, so its authentication deadline is suspended
+                // until the pairing ends; without this the gateway drops the link after 10 s.
+                driver.post(.pairingInProgress(true))
+                pairingAttempt &+= 1
+                schedulePairingTimeout()
+                sendPairing(.offer(offer))
+            }
         case .reveal(let reveal):
             guard var current = pairing, current.confirmation == nil else { return }
             guard let outcome = try? current.responder.finish(reveal: reveal) else { return endPairing("Pairing failed.", failed: true) }
+            let peer = DeviceIdentity.peerID(for: outcome.remoteStatic)
+            guard pairingConsent.bindRevealedPeer(peer) else { return cancelRevokedPairing() }
             current.confirmation = PairingConfirmation(outcome: outcome, now: now, timeout: Self.pairingTimeout)
             pairing = current
             // The confirmation's own deadline runs from here; nothing else calls its tick.
@@ -961,6 +985,16 @@ final class GatewayController: ObservableObject {
     /// How long each pairing step may wait: the Mac's reveal after the offer, and both
     /// confirmations after the code is shown (PairingConfirmation's default).
     private static let pairingTimeout: TimeInterval = 120
+
+    private func cancelRevokedPairing() {
+        sendPairing(.abort)
+        endPairing("Pairing cancelled because this Mac was removed.", failed: false)
+    }
+
+    private func pairingStorageUnavailable() {
+        pairingMessage = "Pairing is unavailable: this iPhone could not save its pairing record. Try again."
+        if !running { peripheral.stopAdvertising() }
+    }
 
     /// Without this, a Mac that stays connected but stops answering, or a code nobody
     /// answers, would hold `pairing` forever and refuse every later attempt.
@@ -996,12 +1030,13 @@ final class GatewayController: ObservableObject {
             case .sendConfirmation(let tag):
                 sendPairing(.confirm(tag))
             case .store(let remoteStatic):
+                let client = DeviceIdentity.peerID(for: remoteStatic)
+                guard pairingConsent.allowsCompletion(for: client) else { return cancelRevokedPairing() }
                 guard (try? store.addPaired(publicKey: remoteStatic)) != nil else {
                     sendPairing(.abort)
                     endPairing("Pairing could not be saved on this iPhone. Nothing was paired.", failed: true)
                     continue
                 }
-                let client = DeviceIdentity.peerID(for: remoteStatic)
                 if !pairedClients.contains(client) { pairedClients.append(client) }
                 driver.post(.clientPaired(client))
                 window.recordSuccess()
@@ -1020,6 +1055,7 @@ final class GatewayController: ObservableObject {
             saveLedger()
         }
         pairing = nil
+        pairingConsent.finishAttempt()
         // D1.6: a link still up and unauthenticated gets a full authentication deadline again.
         driver.post(.pairingInProgress(false))
         pairingCode = nil

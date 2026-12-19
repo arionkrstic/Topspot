@@ -775,3 +775,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Synthetic actual-handler checks passed ten discovery/refusal cases and locked-store removal, retry, and unrelated-peer checks. Final unsigned Xcode 27.2 Mac build and actual loopback fixture passed.
 - Blockers: No physical BLE or Keychain failure test. In-process block is not a durable removal.
 - Next: After owner authorization, verify both devices agree after enrolling a fresh test pairing and ensure removal drops active data. Revert this commit to roll back.
+
+## 2026-12-19 · I1.1 · iPhone and widget · feature/topspot-continuation · active
+- Work: Require successful ledger persistence before a pairing offer, fence only the removed peer, and recheck consent before storing. Clean up stale restored BLE services when storage is unavailable without starting sharing.
+- Evidence: Portable Swift 6.2 fixtures exercised ledger write failure, both user confirmations, a late valid confirmation after removal, and intentional retry. Final iOS Simulator and generic iPhoneOS built unsigned on Xcode 27.2. Neither single local confirmation is proof of the peer’s durable save.
+- Blockers: No device ActivityKit, BLE restoration or physical revocation test.
+- Next: In the signed W1 trial, require both saved-device lists and reauthenticate before treating the pairing as usable. Revert this app commit to roll back.

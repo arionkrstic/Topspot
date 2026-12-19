@@ -3,7 +3,7 @@
 **Active:** Continuation from `7e29f63` on `feature/topspot-continuation`. No changes to main, baseline, or upstream. Apple build and physical device gates are open.
 - `N1.1 | Apple packaging | feature/topspot-continuation | Apple project and smoke fixtures | all three unsigned builds passed on Xcode 27.2; package checks passed | owner-authorized signing and physical install | no physical relay`
 - `W1.1 | Mac client | feature/topspot-continuation | Mac discovery and pairing removal | final unsigned Mac compiled; callback and store tests passed | signed fresh pairing and removal check | owner authorization needed`
-- `I1.1 | iPhone and widget | feature/topspot-continuation | iPhone gateway and fixtures | combined simulator and generic iPhone SDK compiled | test authorized fresh pairing and recovery | no signing or device trial`
+- `I1.1 | iPhone and widget | feature/topspot-continuation | iOS pairing and consent | final simulator and device-SDK compile; production helper fixtures passed | signed mutual pairing and revocation trial | owner authorization needed`
 - `D1.11 | Session correctness | feature/topspot-continuation | session evidence and tests | reproduced two 11-second simulated divergences; one 30-second in-memory watchdog result | bounded after-W1 trials | wire decision deferred`
 - `B2.1 | Data transport | feature/topspot-continuation | BLE pump and path classifier | two focused pump tests passed | verify bounded real BLE forwarding after W1 | no radio or performance claim`
 - `Q1.2 | Trust and evidence | feature/topspot-continuation | evidence and source hygiene | no tracked pyc; ignore and guard checks passed | obtain physical W1 authorization | no release evidence`

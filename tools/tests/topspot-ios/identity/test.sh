@@ -15,5 +15,6 @@ case "$(uname -s)" in
     *) set -- ;;
 esac
 swiftc -swift-version 5 -I "$bin/Modules" "$@" @"$work/inputs" \
-    "$root/Topspot/iOS/GatewayStoredCredentials.swift" "$(dirname -- "$0")/main.swift" -o "$work/check"
+    "$root/Topspot/iOS/GatewayStoredCredentials.swift" "$root/Topspot/iOS/GatewayPairingStart.swift" \
+    "$root/Topspot/iOS/GatewayPairingConsent.swift" "$(dirname -- "$0")/main.swift" -o "$work/check"
 "$work/check"

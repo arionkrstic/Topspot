@@ -108,3 +108,76 @@ let recoveredCorruption = try GatewayStoredCredentials.load(from: corrupt, now: 
 precondition(recoveredCorruption.ledger.isLocked(now: now))
 precondition(corrupt.ledger == recoveredCorruption.ledger.encoded() && corrupt.identityWriteAttempts == 0)
 print("Gateway credential storage checks passed")
+
+var mac = PairingInitiator(localStatic: paired.privateKey)
+let commitment = try mac.commit()
+let pairingStore = StoreFixture()
+var window = PairingWindow()
+precondition(window.open(now: now))
+pairingStore.failure = .ledgerWrite
+let blocked = GatewayPairingStart.prepare(commitment: commitment, identity: original, window: &window,
+                                         now: now + 1, store: pairingStore)
+guard case .storageUnavailable = blocked else { fatalError("An unpersisted attempt must not prepare an offer") }
+precondition(!window.isOpen(now: now + 1) && pairingStore.ledger == nil)
+pairingStore.failure = nil
+let stillClosed = GatewayPairingStart.prepare(commitment: commitment, identity: original, window: &window,
+                                              now: now + 2, store: pairingStore)
+guard case .refused = stillClosed else { fatalError("Only a fresh user-opened window can retry") }
+precondition(pairingStore.ledgerWriteAttempts == 1)
+
+precondition(window.open(now: now + 3))
+let ready = GatewayPairingStart.prepare(commitment: commitment, identity: original, window: &window,
+                                       now: now + 4, store: pairingStore)
+guard case .ready(var responder, let offer) = ready else { fatalError("A persisted attempt must prepare an offer") }
+precondition(pairingStore.ledger == window.ledger.encoded())
+precondition(pairingStore.ledgerWriteAttempts == 2)
+let (reveal, macOutcome) = try mac.reveal(after: offer)
+let phoneOutcome = try responder.finish(reveal: reveal)
+precondition(macOutcome.code == phoneOutcome.code)
+var phoneConfirmation = PairingConfirmation(outcome: phoneOutcome, now: now)
+let held = phoneConfirmation.receivedPeerConfirmation(macOutcome.confirmation(), now: now + 1)
+precondition(held.isEmpty, "A peer's confirmation alone must not authorize a pairing")
+let actions = phoneConfirmation.userAnswered(codesMatch: true, now: now + 2)
+precondition(actions == [.sendConfirmation(phoneOutcome.confirmation()), .store(remoteStatic: paired.publicKey)])
+print("Gateway pairing offer persistence checks passed")
+
+let sameMac = paired.peerID
+let otherMac = PeerID("other-mac")
+var consent = GatewayPairingConsent()
+
+// Remove after reveal but before an async peer answer invalidates the exact
+// store permission used by the controller. The old window cannot restore it.
+consent.openNewWindow()
+precondition(consent.bindRevealedPeer(sameMac))
+precondition(consent.allowsCompletion(for: sameMac))
+var delayedConfirmation = PairingConfirmation(outcome: phoneOutcome, now: now)
+let beforeRemoval = delayedConfirmation.userAnswered(codesMatch: true, now: now + 1)
+precondition(beforeRemoval == [.sendConfirmation(phoneOutcome.confirmation())])
+precondition(consent.revoke(sameMac), "Cancel the known matching exchange")
+let delayedActions = delayedConfirmation.receivedPeerConfirmation(macOutcome.confirmation(), now: now + 2)
+precondition(delayedActions == [.store(remoteStatic: paired.publicKey)])
+for case .store(let peerKey) in delayedActions {
+    precondition(!consent.allowsCompletion(for: DeviceIdentity.peerID(for: peerKey)),
+                 "Even a valid delayed confirmation must not restore a removed peer")
+}
+consent.finishAttempt()
+precondition(!consent.allowsCompletion(for: sameMac))
+precondition(!consent.bindRevealedPeer(sameMac), "A late reveal may not re-add the Mac")
+
+// A revocation before reveal also catches the same Mac, but need not abort an
+// exchange from a different peer merely because its identity was not yet known.
+consent.openNewWindow()
+precondition(!consent.revoke(sameMac), "Do not cancel an unidentified exchange")
+precondition(!consent.bindRevealedPeer(sameMac))
+precondition(consent.bindRevealedPeer(otherMac))
+precondition(!consent.revoke(sameMac), "Do not cancel an unrelated identified exchange")
+precondition(consent.allowsCompletion(for: otherMac))
+precondition(!consent.allowsCompletion(for: sameMac))
+consent.finishAttempt()
+precondition(!consent.allowsCompletion(for: otherMac), "An ended exchange cannot complete")
+
+// The user can intentionally Pair again; that opens a distinct window.
+consent.openNewWindow()
+precondition(consent.bindRevealedPeer(sameMac))
+precondition(consent.allowsCompletion(for: sameMac))
+print("Gateway pairing revocation consent checks passed")
