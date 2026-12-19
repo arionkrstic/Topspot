@@ -47,13 +47,25 @@ public enum GatewaySessionStatus: Equatable, Sendable {
 
 /// The iPhone side of one client session. It answers proposals over BLE control and
 /// accepts a data path only after the client is authenticated and the path was agreed.
+/// An armed path that does not bind within its setup deadline (D1.5) is disarmed: the
+/// gateway closes it (`closeData`, which stops the dialer or listener) and counts it in
+/// `dataSetupTimeouts`, so nothing waits forever for a link that never arrives.
 public struct GatewayMachine: Sendable {
     public private(set) var pairedClients: Set<PeerID>
     public private(set) var localTransports: Set<TransportKind>
     public private(set) var running = false
     public private(set) var controlUp = false
     public private(set) var client: PeerID?
-    public private(set) var armed: TransportKind?
+    public private(set) var armed: TransportKind? = nil {
+        didSet { if armed == nil { armedDeadline = nil } }
+    }
+    /// When the armed path is disarmed if it has not bound (D1.5); nil when nothing is armed.
+    public private(set) var armedDeadline: TimeInterval?
+    /// Armed paths disarmed because they did not bind in time, in this machine's lifetime.
+    public private(set) var dataSetupTimeouts = 0
+    /// The transport of the most recent missed setup deadline, for the gateway's trace.
+    public private(set) var lastDataSetupTimeout: TransportKind?
+    public let dataSetupDeadlines: DataSetupDeadlines
     public private(set) var active: TransportKind?
     public private(set) var cellularAvailable = false
     public private(set) var usbAttached = false
@@ -74,10 +86,12 @@ public struct GatewayMachine: Sendable {
     private var authenticated = false
 
     public init(pairedClients: Set<PeerID>, localTransports: Set<TransportKind>, controlLossGrace: TimeInterval = 30,
-                demand: GatewayDemandConfiguration = GatewayDemandConfiguration()) {
+                demand: GatewayDemandConfiguration = GatewayDemandConfiguration(),
+                dataSetupDeadlines: DataSetupDeadlines = DataSetupDeadlines()) {
         self.pairedClients = pairedClients
         self.localTransports = localTransports
         self.controlLossGrace = controlLossGrace
+        self.dataSetupDeadlines = dataSetupDeadlines
         self.demand = GatewayDemand(configuration: demand)
     }
 
@@ -206,10 +220,12 @@ public struct GatewayMachine: Sendable {
             guard let report = demand.next(reading) else { return [] }
             return [.send(.gatewayDemand(report))]
         case .tick:
-            guard let lost = controlLostAt, now >= lost + controlLossGrace else { return [] }
+            var effects = expireArm(now: now)
+            guard let lost = controlLostAt, now >= lost + controlLossGrace else { return effects }
             controlLostAt = nil
             client = nil
-            return closeAll()
+            effects += closeAll()
+            return effects
         }
     }
 
@@ -241,8 +257,12 @@ public struct GatewayMachine: Sendable {
             if let previous = armed, previous != proposal.transport { effects.append(.closeData(previous)) }
             armed = proposal.transport
             acceptedMode = proposal.mode
+            // Each accepted proposal starts its own deadline, so a re-armed path gets a fresh one.
+            let deadline = now + dataSetupDeadlines.seconds(for: proposal.transport)
+            armedDeadline = deadline
             effects.append(.armData(proposal.transport))
             effects.append(.send(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))))
+            effects.append(.wake(at: deadline))
             return effects
         case .goodbye:
             var effects = closeAll()
@@ -256,6 +276,17 @@ public struct GatewayMachine: Sendable {
             // Client-bound messages; a client does not send them.
             return []
         }
+    }
+
+    /// D1.5: an armed path that has not bound by its deadline is disarmed and counted. Its
+    /// dialer or listener is closed, unless the same transport is already the active link
+    /// (a client that proposed the active transport again), which keeps carrying data.
+    private mutating func expireArm(now: TimeInterval) -> [GatewayEffect] {
+        guard let kind = armed, let deadline = armedDeadline, now >= deadline else { return [] }
+        armed = nil
+        dataSetupTimeouts += 1
+        lastDataSetupTimeout = kind
+        return kind == active ? [] : [.closeData(kind)]
     }
 
     /// What one control link learned about its client ends with that link.

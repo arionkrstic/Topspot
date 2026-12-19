@@ -30,7 +30,7 @@ Set the label on both apps before launch. Each trace records it as a `recovery` 
 |---|---|---|---|
 | Control | `control` | Default; no setting | Runnable once prerequisites 1–5 hold |
 | Heartbeat 5, 15, 30, 60 s | `hb5`, `hb15`, `hb30`, `hb60` | `RecoverySettings.heartbeat`; Mac `SessionMachine` pings over sealed BLE control and declares loss after 3 silent intervals | Core logic written; needs app edit 2 |
-| Listener recreation | `listener` | `recreateListenerOnConfirmedFailure`; Mac keeps one peer Wi-Fi listener per control session | Plan written; needs app edit 4 and `PeerWiFiListener.acceptNext()` |
+| Listener recreation | `listener` | `recreateListenerOnConfirmedFailure`; Mac keeps one peer Wi-Fi listener per control session | Wired in source (app edit 4 and `PeerWiFiListener.acceptNext()`), not yet compiled |
 | Selective rediscovery | `rediscovery` | `selectiveRediscovery`; Mac reconnects BLE control to the last authenticated peripheral, scanning after 10 s | Plan written; needs app edit 3 |
 | BLE-triggered reconnection | `bleTrigger` | `bleTriggeredReconnection`; the first advert after each authentication restarts data reconnection | Core logic written; needs app edit 2 |
 | Warm authenticated session | `warmSession` | Flag only; the debug setting refuses it | Not run, not implemented: needs session resumption in `TopspotSecurity` and a security review |

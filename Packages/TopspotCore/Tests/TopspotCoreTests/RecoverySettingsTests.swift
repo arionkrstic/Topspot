@@ -240,7 +240,7 @@ final class RecoverySwitchMachineTests: XCTestCase {
 
     /// Peer Wi-Fi only: online, the link fails, a timed retry is rejected, BLE control drops and
     /// recovers, and the user disconnects. Expected effects are those of the machine before the
-    /// W2.3 switches existed (derived from SessionMachine at 4109208).
+    /// W2.3 switches existed (derived from SessionMachine at 4109208, plus the D1.5 setup-deadline wake when a path is accepted).
     private var peerWiFiOnlyScript: [Step] {
         let caps = SessionEffect.send(.capabilities(CapabilityAdvert(dataTransports: everything)))
         let settings = SessionEffect.send(.settings(SessionSettings(mode: .peerWiFiOnly)))
@@ -252,7 +252,7 @@ final class RecoverySwitchMachineTests: XCTestCase {
             step(0, .received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), []),
             step(0, .received(.capabilities(Self.peerAdvert)),
              [.send(.proposeMode(ModeProposal(id: 1, mode: .peerWiFiOnly, transport: .peerWiFi)))]),
-            step(1, .received(.modeDecision(ModeDecision(proposalID: 1, accepted: true))), [.openData(.peerWiFi)]),
+            step(1, .received(.modeDecision(ModeDecision(proposalID: 1, accepted: true))), [.openData(.peerWiFi), .wake(at: 21)]),
             step(2, .dataReady(.peerWiFi), []),
             step(3, .received(.pong(ControlPing(id: 7))), []),
             step(3, .received(.gatewayDemand(GatewayDemandReport(queuedBytes: 0, oldestQueuedAgeMilliseconds: 0,
@@ -282,7 +282,7 @@ final class RecoverySwitchMachineTests: XCTestCase {
             step(0, .received(.gatewayStatus(GatewayStatus(cellularAvailable: true))), []),
             step(0, .received(.capabilities(Self.peerAdvert)),
              [.send(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi)))]),
-            step(1, .received(.modeDecision(ModeDecision(proposalID: 1, accepted: true))), [.openData(.peerWiFi)]),
+            step(1, .received(.modeDecision(ModeDecision(proposalID: 1, accepted: true))), [.openData(.peerWiFi), .wake(at: 21)]),
             step(2, .dataReady(.peerWiFi), []),
             step(10, .controlLost, [.wake(at: 40), .wake(at: 11)]),
             step(11, .tick, [.connectControl(phone)]),

@@ -164,3 +164,7 @@ Each W2 recovery variable has a switch in `RecoverySettings`. Both apps read it 
 - D10: the Mac can open the USB path: `TopspotMac` compiles the inherited `USBMuxClient.swift` as a source file and opens USB through `USBLink`, without linking `PhoneTransport` (uncompiled). A transport change no longer resets open streams by design: D11 resumes them (wired in source, unproven).
 - D12: grants are sealed inside the control session since D21.
 - D16: its two known limits are addressed in logic by D18.
+
+## D24 · Data-path setup deadlines · 2026-12-19
+
+Every data path the gateway accepts must become ready within a bounded setup deadline: 20 s for peer Wi-Fi and USB and 15 s for BLE by default, clamped to 1-300 s (`DataSetupDeadlines`). If it misses, the Mac closes the candidate and handles it like any setup failure (Auto falls back to BLE at once, a manual mode retries with the bounded backoff and shows `dataPathFailed`), and a missed peer Wi-Fi promotion backs off in the policy. The iPhone mirrors this by disarming an arm that has not bound by its deadline and refusing later links, so neither end waits forever when the peer Wi-Fi dialer gives up silently. Both ends trace a missed deadline as `dataLinkFailed`. BLE credit endpoints now default to awaiting authentication, so plaintext credit exists only where a caller asks for it by name. The 20 s peer Wi-Fi bound is shorter than the dialer's 30 s search; both are hypotheses to calibrate in W2.

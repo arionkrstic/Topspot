@@ -2,17 +2,17 @@
 
 The locked-screen trials ([procedure](../evidence/W2-lock-trial-procedure.md), [D14](DESIGN.md#d14--locked-screen-evidence--2026-12-19)) compare a control against variants that each change one recovery variable (`RecoveryExperiment.Variable`). This page says how one debug build runs every variant: what each switch changes, why it stays inside Topspot policy, how to set it, and the app edits that wire it in.
 
-Status 2026-12-19: core logic and tests are written in `TopspotCore` (`RecoverySettings.swift`, `Heartbeat.swift`, `SessionMachine.swift`, `SessionDriver.swift`, `Trace.swift`). Nothing here has been compiled or run on a device. App edits 1, 2, 3 and 5 below are applied in source; edit 4 is not. No variant has any evidence.
+Status 2026-12-19: core logic and tests are written in `TopspotCore` (`RecoverySettings.swift`, `Heartbeat.swift`, `SessionMachine.swift`, `SessionDriver.swift`, `Trace.swift`), and `PeerWiFiListener.acceptNext()` exists in `TopspotNetwork` (D1.5). Nothing here has been compiled or run on a device. App edits 1 to 5 below are applied in source. No variant has any evidence.
 
 ## Switches
 
-`RecoverySettings` holds one value per variable. Its default, `RecoverySettings.control`, is every switch off, and with it the session machine's effects are exactly those it had before the switches existed (`RecoverySwitchMachineTests.testDefaultSettingsReplayTodaysEffectsExactly` replays two scripts against effects derived from the previous code). The label is the strategy token that `topspot-trace --variant` takes.
+`RecoverySettings` holds one value per variable. Its default, `RecoverySettings.control`, is every switch off, and with it the session machine's effects are exactly those it had before the switches existed (`RecoverySwitchMachineTests.testDefaultSettingsReplayTodaysEffectsExactly` replays two scripts against effects derived from the previous code), apart from one addition that is not a switch: since D1.5 every accepted data path also schedules a wake at its setup deadline, in every variant alike, and the replay scripts expect it. The label is the strategy token that `topspot-trace --variant` takes.
 
 | Label | Variable | Where it acts | What changes | Runnable |
 |---|---|---|---|---|
 | `control` | none | none | Nothing. | Yes |
 | `hb5`, `hb15`, `hb30`, `hb60` | `heartbeat` | Mac `SessionMachine` | Sealed BLE control ping every 5, 15, 30 or 60 s while authenticated; silence is declared control loss. | Once the app edits are in |
-| `listener` | `listenerRecreation` | Mac `ClientController` | The peer Wi-Fi listener and its advertisement are kept for the authenticated control session and recreated only after a confirmed failure. | Once the app edits and `PeerWiFiListener.acceptNext()` are in |
+| `listener` | `listenerRecreation` | Mac `ClientController` | The peer Wi-Fi listener and its advertisement are kept for the authenticated control session and recreated only after a confirmed failure. | Once the app edits are in (applied in source, not yet compiled) |
 | `rediscovery` | `selectiveRediscovery` | Mac `ClientController` | BLE control recovery reconnects straight to the iPhone peripheral that last authenticated instead of scanning, with a scan fallback after 10 s. | Once the app edits are in |
 | `bleTrigger` | `bleTriggeredReconnection` | Mac `SessionMachine` | The first capability advert after each authentication restarts data reconnection at once. | Once the app edits are in |
 | `warmSession` | `warmAuthenticatedSession` | none yet | Flag only. | No: not implemented |
@@ -63,7 +63,7 @@ The switches are a debug-only setting, read once at launch by both apps, never a
 
 ## App edits for the integrator
 
-Status 2026-12-19: edits 1, 2, 3 and 5 are applied in source (not yet compiled). Edit 4 (listener recreation) is not applied yet: it needs `PeerWiFiListener.acceptNext()` and changes to the Mac's peer Wi-Fi open and close paths, so that variant stays "not run, not implemented" until it lands.
+Status 2026-12-19: edits 1 to 5 are applied in source (not yet compiled); edit 4's candidate check in `onBound` is gated by the variant so the control is unchanged.
 
 ### 1. Both apps: read the setting
 
@@ -138,7 +138,7 @@ If cancelling the pending connection reports a link loss, the machine counts one
 
 ### 4. Mac: listener recreation
 
-`PeerWiFiListener` (`Packages/TopspotCore/Sources/TopspotNetwork/PeerWiFiLink.swift`, outside this change) needs one method so a bound listener can take the next handshake without re-registering its service:
+`PeerWiFiListener` (`Packages/TopspotCore/Sources/TopspotNetwork/PeerWiFiLink.swift`) has the one method this needs, so a bound listener can take the next handshake without re-registering its service (added in D1.5; not yet compiled):
 
 ```swift
 /// W2.3 listener recreation: accept the next handshake on the running listener, keeping its
@@ -148,6 +148,8 @@ public func acceptNext() {
     bound = false
 }
 ```
+
+Its doc comment states the rules it keeps: the same instance name, session tag and `makeSession`, so every new link runs its own session-bound handshake with key confirmation; at most `maximumPending` handshakes of at most `handshakeTimeout` each; the first that completes goes to `onBound`; a link already handed over is left to its owner. Between `start` and the asynchronous registration it also does nothing, which is harmless because a listener that has not bound yet still accepts.
 
 In `ClientController`:
 
@@ -213,6 +215,8 @@ record(.recovery(Self.recovery))
 
 `Packages/TopspotCore/Tests/TopspotCoreTests/RecoverySettingsTests.swift`: labels, validation, the debug setting, versioned encoding, safe trace lines, the adapter plans, `ControlHeartbeat` timing, the machine with each switch (default replay against effects derived from the previous code, adapter-only switches unchanged step for step, BLE trigger once per authentication, heartbeat pings, loss bound, gateways without the feature, silence before the advert), the driver's trace entries, and a two-ended soak of every variant. `SoakWorld` takes the settings and an optional silent-link fault (the link stays up but carries nothing), and with a heartbeat checks after every step that a silent link is declared lost within `(missBudget + 1) × interval`. The default soak draws no new random values, so its existing seeds replay unchanged. Logic only; no radio, timing or lifecycle behaviour of real devices is exercised.
 
-## Known gap found while wiring this
+## Known gap found while wiring this (closed in logic by D1.5)
 
-As read in the source on 2026-12-19: when the iPhone's peer Wi-Fi dialer gives up (`onExhausted`), the gateway releases its arm but sends the Mac nothing, and the Mac's peer Wi-Fi candidate has no deadline, so the Mac waits until control is lost or the mode changes. That affects every lock trial that loses peer Wi-Fi. It is not changed here; it needs a candidate deadline in the session machine or a message from the gateway.
+As read in the source on 2026-12-19: when the iPhone's peer Wi-Fi dialer gives up (`onExhausted`), the gateway releases its arm but sends the Mac nothing, and the Mac's peer Wi-Fi candidate had no deadline, so the Mac waited until control was lost or the mode changed. That would have affected every lock trial that loses peer Wi-Fi.
+
+D1.5 adds a setup deadline on both ends (`DataSetupDeadlines`: 20 s for peer Wi-Fi and USB, 15 s for BLE by default, always clamped to 1–300 s). The Mac's `SessionMachine` schedules a wake when the gateway accepts a path; a candidate not ready by then is closed and handled as a failed setup, so Auto falls back to BLE at once and a manual mode retries with the existing bounded backoff and shows `dataPathFailed`. A peer Wi-Fi promotion that misses its deadline counts as a failed promotion in `TransportCoordinator`. The iPhone's `GatewayMachine` disarms a path not bound by its deadline (`closeData`, which stops the dialer or listener) and counts it in `dataSetupTimeouts`; a link that arrives later is refused. No message was added to the control protocol, so older peers are unaffected. The seeded soak has a stalled-setup fault (the dialer gives up silently, or the iPhone keeps waiting) and checks after every step that no candidate or arm outlives its deadline. For the trials this means an outage that loses peer Wi-Fi now ends in a fallback or a bounded retry within about 20 s instead of waiting for control loss; logic only, not compiled, no device evidence.

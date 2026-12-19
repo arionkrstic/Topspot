@@ -346,6 +346,22 @@ final class BLEFlowAuthTests: XCTestCase {
         }
     }
 
+    /// D1.5: the initializer's default is the secure mode, so a caller that forgets to name a
+    /// mode gets no credit before authentication, and `reset()` keeps it there.
+    func testDefaultCreditModeAwaitsAuthentication() throws {
+        var endpoint = BLEFlowEndpoint(maximumWriteLength: 185)
+        XCTAssertEqual(endpoint.creditMode, .awaitingAuthentication)
+        XCTAssertNil(endpoint.nextFragment(), "no plaintext grant is offered by default")
+        XCTAssertNil(try endpoint.receive(grantFragment(1 << 40), now: 0), "a plaintext grant is held, not applied")
+        XCTAssertEqual(endpoint.metrics(now: 0).availableCredit, 0)
+        endpoint.reset()
+        XCTAssertEqual(endpoint.creditMode, .awaitingAuthentication)
+        XCTAssertNil(endpoint.nextFragment())
+
+        let plaintext = BLEFlowEndpoint(maximumWriteLength: 185, creditMode: .plaintext)
+        XCTAssertEqual(plaintext.creditMode, .plaintext, "D12 behaviour only when asked for by name")
+    }
+
     func testHeldGrantsCountOnlyAsNegotiationAllows() throws {
         // An older peer's initial plaintext grant arrives before its advert and counts under
         // plaintext credit; this end then grants in plaintext too.

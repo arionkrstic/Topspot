@@ -107,7 +107,9 @@ final class SessionMachineTests: XCTestCase {
 
         let proposal = proposals(effects)[0]
         let decision = machine.handle(.received(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))), now: 1)
-        XCTAssertEqual(decision, [.openData(.peerWiFi)])
+        // The path opens with its setup deadline (D1.5): 20 s for peer Wi-Fi by default.
+        XCTAssertEqual(decision, [.openData(.peerWiFi), .wake(at: 21)])
+        XCTAssertEqual(machine.candidateDeadline, 21)
         XCTAssertEqual(machine.status, .establishingData(.peerWiFi))
         XCTAssertFalse(machine.status.hasInternet)
 

@@ -171,8 +171,9 @@ final class DemandMeterTests: XCTestCase {
     /// few fragments per step. The meter reports what was offered; the link's own counter
     /// shows far less delivered; the real policy on BLE promotes.
     func testOfferedRateIsWhatAppsHandedOverNotWhatBLEDelivered() throws {
-        var sender = BLEFlowEndpoint(maximumWriteLength: 185)
-        var receiver = BLEFlowEndpoint(maximumWriteLength: 185)
+        // Plaintext credit, named explicitly: this test has no control session to seal grants.
+        var sender = BLEFlowEndpoint(maximumWriteLength: 185, creditMode: .plaintext)
+        var receiver = BLEFlowEndpoint(maximumWriteLength: 185, creditMode: .plaintext)
         var meter = DemandMeter()
         var policy = TransportPolicy()
         policy.activated(.bluetooth, at: 0)

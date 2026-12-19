@@ -494,6 +494,25 @@ public final class PeerWiFiListener {
         bound = false
     }
 
+    /// W2.3 listener recreation (docs/RECOVERY.md edit 4): accept the next handshake on the
+    /// running listener, keeping its advertisement and session. Does nothing on a stopped
+    /// listener.
+    ///
+    /// After a link binds, the listener refuses new connections; this lets it take one more,
+    /// under the same rules as the first: the same Bonjour instance name and session tag, the
+    /// same `makeSession` (so every new link runs its own session-bound handshake with key
+    /// confirmation), at most `maximumPending` handshakes at once, each for at most
+    /// `handshakeTimeout`, and the first that completes is handed over through `onBound`.
+    /// A link already handed over is not touched: its owner closes it. The caller decides when
+    /// reuse is allowed (`RecoverySettings.peerWiFiListenerOnOpen`); a listener started for
+    /// another control session must be stopped and started again, never reused.
+    ///
+    /// Status: not yet compiled.
+    public func acceptNext() {
+        guard listener != nil, makeSession != nil else { return }
+        bound = false
+    }
+
     private func listen(tag: String, prohibiting excluded: [NWInterface], generation current: Int) throws {
         let listener = try NWListener(using: TopspotBonjour.parameters(prohibiting: excluded))
         let txt = NWTXTRecord([TopspotBonjour.tagKey: tag])

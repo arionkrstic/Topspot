@@ -14,9 +14,10 @@ import Foundation
 ///   Demand is still measured, so when control returns the policy reflects real load.
 /// - A recommendation is forwarded only while one path is active and nothing is being
 ///   negotiated. Make-before-break and the final close stay with the machine.
-/// - A peer Wi-Fi attempt in Auto that the gateway rejects, or whose data path fails before
-///   it becomes ready, is a failed promotion and backs off in the policy. A working path that
-///   fails is a link failure the machine handles at once; it is not a failed promotion.
+/// - A peer Wi-Fi attempt in Auto that the gateway rejects, or whose data path fails or misses
+///   its setup deadline (D1.5) before it becomes ready, is a failed promotion and backs off in
+///   the policy. A working path that fails is a link failure the machine handles at once; it
+///   is not a failed promotion.
 /// - The policy hears each change of the active transport when the new path is ready, so
 ///   the high-speed dwell is measured from readiness, not from the proposal.
 ///
@@ -163,9 +164,12 @@ public struct TransportCoordinator<Random: RandomSource> {
 
     private mutating func apply(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
         let wasAttempting = peerWiFiAttemptInProgress
+        let timeoutsBefore = machine.dataSetupTimeouts
         let effects = machine.handle(event, now: now)
+        // A candidate that missed its setup deadline ends on a tick, not on a failure event.
+        let timedOut = machine.dataSetupTimeouts != timeoutsBefore && machine.lastDataSetupTimeout == .peerWiFi
         if wasAttempting, !peerWiFiAttemptInProgress, machine.active != .peerWiFi,
-           Self.endsAttemptAsFailure(event) {
+           Self.endsAttemptAsFailure(event) || timedOut {
             failedPromotionCount += 1
             policy.promotionFailed(at: now, random: &random)
         }

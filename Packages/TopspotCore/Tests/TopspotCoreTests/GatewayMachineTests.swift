@@ -61,7 +61,9 @@ final class GatewayMachineTests: XCTestCase {
     func testAcceptedProposalArmsOnlyThatPath() {
         var gateway = connected()
         let effects = gateway.handle(.received(.proposeMode(ModeProposal(id: 4, mode: .auto, transport: .peerWiFi))), now: 1)
-        XCTAssertEqual(effects, [.armData(.peerWiFi), .send(.modeDecision(ModeDecision(proposalID: 4, accepted: true)))])
+        XCTAssertEqual(effects, [.armData(.peerWiFi), .send(.modeDecision(ModeDecision(proposalID: 4, accepted: true))),
+                                 .wake(at: 21)], "armed with its setup deadline (D1.5)")
+        XCTAssertEqual(gateway.armedDeadline, 21)
         XCTAssertEqual(gateway.handle(.dataLinkBound(.bluetooth), now: 2), [.closeData(.bluetooth)])
         XCTAssertEqual(gateway.handle(.dataLinkBound(.peerWiFi), now: 2), [])
         XCTAssertEqual(gateway.status, .serving(mac, .peerWiFi))

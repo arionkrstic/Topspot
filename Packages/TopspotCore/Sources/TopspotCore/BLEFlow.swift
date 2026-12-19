@@ -42,8 +42,8 @@ public enum BLEFlowError: Error, Equatable, Sendable {
 ///   downgrade the link.
 /// - `plaintext`: the peer is an older build that knows only plaintext grants (D12). Grants
 ///   travel as before and gap 2 stays open for that peer. An endpoint created in this mode
-///   grants from the start, as D12 did; that is the initializer's default, for callers with
-///   no control session.
+///   grants from the start, as D12 did; a caller with no control session must ask for it
+///   explicitly, because the initializer's default is `awaitingAuthentication` (D1.5).
 ///
 /// The choice is sticky for the life of the endpoint: a later advert cannot change it.
 public enum BLECreditMode: Equatable, Sendable {
@@ -292,10 +292,12 @@ public struct BLEFlowEndpoint: Sendable {
     /// A new endpoint owes the peer its initial grant. In `plaintext` mode that grant is the
     /// first fragment it offers; in `sealed` mode `sealedGrantDue()` returns it; while
     /// `awaitingAuthentication` it waits for negotiation. `reset()` returns to the mode given
-    /// here. The default, `plaintext`, is the D12 behaviour for callers with no control
-    /// session; `ControlCentral` and `ControlPeripheral` always pass `awaitingAuthentication`.
+    /// here. The default is `awaitingAuthentication` (D1.5), so an endpoint grants no credit
+    /// until the peer's sealed capability advert has been read; `ControlCentral` and
+    /// `ControlPeripheral` also pass it explicitly. `plaintext`, the D12 behaviour for a caller
+    /// with no control session (tests, older peers), must be asked for by name.
     public init(configuration: BLEFlowConfiguration = BLEFlowConfiguration(), maximumWriteLength: Int,
-                creditMode: BLECreditMode = .plaintext) {
+                creditMode: BLECreditMode = .awaitingAuthentication) {
         self.configuration = configuration
         initialCreditMode = creditMode
         self.creditMode = creditMode

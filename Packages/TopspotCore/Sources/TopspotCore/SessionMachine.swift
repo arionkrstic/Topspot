@@ -89,6 +89,50 @@ public enum SessionEffect: Equatable, Sendable {
     case wake(at: TimeInterval)
 }
 
+/// How long an accepted data path may take to become ready, per transport (D1.5).
+///
+/// Both ends use it: the Mac's `SessionMachine` from the gateway's acceptance until the
+/// candidate is ready, and the iPhone's `GatewayMachine` from arming until the link binds.
+/// A path that misses its deadline counts as a failed setup: the Mac closes it and falls back
+/// or retries with the existing bounded backoff; the gateway disarms it and counts it. Without
+/// this, a path the gateway armed but never bound (its peer Wi-Fi dialer gave up, a link that
+/// stalls mid-handshake) kept the Mac establishing data until control was lost or the mode
+/// changed. Every value is bounded: `seconds(for:)` clamps to `minimum...maximum`, and a
+/// value that is not finite counts as `maximum`, so no configuration waits forever.
+///
+/// The defaults are hypotheses to calibrate in the W2 trials. Peer Wi-Fi and USB get 20 s,
+/// above the 10 s default ready deadline of a data link's own handshake (D20) and the Mac
+/// listener's 6 s per handshake, so a link's own, more specific failure normally arrives first.
+/// The iPhone dialer's 30 s search (`PeerCandidateConfiguration.deadline`) is cut to this bound
+/// when the gateway disarms. BLE gets 15 s: shorter, because in Auto it is the fallback and runs
+/// over a radio link that is already up, but still above that 10 s handshake default.
+public struct DataSetupDeadlines: Equatable, Sendable {
+    public static let minimum: TimeInterval = 1
+    public static let maximum: TimeInterval = 300
+
+    public var peerWiFi: TimeInterval
+    public var usb: TimeInterval
+    public var bluetooth: TimeInterval
+
+    public init(peerWiFi: TimeInterval = 20, usb: TimeInterval = 20, bluetooth: TimeInterval = 15) {
+        self.peerWiFi = peerWiFi
+        self.usb = usb
+        self.bluetooth = bluetooth
+    }
+
+    /// The deadline for `kind`, clamped to `minimum...maximum`.
+    public func seconds(for kind: TransportKind) -> TimeInterval {
+        let value: TimeInterval
+        switch kind {
+        case .peerWiFi: value = peerWiFi
+        case .usb: value = usb
+        case .bluetooth: value = bluetooth
+        }
+        guard value.isFinite else { return Self.maximum }
+        return min(max(value, Self.minimum), Self.maximum)
+    }
+}
+
 public struct SessionConfiguration: Equatable, Sendable {
     /// How long already-established data may keep flowing after BLE control is lost.
     /// New streams, mode changes and new data paths are refused during this window.
@@ -99,8 +143,11 @@ public struct SessionConfiguration: Equatable, Sendable {
     public var dataRetryMinimum: TimeInterval = 1
     public var dataRetryMaximum: TimeInterval = 60
     public var dataRetryAttempts: Int = 8
+    /// D1.5: a candidate data path not ready within its deadline counts as failed.
+    public var dataSetupDeadlines = DataSetupDeadlines()
     /// W2.3 recovery switches (docs/RECOVERY.md). The default is the control: every switch
-    /// off, and the machine's effects are exactly those it had before the switches existed.
+    /// off, and the machine's effects are exactly those it had before the switches existed,
+    /// apart from the D1.5 setup-deadline wake, which every configuration has.
     public var recovery: RecoverySettings = .control
     public init() {}
 }
@@ -115,6 +162,8 @@ public struct SessionConfiguration: Equatable, Sendable {
 ///   mode no longer allows stays only while its replacement is negotiated.
 /// - Live data without authenticated control stops after `controlLossGrace`, measured from the
 ///   first loss until the peer authenticates again; a bare reconnection does not extend it.
+/// - A candidate data path is ready within `configuration.dataSetupDeadlines` of the gateway's
+///   acceptance, or it is closed and handled as a failed setup (fallback, bounded retry).
 /// - USB is used only under `.usbOnly`, never because a cable is attached.
 /// - `userDisconnect` ends the session; nothing reconnects until `userConnect`.
 public struct SessionMachine<Random: RandomSource> {
@@ -132,7 +181,15 @@ public struct SessionMachine<Random: RandomSource> {
     /// Optional control features the authenticated peer advertised with its transports.
     public private(set) var peerFeatures: ControlFeatures?
     public private(set) var pendingProposal: ModeProposal?
-    public private(set) var candidate: TransportKind?
+    public private(set) var candidate: TransportKind? = nil {
+        didSet { if candidate == nil { candidateDeadline = nil } }
+    }
+    /// When the current candidate counts as failed if it is not ready (D1.5); nil without one.
+    public private(set) var candidateDeadline: TimeInterval?
+    /// Candidates closed because they missed their setup deadline, in this machine's lifetime.
+    public private(set) var dataSetupTimeouts = 0
+    /// The transport of the most recent missed setup deadline, for traces.
+    public private(set) var lastDataSetupTimeout: TransportKind?
     public private(set) var active: TransportKind?
     public private(set) var cellularAvailable: Bool?
     public private(set) var usbAttached = false
@@ -470,7 +527,9 @@ public struct SessionMachine<Random: RandomSource> {
             guard pending.mode == mode else { return [] }
             if decision.accepted {
                 candidate = pending.transport
-                return [.openData(pending.transport)]
+                let deadline = now + configuration.dataSetupDeadlines.seconds(for: pending.transport)
+                candidateDeadline = deadline
+                return [.openData(pending.transport), .wake(at: deadline)]
             }
             failedInMode.insert(pending.transport)
             if active == nil {
@@ -616,6 +675,7 @@ public struct SessionMachine<Random: RandomSource> {
                 effects += scheduleRecovery(now: now)
             }
         }
+        effects += expireCandidate(now: now)
         if let due = nextDataRetryAt, now >= due, canNegotiate, active == nil, candidate == nil, pendingProposal == nil {
             nextDataRetryAt = nil
             failedInMode = []
@@ -626,6 +686,16 @@ public struct SessionMachine<Random: RandomSource> {
 }
 
 extension SessionMachine {
+    /// D1.5: a candidate that missed its setup deadline is closed and then handled exactly as an
+    /// adapter-reported setup failure: a working path the mode allows is kept, otherwise the
+    /// next allowed transport is proposed, otherwise a bounded data retry is scheduled.
+    private mutating func expireCandidate(now: TimeInterval) -> [SessionEffect] {
+        guard let kind = candidate, let deadline = candidateDeadline, now >= deadline else { return [] }
+        dataSetupTimeouts += 1
+        lastDataSetupTimeout = kind
+        return [.closeData(kind)] + dataFailed(kind, now: now)
+    }
+
     /// W2.3 heartbeat: a ping when one is due, or control loss after the miss budget. Only
     /// while authenticated BLE control is up; a stopped heartbeat does nothing.
     private mutating func heartbeatTick(now: TimeInterval) -> [SessionEffect] {

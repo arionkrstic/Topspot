@@ -71,7 +71,11 @@ public final class SessionDriver<Random: RandomSource> {
     public func post(_ event: SessionEvent) {
         traceBeforeHandling(event)
         let losses = machine.heartbeatLosses
+        let setupTimeouts = machine.dataSetupTimeouts
         perform(handle(event, now: clock()))
+        if machine.dataSetupTimeouts != setupTimeouts, let kind = machine.lastDataSetupTimeout {
+            onTrace?(.dataLinkFailed(kind))  // D1.5: the path missed its setup deadline
+        }
         if machine.heartbeatLosses != losses, let interval = machine.configuration.recovery.heartbeat?.seconds {
             onTrace?(.heartbeat(interval: interval))
         }

@@ -14,7 +14,10 @@ import TopspotCore
 // failures mid-transfer, light, heavy and bursty demand with gateway demand reports and BLE
 // control pings, gateway stop and start, and revocation. After every handled event the world
 // checks the invariants of docs/DESIGN.md D03, D13, D16 and D18 on each end, and after every step
-// it checks that the two ends and the links agree.
+// it checks that the two ends and the links agree and that no candidate or armed data path
+// outlives its setup deadline (D1.5). An opt-in fault, stalled setups, makes some data links
+// never complete: the iPhone either gives up and releases its arm without telling the Mac (its
+// peer Wi-Fi dialer exhausted) or keeps waiting, and only the deadlines can clear them.
 //
 // Everything is deterministic: scenario `n` of a family always uses the same seed, and a failure
 // names the seed, the step and the recent events. To replay one, run
@@ -75,6 +78,12 @@ struct SoakStats {
     var graceCloses = 0
     var switches = 0
     var rejections = 0
+    /// Data-link setups the stalled-setup fault left hanging.
+    var stalledSetups = 0
+    /// Candidates the Mac closed at their setup deadline (D1.5).
+    var setupTimeouts = 0
+    /// Armed paths the iPhone disarmed at their setup deadline (D1.5).
+    var gatewaySetupTimeouts = 0
 
     mutating func add(_ other: SoakStats) {
         messages += other.messages
@@ -88,6 +97,9 @@ struct SoakStats {
         graceCloses += other.graceCloses
         switches += other.switches
         rejections += other.rejections
+        stalledSetups += other.stalledSetups
+        setupTimeouts += other.setupTimeouts
+        gatewaySetupTimeouts += other.gatewaySetupTimeouts
     }
 }
 
@@ -138,6 +150,8 @@ private enum SoakControlLink {
 private struct SoakDataLink {
     var up: Bool
     let id: Int
+    /// The stalled-setup fault: this link never completes on the Mac.
+    var stalled = false
 }
 
 private enum SoakLogEntry {
@@ -160,6 +174,7 @@ private struct SoakClientSnapshot {
     let authorized: Bool
     let target: PeerID?
     let negotiating: Bool
+    let setupTimeouts: Int
 
     init(_ machine: SessionMachine<SoakRandom>) {
         active = machine.active
@@ -169,6 +184,7 @@ private struct SoakClientSnapshot {
         authorized = machine.authorized
         target = machine.target
         negotiating = machine.peerMessagesAccepted
+        setupTimeouts = machine.dataSetupTimeouts
     }
 }
 
@@ -187,6 +203,10 @@ final class SoakWorld {
     /// Adds a fault the default soak never draws: the BLE control link stays up but carries
     /// nothing in either direction, as when one end's process stops answering.
     private let silentLinks: Bool
+    /// Adds a fault the default soak never draws: a data link whose setup never completes.
+    private let stalledSetups: Bool
+    /// Default setup deadlines, as both machines in this world use them (D1.5).
+    private let deadlines = DataSetupDeadlines()
     /// The control link generation that is silent, if any, and since when.
     private var silentGeneration: Int?
     private var silentSince: TimeInterval = 0
@@ -234,6 +254,11 @@ final class SoakWorld {
     private var capabilitiesSinceAuthentication = false
     private var recoveryConnects = 0
     private var dataRetryProposals = 0
+    /// Proposals made when a candidate missed its deadline, since the last success or user action.
+    private var setupFallbacks = 0
+    /// When the Mac's current candidate was opened, and when the iPhone last armed a path.
+    private var candidateOpenedAt = -Double.infinity
+    private var gatewayArmedAt = -Double.infinity
     private var lastBusySampleAt = -Double.infinity
     private var lastPeerWiFiActivation = -Double.infinity
     private var previousActive: TransportKind?
@@ -242,11 +267,13 @@ final class SoakWorld {
     private var disconnectDeadlines: [TimeInterval] = []
     private var recent: [SoakLogEntry] = []
 
-    init(seed: UInt64, family: SoakFamily, recovery: RecoverySettings = .control, silentLinks: Bool = false) {
+    init(seed: UInt64, family: SoakFamily, recovery: RecoverySettings = .control, silentLinks: Bool = false,
+         stalledSetups: Bool = false) {
         self.seed = seed
         self.family = family
         self.recovery = recovery
         self.silentLinks = silentLinks
+        self.stalledSetups = stalledSetups
         var rng = SoakRandom(seed: seed)
         latency = rng.pick([0, 0.02, 0.15])
         connectDelay = rng.pick([0.05, 0.3, 1.0])
@@ -435,14 +462,32 @@ final class SoakWorld {
         if case .event(.userConnect) = cause, before.target == nil, machine.target != nil {
             recoveryConnects = 0
             dataRetryProposals = 0
+            setupFallbacks = 0
         }
         switch cause {
         case .event(.userSelectMode):
-            if before.mode != machine.mode { dataRetryProposals = 0 }
+            if before.mode != machine.mode {
+                dataRetryProposals = 0
+                setupFallbacks = 0
+            }
         case .event(.dataReady(let kind)):
-            if before.candidate == kind && machine.active == kind { dataRetryProposals = 0 }
+            if before.candidate == kind && machine.active == kind {
+                dataRetryProposals = 0
+                setupFallbacks = 0
+            }
         default:
             break
+        }
+        // D1.5: a missed setup deadline ends only on a tick, and closes the candidate it ended.
+        let expired = machine.dataSetupTimeouts - before.setupTimeouts
+        if expired > 0 {
+            stats.setupTimeouts += expired
+            try check(fromTick && expired == 1, "\(expired) setup deadlines missed on \(cause)")
+            try check(before.candidate != nil && machine.candidate != before.candidate,
+                      "a missed setup deadline left candidate \(String(describing: machine.candidate)) after \(cause)")
+            if let kind = before.candidate {
+                try check(effects.contains(.closeData(kind)), "a missed setup deadline did not close \(kind)")
+            }
         }
 
         // No data path is negotiated or opened without authenticated BLE control.
@@ -481,7 +526,13 @@ final class SoakWorld {
                 }
                 try check(replaces, "proposed \(proposal.transport) while proposal \(pending) was still pending, on \(cause)")
             }
-            if fromTick {
+            if fromTick && expired > 0 {
+                // A fallback after a missed deadline, like one after a reported setup failure:
+                // each takes one transport out of the mode, so they are bounded by the retries.
+                setupFallbacks += 1
+                try check(setupFallbacks <= (SessionConfiguration().dataRetryAttempts + 1) * TransportKind.allCases.count,
+                          "\(setupFallbacks) setup-deadline fallbacks since the last success or user action")
+            } else if fromTick {
                 dataRetryProposals += 1
                 try check(dataRetryProposals <= SessionConfiguration().dataRetryAttempts,
                           "\(dataRetryProposals) data retries since the last success or user action")
@@ -505,6 +556,9 @@ final class SoakWorld {
             case .openData(let kind):
                 try check(machine.mode.allowedTransports.contains(kind), "opened \(kind), which \(machine.mode) does not allow")
                 try check(machine.candidate == kind, "opened \(kind), which is not the agreed candidate")
+                try check(effects.contains(.wake(at: now + deadlines.seconds(for: kind))),
+                          "opened \(kind) without a wake at its setup deadline")
+                candidateOpenedAt = now
             case .connectControl:
                 if fromTick {
                     recoveryConnects += 1
@@ -693,6 +747,19 @@ final class SoakWorld {
 
     private func setupDone(_ kind: TransportKind, id: Int) throws {
         guard let entry = links[kind], entry.id == id else { return }
+        // Only drawn when stalled setups are enabled, so the default soak's sequence is unchanged.
+        if stalledSetups && rng.chance(30) {
+            links[kind]?.stalled = true
+            stats.stalledSetups += 1
+            if gateway.armed == kind && rng.chance(50) {
+                // The iPhone's dialer gave up: it releases its arm and tells the Mac nothing.
+                log(.world(now, "the iPhone gives up on \(kind)"))
+                soon(.gateway(.dataLinkClosed(kind)))
+            } else {
+                log(.world(now, "\(kind) setup stalls"))
+            }
+            return
+        }
         if !usable(kind) || rng.chance(setupFailPercent) {
             links.removeValue(forKey: kind)
             try clientEvent(.dataFailed(kind))
@@ -721,6 +788,7 @@ final class SoakWorld {
         log(.gateway(now, event))
         let preAccepting = gateway.running && gateway.controlUp && gatewayAuthenticated && gateway.client != nil
         let preArmed = gateway.armed
+        let preTimeouts = gateway.dataSetupTimeouts
         let preAuthenticated = gateway.controlUp && gatewayAuthenticated
         let effects = gateway.handle(event, now: now)
 
@@ -742,7 +810,16 @@ final class SoakWorld {
             if case .armData(let kind) = effect { return kind }
             return nil
         }
+        let disarmedByDeadline = gateway.dataSetupTimeouts - preTimeouts
+        if disarmedByDeadline > 0 {
+            stats.gatewaySetupTimeouts += disarmedByDeadline
+            try check(event == .tick && disarmedByDeadline == 1 && preArmed != nil && gateway.armed == nil,
+                      "the iPhone missed \(disarmedByDeadline) setup deadlines on \(event)")
+        }
         if !armed.isEmpty {
+            gatewayArmedAt = now
+            try check(effects.contains(.wake(at: now + deadlines.seconds(for: armed[0]))),
+                      "the iPhone armed \(armed) without a wake at its setup deadline")
             guard case .received(.proposeMode(let proposal)) = event else {
                 throw violation("the iPhone armed \(armed) on \(event)")
             }
@@ -763,6 +840,8 @@ final class SoakWorld {
         if let armedKind = gateway.armed {
             try check(gateway.running && gateway.controlUp && gatewayAuthenticated && gateway.client != nil,
                       "the iPhone armed \(armedKind) without an authenticated client after \(event)")
+            try check(now - gatewayArmedAt <= deadlines.seconds(for: armedKind) + soakEpsilon,
+                      "the iPhone has held \(armedKind) armed \(now - gatewayArmedAt) s, past its setup deadline")
             try check(gatewayKnownMode.map { $0.allowedTransports.contains(armedKind) } == true,
                       "the iPhone armed \(armedKind) while the Mac's mode is \(String(describing: gatewayKnownMode)) after \(event)")
         }
@@ -785,6 +864,9 @@ final class SoakWorld {
             case .send(let message):
                 if link == .up && gatewaySeesLink && !closing { try send(message, toGateway: false) }
             case .closeData(let kind):
+                // A link that never completed on the Mac: the iPhone stopping its side tells the
+                // Mac nothing, so only the Mac's own deadline or its own decisions end it.
+                if links[kind]?.stalled == true { break }
                 if links.removeValue(forKey: kind) != nil { soon(.client(.dataFailed(kind))) }
             case .disconnectControl:
                 if link != .down && gatewaySeesLink {
@@ -860,6 +942,15 @@ final class SoakWorld {
         let macCandidate: Set<TransportKind> = machine.candidate.map { [$0] } ?? []
         try check(openingLinks == macCandidate,
                   "data links opening \(openingLinks), Mac candidate \(String(describing: machine.candidate))")
+        // D1.5: nothing waits for a data path beyond its setup deadline, on either end.
+        if let kind = machine.candidate {
+            try check(now - candidateOpenedAt <= deadlines.seconds(for: kind) + soakEpsilon,
+                      "the Mac has waited \(now - candidateOpenedAt) s for \(kind), past its setup deadline")
+        }
+        if let kind = gateway.armed {
+            try check(now - gatewayArmedAt <= deadlines.seconds(for: kind) + soakEpsilon,
+                      "the iPhone has held \(kind) armed \(now - gatewayArmedAt) s, past its setup deadline")
+        }
         let status = machine.status
         if case .online(let kind) = status {
             stats.onlineSteps += 1
@@ -902,12 +993,16 @@ final class SoakWorld {
                       "something is still open after the user disconnected")
             disconnectDeadlines.append(now + latency)
         }
+        // A stalled setup (opt-in fault) is the Mac's listener still waiting: the iPhone's close
+        // cannot reach it, so it ends when the Mac hears of the loss or at its setup deadline,
+        // which `crossChecks` bounds. Every other link must be gone at once.
+        let completedOrFailing = links.filter { !$0.value.stalled }
         if what == "revoke" && !gatewayPaired {
-            try check(links.isEmpty && machine.active == nil && gateway.active == nil && gateway.armed == nil,
+            try check(completedOrFailing.isEmpty && machine.active == nil && gateway.active == nil && gateway.armed == nil,
                       "data is still open after the iPhone revoked the Mac")
         }
         if what == "gatewayStop" && !gateway.running {
-            try check(links.isEmpty && machine.active == nil, "data is still open after the gateway stopped")
+            try check(completedOrFailing.isEmpty && machine.active == nil, "data is still open after the gateway stopped")
         }
     }
 
@@ -1068,11 +1163,12 @@ final class SoakWorld {
 
 final class SoakTests: XCTestCase {
     /// Runs `count` scenarios from consecutive seeds; reports at most a few violations.
-    private func soak(_ family: SoakFamily, count: Int, steps: Int, firstSeed: UInt64) -> SoakStats {
+    private func soak(_ family: SoakFamily, count: Int, steps: Int, firstSeed: UInt64,
+                      stalledSetups: Bool = false) -> SoakStats {
         var total = SoakStats()
         var failures = 0
         for index in 0..<count {
-            let world = SoakWorld(seed: firstSeed + UInt64(index), family: family)
+            let world = SoakWorld(seed: firstSeed + UInt64(index), family: family, stalledSetups: stalledSetups)
             do {
                 try world.run(steps: steps)
             } catch {
@@ -1106,6 +1202,19 @@ final class SoakTests: XCTestCase {
         XCTAssertGreaterThan(stats.onlineSteps, 4_000)
         XCTAssertGreaterThan(stats.policyPromotions, 4)
         XCTAssertGreaterThan(stats.policyDemotions, 4)
+    }
+
+    /// D1.5: 128 scenarios of 200 steps with every fault, where 30% of data-link setups never
+    /// complete. Half of those model the iPhone's peer Wi-Fi dialer giving up (it releases its arm
+    /// and tells the Mac nothing, the gap found while wiring W2.3); the rest keep the iPhone armed.
+    /// After every step no Mac candidate and no iPhone arm is older than its setup deadline, every
+    /// other invariant still holds, and the session goes on: fallback, bounded retry, online again.
+    func testStalledSetupsAreClearedWithinTheirDeadlines() {
+        let stats = soak(.faults, count: 128, steps: 200, firstSeed: 0x70F5_5E70, stalledSetups: true)
+        XCTAssertGreaterThan(stats.stalledSetups, 50, "setups stalled")
+        XCTAssertGreaterThan(stats.setupTimeouts, 20, "the Mac's deadline cleared stalled candidates")
+        XCTAssertGreaterThan(stats.gatewaySetupTimeouts, 5, "the iPhone's deadline cleared stale arms")
+        XCTAssertGreaterThan(stats.onlineSteps, 500, "sessions came back online after stalls")
     }
 
     /// Replays one scenario. Point it at a reported seed and step count while debugging.
@@ -1222,7 +1331,7 @@ final class SoakRegressionTests: XCTestCase {
         XCTAssertEqual(proposals(switched).map(\.transport), [.bluetooth])
         let proposal = machine.pendingProposal!
         XCTAssertEqual(machine.handle(.received(.modeDecision(ModeDecision(proposalID: proposal.id, accepted: true))), now: 1),
-                       [.openData(.bluetooth)])
+                       [.openData(.bluetooth), .wake(at: 16)])
         XCTAssertEqual(machine.active, .peerWiFi, "make before break while BLE comes up")
 
         let failed = machine.handle(.dataFailed(.bluetooth), now: 2)

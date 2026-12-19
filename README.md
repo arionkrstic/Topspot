@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — Every data path now has a setup deadline on both devices (peer Wi-Fi and USB 20 seconds, Bluetooth 15): a path the iPhone armed but never bound is cleared through the normal fallback or bounded retry instead of waiting forever. Bluetooth credit now starts locked until authentication by default, and the peer Wi-Fi listener can be reused for the listener trial variant. Written by a parallel worker; CI result in the next record.
+
 - 2026-12-19 · Q1 — Checked the Topspot documents against the source and fixed stale statements, added a one-page architecture map (docs/ARCHITECTURE.md), and drafted Topspot's own privacy policy and a short user help page for the maintainer to review. The privacy review flagged two inherited behaviours to decide on: the iPhone's SOCKS server writes destinations to the system log (private in release builds), and DNS falls back to a public resolver when the iPhone has none. Documentation only.
 
 - 2026-12-19 · W2 — Added the switches the locked-screen trials need, read from a debug-only setting that defaults to today's behaviour: a sealed Bluetooth control heartbeat that declares control lost after a bounded silence, reconnection triggered by Bluetooth, and reconnecting to the last known iPhone before scanning. Each trace records which variant ran. Listener reuse is not wired yet and the warm-session variant is refused as not built. Logic written by a parallel worker; CI result in the next record. Apple code not yet compiled.

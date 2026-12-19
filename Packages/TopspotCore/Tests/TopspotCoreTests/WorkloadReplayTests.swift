@@ -558,7 +558,9 @@ final class WorkloadReplayTests: XCTestCase {
         rig.failLink(.peerWiFi)  // dwell would hold a demand-based move until t = 30.5
         let atFailure = rig.clientEffects(at: 5)
         XCTAssertEqual(proposals(atFailure).map(\.transport), [.bluetooth])
-        XCTAssertFalse(atFailure.contains { if case .wake = $0 { return true }; return false },
+        // The only wake is BLE's own setup deadline (D1.5), scheduled when the phone accepted it.
+        XCTAssertEqual(atFailure.filter { if case .wake = $0 { return true }; return false },
+                       [.wake(at: 5 + DataSetupDeadlines().seconds(for: .bluetooth))],
                        "fallback does not wait for a retry timer")
         rig.advance(to: 5.5)
         XCTAssertEqual(rig.status, .online(.bluetooth))
