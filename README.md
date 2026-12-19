@@ -23,6 +23,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 | W1 | Active | First usable connection | Mac application reaches a controlled endpoint via iPhone cellular with hotspot off. |
 | W2 | Active | True lock investigation | Reproduce or bound the reported outage and identify the failed layer. |
 | P1 | Active | Pocket Mode | Explicit foreground fallback restores display state safely. |
+| P2 | Active | Efficiency | Fewer wakeups and radio use, faster data path, smaller code; gains measured on devices before claimed. |
 | B1 | Active | Bluetooth control and data trials | Prove mandatory BLE control before W1. Measure data support per lifecycle separately. |
 | B2 | Active | Bluetooth forwarding | Real application bytes cross BLE with Wi-Fi and cable unavailable. |
 | M1 | Active | Session continuity | A surviving phone socket keeps its ordered stream across a path change. |
@@ -81,6 +82,12 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **P1.1** Warn that the phone remains unlocked. Use an animation-free black view, minimum brightness, temporary idle override and deliberate exit.
 - [ ] **P1.2** Restore on exit, interruption and lifecycle change; test crash recovery limits, battery and thermal stops. Measure power independently of lock.
 
+### P2 · Efficiency
+
+- [ ] **P2.1** Remove avoidable copies and allocations on the data path (records, fragments, reassembly) and benchmark throughput with `topspot-bench` on a Mac and in Linux CI, before and after.
+- [ ] **P2.2** One wake per event for the earliest deadline, idle demand sampling, one shared control ping; apply the one-timer schedulers in both apps and measure idle wakeups and energy on devices.
+- [ ] **P2.3** Simplify and shrink the code without losing behaviour or protective checks; report line counts before and after.
+
 ### B1 · Bluetooth control and data trials
 
 - [ ] **B1.1** Implement BLE discovery, authenticated startup, settings sync and mode agreement. Test missing BLE and interruption. Begin with Mac central and phone peripheral. Compare GATT and supported L2CAP, restoration, app versus extension eligibility and IPC limits.
@@ -132,6 +139,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · Q1 — Simplified the trace, recovery, transport and pairing code: those sources went from 5,136 to 5,006 lines with formats and behaviour unchanged, plus a new test pinning which transports each mode allows. Written by a parallel worker; CI result in the next record.
 
 - 2026-12-19 · S1 — The iPhone's inherited SOCKS server now keeps sites, addresses, ports and DNS servers out of every log line in Topspot, and never sends a local DNS lookup to a public resolver (it refuses cleanly if the iPhone has no DNS server). Passthrough's defaults are unchanged. Also fixed a crash in waiting: neither Topspot app set the PassthroughID key that inherited code needs at startup. Not compiled yet.
 

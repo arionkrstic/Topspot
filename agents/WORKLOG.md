@@ -349,3 +349,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled (Network.framework, Apple-only). The REFUSED byte layout was checked with a Python port. yaml.safe_load and plistlib.load pass on the changed config.
 - Blockers: No unit tests for refusal(for:) and deviceServer(from:) yet; Console check on a device pending.
 - Next: Add DNSRedirect unit tests on an Apple toolchain; run the docs/SOCKS-PRIVACY.md device check.
+
+## 2026-12-19 · Q1 · Claude worker AH · claude/topspot-foundation-yctv24 · active
+- Work: Parallel worker AH ran a simplification pass (P2.3, logged under Q1.5) on trace, recovery, transport and pairing code with identical behaviour: removed seven unused public initializers on TraceAnalysis and TraceReport result types (no callers outside TopspotCore) and an unused stored key in PairingInitiator; merged repeated helpers (one BLE flow delta type, one report constructor, shared TraceReport helpers, shared millisecond rounding, one pairing offer layout, one listener condition); derived DataMode.allowedTransports from preference. Added DataModeTransportsTests and replaced two copies of a test helper with one. docs/SIMPLIFY.md lists counts, removals and candidates left alone. The integrator added the P2 Efficiency milestone to README (P2.1 data path, P2.2 wakeups, P2.3 simplification), since none existed.
+- Evidence: wc -l in-scope sources 5136 to 5006 (-130), tests 3178 to 3191. CI run 50451720772 on 81132a3 (round 7 core): Executed 487 tests, with 0 failures. This commit's CI result in the next record.
+- Blockers: none beyond compile.
+- Next: Integrator runs CI.

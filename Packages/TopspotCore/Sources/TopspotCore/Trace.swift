@@ -116,14 +116,13 @@ public struct TraceRecorder: Sendable {
         entries.append(entry)
     }
 
-    private static func round(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
+    /// Milliseconds, the resolution of every time a trace writes.
+    static func round(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
 
-    /// The entries one event writes: one for every event except `bleFlow`, which writes two.
+    /// The entries one event writes: one for every event except `bleFlow`, which adds `bleGrants`.
     static func entries(for event: TraceEvent) -> [(String, String)] {
-        if case .bleFlow(let sample) = event {
-            return [("bleFlow", BLEFlowSample.flowValue(sample)), ("bleGrants", BLEFlowSample.grantsValue(sample))]
-        }
-        return [describe(event)]
+        guard case .bleFlow(let sample) = event else { return [describe(event)] }
+        return [describe(event), ("bleGrants", BLEFlowSample.grantsValue(sample))]
     }
 
     static func describe(_ event: TraceEvent) -> (String, String) {
@@ -250,9 +249,7 @@ public struct BLEFlowSample: Equatable, Sendable {
     static func bytes(_ value: UInt64) -> String { String(min(value, byteCap)) }
     static func count(_ value: Int) -> String { String(min(max(value, 0), countCap)) }
     static func age(_ value: TimeInterval) -> String {
-        guard value.isFinite else { return "0.0" }
-        let rounded = (min(max(value, 0), ageCap) * 1000).rounded() / 1000
-        return "\(rounded)"
+        value.isFinite ? "\(TraceRecorder.round(min(max(value, 0), ageCap)))" : "0.0"
     }
 
     /// `tx 1200, rx 340, queue 0, age 0.0 s, stalls 2`, then `, stalled` while credit-stalled.

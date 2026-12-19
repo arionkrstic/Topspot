@@ -5,19 +5,8 @@ import TopspotCore
 // Fixtures use documentation-only addresses and names (RFC 5737, RFC 3849, RFC 7042,
 // RFC 6761), so nothing here points at a real device or network.
 
-private func reportLine(_ t: Double, _ kind: String, _ value: String) -> String {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let data = try! encoder.encode(TraceEntry(t: t, kind: kind, value: value))
-    return String(decoding: data, as: UTF8.self)
-}
-
-private func reportLines(_ items: [(Double, String, String)]) -> String {
-    items.map { reportLine($0.0, $0.1, $0.2) }.joined(separator: "\n")
-}
-
 /// Three outages on the Mac: data link, control, then cellular (censored at the end).
-private let macTrace = reportLines([
+private let macTrace = traceLines([
     (0, "status", "connectingControl"),
     (0.5, "dataLinkReady", "peerWiFi"),
     (1, "status", "online(peerWiFi)"),
@@ -33,7 +22,7 @@ private let macTrace = reportLines([
 
 /// The iPhone's view: offset 0.25 s from the shared `dataLinkReady`, locked at 5.25 s on
 /// the Mac timeline, its data link failing at 9.75 s and cellular lost at 39.25 s.
-private let phoneTrace = reportLines([
+private let phoneTrace = traceLines([
     (0, "lifecycle", "launch"),
     (0.25, "dataLinkReady", "peerWiFi"),
     (5, "lifecycle", "locked"),
@@ -42,7 +31,7 @@ private let phoneTrace = reportLines([
 ])
 
 /// One control trial with a single control-layer outage and no iPhone trace.
-private let controlMacTrace = reportLines([
+private let controlMacTrace = traceLines([
     (0, "status", "connectingControl"),
     (1, "status", "online(peerWiFi)"),
     (20, "status", "offline(controlLost)"),
@@ -130,28 +119,28 @@ final class TraceReportTests: XCTestCase {
             (String(repeating: "x", count: 97), .unexpectedText),
         ]
         for (value, reason) in cases {
-            XCTAssertEqual(TraceReport.rejectionReason(forLine: reportLine(2, "lifecycle", value)), reason, value)
+            XCTAssertEqual(TraceReport.rejectionReason(forLine: traceLine(2, "lifecycle", value)), reason, value)
         }
         // JSON escapes cannot hide an address from the decoded check.
         XCTAssertEqual(TraceReport.rejectionReason(forLine: #"{"kind":"lifecycle","t":2,"value":"\u0031\u0039\u0032.0.2.1"}"#), .ipAddress)
-        XCTAssertEqual(TraceReport.rejectionReason(forLine: reportLine(2, "bad kind", "x")), .unexpectedText)
-        XCTAssertNil(TraceReport.rejectionReason(forLine: reportLine(2, "status", "controlRecovering(none, attempt 1)")))
+        XCTAssertEqual(TraceReport.rejectionReason(forLine: traceLine(2, "bad kind", "x")), .unexpectedText)
+        XCTAssertNil(TraceReport.rejectionReason(forLine: traceLine(2, "status", "controlRecovering(none, attempt 1)")))
         // Not an entry at all: left for TraceAnalysis to count as malformed.
         XCTAssertNil(TraceReport.rejectionReason(forLine: "not json"))
     }
 
     func testRefusedLinesAreCountedAndNeverShown() {
         let refused = [
-            reportLine(1, "lifecycle", "192.0.2.10"),
+            traceLine(1, "lifecycle", "192.0.2.10"),
             #"{"kind":"lifecycle","t":2,"value":"\u0031\u0039\u0032.0.2.1"}"#,
-            reportLine(3, "lifecycle", "phone.example"),
-            reportLine(4, "lifecycle", "123e4567-e89b-12d3-a456-426614174000"),
-            reportLine(6, "lifecycle", "00:00:5e:00:53:01"),
-            reportLine(7, "lifecycle", "0123456789abcdef0123"),
-            reportLine(8, "lifecycle", "fe80::1"),
-            reportLine(11, "lifecycle", "a|b"),
-            reportLine(12, "bad kind", "x"),
-            reportLine(13, "lifecycle", "user@example.com"),
+            traceLine(3, "lifecycle", "phone.example"),
+            traceLine(4, "lifecycle", "123e4567-e89b-12d3-a456-426614174000"),
+            traceLine(6, "lifecycle", "00:00:5e:00:53:01"),
+            traceLine(7, "lifecycle", "0123456789abcdef0123"),
+            traceLine(8, "lifecycle", "fe80::1"),
+            traceLine(11, "lifecycle", "a|b"),
+            traceLine(12, "bad kind", "x"),
+            traceLine(13, "lifecycle", "user@example.com"),
         ]
         let phone = phoneTrace + "\n" + refused.joined(separator: "\n") + "\nnot json\n"
         let trial = TraceReport.analyzeTrial(clientJSONLines: macTrace, gatewayJSONLines: phone,
@@ -239,7 +228,7 @@ final class TraceReportTests: XCTestCase {
         XCTAssertTrue(TraceReport.markdown(supplied).contains("# Trace report · unspecified · unspecified"))
 
         // No shared data link event: the Mac trace is analyzed alone (procedure, Align step 3).
-        let phoneWithoutLink = reportLines([(0, "lifecycle", "launch"), (5, "lifecycle", "locked")])
+        let phoneWithoutLink = traceLines([(0, "lifecycle", "launch"), (5, "lifecycle", "locked")])
         let unaligned = TraceReport.analyzeTrial(clientJSONLines: macTrace, gatewayJSONLines: phoneWithoutLink)
         XCTAssertEqual(unaligned.offsetSource, .unaligned)
         XCTAssertNil(unaligned.offset)
@@ -392,7 +381,7 @@ final class TraceReportTests: XCTestCase {
 
     func testAnalyzeCommandErrors() {
         let files = FakeFiles(["mac.jsonl": macTrace, "phone.jsonl": phoneTrace,
-                               "bad.jsonl": reportLine(1, "lifecycle", "192.0.2.1") + "\nnot json\n"])
+                               "bad.jsonl": traceLine(1, "lifecycle", "192.0.2.1") + "\nnot json\n"])
         let usageCases: [([String], String)] = [
             (["analyze", "--mac", "mac.jsonl"], "--phone FILE is required"),
             (["analyze", "--phone", "phone.jsonl"], "--mac FILE is required"),

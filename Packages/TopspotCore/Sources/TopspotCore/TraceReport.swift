@@ -40,12 +40,6 @@ public enum TraceReport {
         public let rejections: [RejectionReason: Int]
 
         public var rejectedCount: Int { rejections.values.reduce(0, +) }
-
-        public init(acceptedJSONLines: String, lineCount: Int, rejections: [RejectionReason: Int]) {
-            self.acceptedJSONLines = acceptedJSONLines
-            self.lineCount = lineCount
-            self.rejections = rejections
-        }
     }
 
     /// Splits an export into lines and refuses any that look sensitive. Lines that are not
@@ -145,6 +139,10 @@ public enum TraceReport {
         knownVariants.first { $0.token == name }
     }
 
+    /// The names `--variant` and `--lifecycle` accept, for usage text.
+    static let variantNames = knownVariants.map { $0.token }.joined(separator: ", ")
+    static let lifecycleNames = RecoveryExperiment.Lifecycle.allCases.map { $0.rawValue }.joined(separator: ", ")
+
     public static let unspecifiedLabel = "unspecified"
 
     public static func variantLabel(_ variant: RecoveryExperiment.Strategy?) -> String {
@@ -168,6 +166,11 @@ public enum TraceReport {
             self.rejected = rejected
             self.malformed = malformed
             self.outOfOrder = outOfOrder
+        }
+
+        init(_ screened: Screened, _ parsed: TraceAnalysis.ParsedTrace) {
+            self.init(lines: screened.lineCount, rejected: screened.rejectedCount,
+                      malformed: parsed.malformedLines, outOfOrder: parsed.outOfOrderLines)
         }
 
         /// More than 1 % of lines malformed or refused (the procedure's reliability rule).
@@ -228,6 +231,8 @@ public enum TraceReport {
         public var isUnreliable: Bool { client.isUnreliable || (gateway?.isUnreliable ?? false) }
         /// True when at least one Mac entry survived screening and parsing.
         public var hasClientEntries: Bool { analysis.timeline.contains { $0.side == .client } }
+        /// The Mac's flow side, then the iPhone's when one was given.
+        var flowSides: [TraceAnalysis.BLEFlowSide] { [clientFlow] + (gatewayFlow.map { [$0] } ?? []) }
     }
 
     /// Screens and analyzes one trial. With no `offset`, the offset is estimated from the
@@ -269,15 +274,10 @@ public enum TraceReport {
             TraceAnalysis.bleFlow(of: $0, side: .gateway, offset: used ?? 0, end: used == nil ? nil : options.observationEnd)
         }
 
-        let clientCounts = LineCounts(lines: clientScreen.lineCount, rejected: clientScreen.rejectedCount,
-                                      malformed: client.malformedLines, outOfOrder: client.outOfOrderLines)
         var gatewayCounts: LineCounts?
-        if let screened = gatewayScreen, let parsed = gateway {
-            gatewayCounts = LineCounts(lines: screened.lineCount, rejected: screened.rejectedCount,
-                                       malformed: parsed.malformedLines, outOfOrder: parsed.outOfOrderLines)
-        }
+        if let screened = gatewayScreen, let parsed = gateway { gatewayCounts = LineCounts(screened, parsed) }
         return Trial(variant: variant, lifecycle: lifecycle, offset: used, offsetSource: source, options: options,
-                     client: clientCounts, clientRejections: clientScreen.rejections,
+                     client: LineCounts(clientScreen, client), clientRejections: clientScreen.rejections,
                      gateway: gatewayCounts, gatewayRejections: gatewayScreen?.rejections ?? [:],
                      analysis: analysis, clientFlow: clientFlow, gatewayFlow: gatewayFlow)
     }
@@ -352,28 +352,16 @@ public enum TraceReport {
         let variant = variantLabel(trial.variant)
         let lifecycle = lifecycleLabel(trial.lifecycle)
         var out: [String] = []
-        out.append("# Trace report · \(lifecycle) · \(variant)")
-        out.append("")
+        out += ["# Trace report · \(lifecycle) · \(variant)", ""]
         out.append("Written by `topspot-trace` from redacted trace exports. It holds only times, counts and the fixed event names those traces record. Refused lines are counted, never shown.")
-        out.append("")
-        out.append("## Run")
-        out.append("")
-        out.append("| Item | Value |")
-        out.append("|---|---|")
-        out.append("| Variant | `\(variant)` |")
-        out.append("| Lifecycle | `\(lifecycle)` |")
+        out += ["", "## Run", "", "| Item | Value |", "|---|---|", "| Variant | `\(variant)` |", "| Lifecycle | `\(lifecycle)` |"]
         if let strategy = trial.variant, strategy.changedVariables.count > 1 {
             out.append("| Variant check | changes more than one variable; not a valid W2 variant |")
         }
-        out.append("| Gateway offset | \(offsetText(trial)) |")
-        out.append("| Observed | \(seconds(a.observedTime)) s |")
+        out += ["| Gateway offset | \(offsetText(trial)) |", "| Observed | \(seconds(a.observedTime)) s |"]
         out.append("| Online | \(seconds(a.totalOnlineTime)) s (\(percent(a.totalOnlineTime, of: a.observedTime))) |")
         out.append("| Outages | \(a.outageCount): \(a.recoveredCount) recovered, \(a.censoredCount) censored |")
-        out.append("| Reliability | \(reliabilityText(trial)) |")
-        out.append("")
-        out.append("## Lines")
-        out.append("")
-        out.append("| Trace | Lines | Refused | Malformed | Out of order |")
+        out += ["| Reliability | \(reliabilityText(trial)) |", "", "## Lines", "", "| Trace | Lines | Refused | Malformed | Out of order |"]
         out.append("|---|---|---|---|---|")
         out.append(linesRow("Mac (client)", trial.client))
         if let gateway = trial.gateway {
@@ -388,15 +376,9 @@ public enum TraceReport {
             if (trial.gateway?.rejected ?? 0) > 0 { parts.append("iPhone: " + rejectionText(trial.gatewayRejections)) }
             out.append("Refused lines by reason. \(parts.joined(separator: ". ")). A refused line matched an address, host name, UUID, MAC address or long hex pattern, or held text the recorder never writes. Check how the export was made before keeping it anywhere, and never commit it.")
         }
-        out.append("")
-        out.append("## Reconnect and first data")
-        out.append("")
-        out.append("| Measure | Samples | Result |")
-        out.append("|---|---|---|")
+        out += ["", "## Reconnect and first data", "", "| Measure | Samples | Result |", "|---|---|---|"]
         out.append("| Reconnect, recovered outages | \(a.reconnect.count) | \(statistic(a.reconnect, threshold: threshold)) |")
-        out.append("| Time to first data after reconnect | \(a.firstData.count) | \(statistic(a.firstData, threshold: threshold)) |")
-        out.append("")
-        out.append("## Outages")
+        out += ["| Time to first data after reconnect | \(a.firstData.count) | \(statistic(a.firstData, threshold: threshold)) |", "", "## Outages"]
         out.append("")
         if a.outages.isEmpty {
             out.append("None in the observed time.")
@@ -415,9 +397,7 @@ public enum TraceReport {
         }
         out.append("")
         out.append(contentsOf: flowMarkdown(trial))
-        out.append("## Method")
-        out.append("")
-        out.append("- Timeline: the Mac trace; iPhone times plus the gateway offset.")
+        out += ["## Method", "", "- Timeline: the Mac trace; iPhone times plus the gateway offset."]
         let end = trial.options.observationEnd.map { "\(seconds($0)) s, supplied" } ?? "the last Mac entry"
         out.append("- Observation end: \(end).")
         let kinds = trial.options.firstDataKinds.filter(isSafeKind).sorted().map { "`\($0)`" }.joined(separator: ", ")
@@ -438,13 +418,18 @@ public enum TraceReport {
         bytes > 0 ? fixed(Double(part) / mebibytes(bytes), decimals: 1) : "n/a"
     }
 
+    /// A side's credit modes, keeping only the names the recorder writes.
+    static func knownCreditModes(_ side: TraceAnalysis.BLEFlowSide) -> [String] {
+        side.creditModes.filter { TraceAnalysis.creditModeNames.contains($0) }
+    }
+
     static func flowModes(_ side: TraceAnalysis.BLEFlowSide) -> String {
-        let modes = side.creditModes.filter { TraceAnalysis.creditModeNames.contains($0) }
+        let modes = knownCreditModes(side)
         return modes.isEmpty ? "none recorded" : modes.map { "`\($0)`" }.joined(separator: " then ")
     }
 
     static func flowMarkdown(_ trial: Trial) -> [String] {
-        let sides: [TraceAnalysis.BLEFlowSide] = [trial.clientFlow] + (trial.gatewayFlow.map { [$0] } ?? [])
+        let sides = trial.flowSides
         var out: [String] = ["## BLE flow and data-link paths", ""]
         if sides.allSatisfy({ $0.isEmpty }) {
             out.append("No `bleFlow`, `bleGrants`, `creditMode`, `pathAccepted` or `path` entries in \(trial.gatewayFlow == nil ? "the Mac trace" : "either trace").")
@@ -459,8 +444,7 @@ public enum TraceReport {
             let phone = trial.gatewayFlow.map(value) ?? "not supplied"
             return "| \(mac) | \(phone) |"
         }
-        out.append("| Item | Mac | iPhone |")
-        out.append("|---|---|---|")
+        out += ["| Item | Mac | iPhone |", "|---|---|---|"]
         out.append("| Credit mode " + cells(flowModes))
         out.append("| Flow samples " + cells({ String($0.samples) }))
         out.append("| Data sent (B) " + cells({ String($0.bytesSent) }))
@@ -477,8 +461,7 @@ public enum TraceReport {
         out.append("| Unusable flow entries " + cells({ String($0.unusableEntries) }))
         out.append("")
 
-        out.append("### Runs")
-        out.append("")
+        out += ["### Runs", ""]
         if sides.allSatisfy({ $0.runs.isEmpty }) {
             out.append("No run: no data moved between two flow samples.")
         } else {
@@ -501,13 +484,11 @@ public enum TraceReport {
         }
         out.append("")
 
-        out.append("### Data-link paths")
-        out.append("")
+        out += ["### Data-link paths", ""]
         if sides.allSatisfy({ $0.paths.isEmpty }) {
             out.append("No `pathAccepted` or `path` entries.")
         } else {
-            out.append("| Side | Time (s) | Check | Path for transport |")
-            out.append("|---|---|---|---|")
+            out += ["| Side | Time (s) | Check | Path for transport |", "|---|---|---|---|"]
             for side in sides {
                 for item in side.paths.prefix(flowRowLimit) {
                     let check = item.entry.kind == "pathAccepted" ? "accepted" : "refused"
@@ -535,12 +516,11 @@ public enum TraceReport {
     public static func flowCSV(_ trial: Trial) -> String {
         let variant = variantLabel(trial.variant)
         let lifecycle = lifecycleLabel(trial.lifecycle)
-        let sides: [TraceAnalysis.BLEFlowSide] = [trial.clientFlow] + (trial.gatewayFlow.map { [$0] } ?? [])
         var rows: [[String]] = [flowCSVHeader]
         func text(_ value: UInt64?) -> String { value.map { String($0) } ?? "" }
         func rate(_ value: Double?) -> String { value.map { fixed($0, decimals: 0) } ?? "" }
-        for side in sides {
-            let modes: String = side.creditModes.filter { TraceAnalysis.creditModeNames.contains($0) }.joined(separator: "+")
+        for side in trial.flowSides {
+            let modes = knownCreditModes(side).joined(separator: "+")
             var row: [String] = ["side", variant, lifecycle, side.side.rawValue, "", "", ""]
             row += [String(side.bytesSent), String(side.bytesReceived), "", "", "", ""]
             row += [String(side.grantsSent), String(side.grantsReceived)]
@@ -560,7 +540,7 @@ public enum TraceReport {
                 rows.append(runRow)
             }
         }
-        return rows.map { $0.map(csvEscape).joined(separator: ",") }.joined(separator: "\n") + "\n"
+        return csvText(rows)
     }
 
     static func offsetText(_ trial: Trial) -> String {
@@ -640,7 +620,12 @@ public enum TraceReport {
                           phase, outage.timeToFirstData.map(seconds) ?? ""]
             rows.append(["outage", variant, lifecycle] + Array(repeating: "", count: trialColumns - 3) + fields)
         }
-        return rows.map { $0.map(csvEscape).joined(separator: ",") }.joined(separator: "\n") + "\n"
+        return csvText(rows)
+    }
+
+    /// RFC 4180 text, one line per row, ending with a newline.
+    static func csvText(_ rows: [[String]]) -> String {
+        rows.map { $0.map(csvEscape).joined(separator: ",") }.joined(separator: "\n") + "\n"
     }
 
     static func csvEscape(_ field: String) -> String {
@@ -742,7 +727,7 @@ public enum TraceReport {
 
     /// The record `parseCSV(csv(trial))` returns, built directly.
     public static func record(of trial: Trial) -> TrialRecord {
-        func ms(_ x: Double) -> Double { (x * 1000).rounded() / 1000 }
+        let ms = TraceRecorder.round   // the CSV's millisecond resolution
         let a = trial.analysis
         return TrialRecord(variant: trial.variant, lifecycle: trial.lifecycle, offsetSource: trial.offsetSource,
                            observed: ms(a.observedTime), online: ms(a.totalOnlineTime),
@@ -951,28 +936,6 @@ public enum TraceReport {
         public let failureLayers: [TraceAnalysis.FailureLayer: Int]
         public let refusedLines: Int
         public let malformedLines: Int
-
-        public init(variant: RecoveryExperiment.Strategy?, lifecycle: RecoveryExperiment.Lifecycle?,
-                    trials: Int, unalignedTrials: Int, unreliableTrials: Int, observed: Double, online: Double,
-                    outages: Int, recovered: Int, censored: Int,
-                    reconnect: TraceAnalysis.DurationSummary, firstData: TraceAnalysis.DurationSummary,
-                    failureLayers: [TraceAnalysis.FailureLayer: Int], refusedLines: Int, malformedLines: Int) {
-            self.variant = variant
-            self.lifecycle = lifecycle
-            self.trials = trials
-            self.unalignedTrials = unalignedTrials
-            self.unreliableTrials = unreliableTrials
-            self.observed = observed
-            self.online = online
-            self.outages = outages
-            self.recovered = recovered
-            self.censored = censored
-            self.reconnect = reconnect
-            self.firstData = firstData
-            self.failureLayers = failureLayers
-            self.refusedLines = refusedLines
-            self.malformedLines = malformedLines
-        }
     }
 
     static let layerOrder: [TraceAnalysis.FailureLayer] = [.control, .dataLink, .cellular, .ambiguous, .unknown]
@@ -1026,23 +989,18 @@ public enum TraceReport {
         out.append("# Trace summary · \(trials) \(trials == 1 ? "trial" : "trials")")
         out.append("")
         out.append("Pooled by `topspot-trace summarize` from CSV files written by `topspot-trace analyze --format csv`, one file per trial. It holds only times, counts and fixed names.")
-        out.append("")
-        out.append("| Lifecycle | Variant | Trials | Observed (s) | Online | Outages | Recovered | Censored | Reconnect (s) | First data (s) |")
+        out += ["", "| Lifecycle | Variant | Trials | Observed (s) | Online | Outages | Recovered | Censored | Reconnect (s) | First data (s) |"]
         out.append("|---|---|---|---|---|---|---|---|---|---|")
         for p in pooled {
             out.append("| `\(lifecycleLabel(p.lifecycle))` | `\(variantLabel(p.variant))` | \(p.trials) | \(seconds(p.observed)) | \(percent(p.online, of: p.observed)) | \(p.outages) | \(p.recovered) | \(p.censored) | n = \(p.reconnect.count); \(statistic(p.reconnect, threshold: threshold)) | n = \(p.firstData.count); \(statistic(p.firstData, threshold: threshold)) |")
         }
-        out.append("")
-        out.append("## First failing layer")
-        out.append("")
+        out += ["", "## First failing layer", ""]
         out.append("| Lifecycle | Variant | " + layerOrder.map { $0.rawValue }.joined(separator: " | ") + " |")
         out.append("|---|---|" + layerOrder.map { _ in "---|" }.joined())
         for p in pooled {
             out.append("| `\(lifecycleLabel(p.lifecycle))` | `\(variantLabel(p.variant))` | " + layerOrder.map { String(p.failureLayers[$0] ?? 0) }.joined(separator: " | ") + " |")
         }
-        out.append("")
-        out.append("## Notes")
-        out.append("")
+        out += ["", "## Notes", ""]
         out.append("- Statistics: \(TraceAnalysis.DurationSummary.methodDescription). D14: percentiles only at \(threshold) or more samples; below that, ranges.")
         for p in pooled {
             guard let variant = p.variant, variant != .control, let lifecycle = p.lifecycle else { continue }
@@ -1123,8 +1081,8 @@ public enum TraceReport {
           --offset SECONDS  Seconds added to iPhone times. Default: estimated from the first
                             data link both traces record as ready.
           --end SECONDS     End of observation on the Mac timeline. Default: the last Mac entry.
-          --variant NAME    \(knownVariants.map { $0.token }.joined(separator: ", "))
-          --lifecycle NAME  \(RecoveryExperiment.Lifecycle.allCases.map { $0.rawValue }.joined(separator: ", "))
+          --variant NAME    \(variantNames)
+          --lifecycle NAME  \(lifecycleNames)
 
         Reads only the files named and writes only to standard output; errors go to standard
         error. Lines that look like addresses, host names or identifiers are refused and counted.
@@ -1205,14 +1163,14 @@ public enum TraceReport {
         var variant: RecoveryExperiment.Strategy?
         if let name = values["--variant"] {
             guard let v = TraceReport.variant(named: name) else {
-                return usageError("--variant must be one of \(knownVariants.map { $0.token }.joined(separator: ", "))")
+                return usageError("--variant must be one of \(variantNames)")
             }
             variant = v
         }
         var lifecycle: RecoveryExperiment.Lifecycle?
         if let name = values["--lifecycle"] {
             guard let l = RecoveryExperiment.Lifecycle(rawValue: name) else {
-                return usageError("--lifecycle must be one of \(RecoveryExperiment.Lifecycle.allCases.map { $0.rawValue }.joined(separator: ", "))")
+                return usageError("--lifecycle must be one of \(lifecycleNames)")
             }
             lifecycle = l
         }

@@ -121,7 +121,8 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
     public let lifecycle: Lifecycle
     public let duration: TimeInterval
 
-    public init(strategy: Strategy, lifecycle: Lifecycle, duration: TimeInterval = 30 * 60) {
+    public init(strategy: Strategy, lifecycle: Lifecycle,
+                duration: TimeInterval = RecoveryExperiment.standardDuration) {
         self.strategy = strategy
         self.lifecycle = lifecycle
         self.duration = duration
@@ -168,7 +169,7 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
     /// (step 4), then each variant (step 5, `Strategy.variants` order) under every
     /// lifecycle, so each variant has a control with the same lifecycle and duration.
     public static func matrix(lifecycles: [Lifecycle] = Lifecycle.allCases,
-                              duration: TimeInterval = 30 * 60) -> [RecoveryExperiment] {
+                              duration: TimeInterval = RecoveryExperiment.standardDuration) -> [RecoveryExperiment] {
         var trials = lifecycles.map { RecoveryExperiment(strategy: .control, lifecycle: $0, duration: duration) }
         for strategy in Strategy.variants {
             trials += lifecycles.map { RecoveryExperiment(strategy: strategy, lifecycle: $0, duration: duration) }
@@ -181,8 +182,8 @@ public struct RecoveryExperiment: Equatable, Hashable, Sendable {
     /// first so the overnight results have a baseline. Invalid strategies and duplicates
     /// are dropped.
     public static func overnight(best: [Strategy],
-                                 duration: TimeInterval = 8 * 60 * 60,
-                                 burstDuration: TimeInterval = 8 * 60 * 60) -> [RecoveryExperiment] {
+                                 duration: TimeInterval = RecoveryExperiment.overnightDuration,
+                                 burstDuration: TimeInterval = RecoveryExperiment.overnightDuration) -> [RecoveryExperiment] {
         var strategies: [Strategy] = [.control]
         for strategy in best where strategy.changedVariables.count <= 1 && !strategies.contains(strategy) {
             strategies.append(strategy)

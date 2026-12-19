@@ -24,6 +24,13 @@ public enum TopspotPairing {
     /// Message 2 and 3 layout: `[ephemeral:32][static:32][nonce:16]`.
     static let offerLength = keyLength * 2 + nonceLength
 
+    /// One side's offer in that layout.
+    static func offer(ephemeral: Curve25519.KeyAgreement.PrivateKey, localStatic: Curve25519.KeyAgreement.PrivateKey,
+                      nonce: Data) -> Data {
+        precondition(nonce.count == nonceLength)
+        return ephemeral.publicKey.rawRepresentation + localStatic.publicKey.rawRepresentation + nonce
+    }
+
     static func commitment(_ offer: Data) -> Data {
         Data(SHA256.hash(data: commitLabel + offer))
     }
@@ -59,7 +66,7 @@ public struct PairingOutcome {
 
     /// Sent only after the local user confirmed the code. Proves this side derived the same keys.
     public func confirmation() -> Data {
-        Self.tag(key: confirmationKey, role: role, transcriptHash: transcriptHash)
+        Data(HMAC<SHA256>.authenticationCode(for: Self.label(role) + transcriptHash, using: confirmationKey))
     }
 
     /// Checks the peer's confirmation. Store `remoteStatic` only when this succeeds and
@@ -75,15 +82,10 @@ public struct PairingOutcome {
     private static func label(_ role: NoiseKKHandshake.Role) -> Data {
         Data((role == .initiator ? "topspot-confirm-initiator" : "topspot-confirm-responder").utf8)
     }
-
-    private static func tag(key: SymmetricKey, role: NoiseKKHandshake.Role, transcriptHash: Data) -> Data {
-        Data(HMAC<SHA256>.authenticationCode(for: label(role) + transcriptHash, using: key))
-    }
 }
 
 /// The Mac's side: commit, read the phone's offer, reveal.
 public struct PairingInitiator {
-    private let localStatic: Curve25519.KeyAgreement.PrivateKey
     private let ephemeral: Curve25519.KeyAgreement.PrivateKey
     private let offer: Data
     private var commitment = Data()
@@ -92,10 +94,8 @@ public struct PairingInitiator {
     public init(localStatic: Curve25519.KeyAgreement.PrivateKey,
                 ephemeral: Curve25519.KeyAgreement.PrivateKey = Curve25519.KeyAgreement.PrivateKey(),
                 nonce: Data = TopspotPairing.randomNonce()) {
-        precondition(nonce.count == TopspotPairing.nonceLength)
-        self.localStatic = localStatic
         self.ephemeral = ephemeral
-        offer = ephemeral.publicKey.rawRepresentation + localStatic.publicKey.rawRepresentation + nonce
+        offer = TopspotPairing.offer(ephemeral: ephemeral, localStatic: localStatic, nonce: nonce)
     }
 
     /// Message 1: the commitment.
@@ -128,9 +128,8 @@ public struct PairingResponder {
     public init(localStatic: Curve25519.KeyAgreement.PrivateKey,
                 ephemeral: Curve25519.KeyAgreement.PrivateKey = Curve25519.KeyAgreement.PrivateKey(),
                 nonce: Data = TopspotPairing.randomNonce()) {
-        precondition(nonce.count == TopspotPairing.nonceLength)
         self.ephemeral = ephemeral
-        offer = ephemeral.publicKey.rawRepresentation + localStatic.publicKey.rawRepresentation + nonce
+        offer = TopspotPairing.offer(ephemeral: ephemeral, localStatic: localStatic, nonce: nonce)
     }
 
     /// Reads message 1 and returns message 2.

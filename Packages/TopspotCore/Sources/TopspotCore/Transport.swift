@@ -12,16 +12,9 @@ public enum DataMode: String, Codable, CaseIterable, Hashable, Sendable {
     case peerWiFiOnly
     case usbOnly
 
-    /// Transports a mode may carry data on. Auto never includes USB: a cable is used
-    /// only when the user selects it, never because it is attached for charging.
-    public var allowedTransports: Set<TransportKind> {
-        switch self {
-        case .auto: return [.peerWiFi, .bluetooth]
-        case .bluetoothOnly: return [.bluetooth]
-        case .peerWiFiOnly: return [.peerWiFi]
-        case .usbOnly: return [.usb]
-        }
-    }
+    /// Transports a mode may carry data on: exactly those in `preference`. Auto never includes
+    /// USB: a cable is used only when the user selects it, never because it is attached for charging.
+    public var allowedTransports: Set<TransportKind> { Set(preference) }
 
     /// Order of preference inside the allowed set. Auto starts on peer Wi-Fi (AWDL target).
     public var preference: [TransportKind] {

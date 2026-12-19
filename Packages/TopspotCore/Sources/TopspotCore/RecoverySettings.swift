@@ -226,9 +226,7 @@ public extension RecoverySettings {
     /// On: a listener already running for this authenticated control session is reused, so its
     /// advertisement stays the same; anything else starts a new one.
     func peerWiFiListenerOnOpen(_ state: PeerWiFiListenerState) -> PeerWiFiListenerAction {
-        guard recreateListenerOnConfirmedFailure, state.running, state.sameControlSession,
-              state.controlAuthenticated else { return .start }
-        return .reuse
+        keepsListener(state) ? .reuse : .start
     }
 
     /// Listener recreation, on `closeData(.peerWiFi)`. Off: always stop (today). On: keep the
@@ -237,9 +235,12 @@ public extension RecoverySettings {
     /// session. A listener that reports its own failure is always stopped (a confirmed failure),
     /// and the next open starts a new one.
     func peerWiFiListenerOnClose(_ state: PeerWiFiListenerState) -> PeerWiFiListenerAction {
-        guard recreateListenerOnConfirmedFailure, state.running, state.sameControlSession,
-              state.controlAuthenticated else { return .stop }
-        return .keep
+        keepsListener(state) ? .keep : .stop
+    }
+
+    /// Listener recreation is on and a listener runs for this authenticated control session.
+    private func keepsListener(_ state: PeerWiFiListenerState) -> Bool {
+        recreateListenerOnConfirmedFailure && state.running && state.sameControlSession && state.controlAuthenticated
     }
 }
 
