@@ -141,6 +141,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · S1 — CI passed with 663 tests on round 21, first time, including the new stress test of the decryption code (it runs in a third of a second). The speed comparison shows no change, as expected.
+
 - 2026-12-19 · S1 — Reviewed the sped-up code that decrypts incoming data line by line and added a stress test that throws damaged, cut, repeated and reordered data at it, checked against a simple reference reader; it found and fixed one small bug where a Bluetooth link could announce "ready" twice. If the Mac's Bluetooth link quietly reconnects, the iPhone app now treats it like a real disconnect and stops Bluetooth data and any pairing at once. The connection-handling code is 59 lines shorter with the same behaviour. Not yet compiled; CI next.
 
 - 2026-12-19 · S1 — CI passed with 650 tests on round 20, including the 8 new reconnect-grace tests. The speed comparison confirmed no change, as expected for a round that touched no data code.

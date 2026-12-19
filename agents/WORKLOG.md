@@ -601,3 +601,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Nothing compiled locally. CE's Python model of the fuzzer predicts about 10,700 reads covering invalidMessage, decryptFailed and messageTooLarge with no assertion violated. No test file changed by CF; every test-used symbol unchanged.
 - Blockers: CI. ControlPeripheral keeps its BLE flow state across a repeated subscription (package fix pending, fails closed meanwhile). Whether either app's radio pump can deliver a read synchronously inside a write is unchecked.
 - Next: CI; reset ControlPeripheral's flow on re-subscription; update SECURITY gap 5 (counter exhaustion now tested).
+
+## 2026-12-19 · S1 · Claude · claude/topspot-foundation-yctv24 · active
+- Work: Read CI on round 21.
+- Evidence: Run 50482431940 on 2e7fc97: Executed 663 tests, with 0 failures (650 + 13 FastPathReviewTests), first compile of round 21. testDifferentialFuzzAgainstTheReference passed in 0.352 s. A/B base 726164c: 0 cases changed, 0 in the median only, 0 noisy.
+- Blockers: None.
+- Next: Round 22: ControlPeripheral flow reset on re-subscription, SECURITY gap 5 status, synchronous read inside write in the BLE adapters.
