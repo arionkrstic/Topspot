@@ -23,7 +23,11 @@ import UIKit
 ///
 /// Times are `ProcessInfo.systemUptime`, the same monotonic clock `TraceRecorder` uses.
 ///
-/// Status: not yet compiled on an Apple SDK, and not yet wired into `GatewayController`.
+/// `GatewayController.startLifecycleTrace()` wires it into the gateway's trace; the
+/// controller records "launch" itself when it is created, since the app's first scene
+/// appears after `didFinishLaunchingNotification` has been posted.
+///
+/// Status: not yet compiled on an Apple SDK.
 @MainActor
 final class LifecycleTracer {
     typealias Report = (TraceEvent, TimeInterval) -> Void

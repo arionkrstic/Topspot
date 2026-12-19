@@ -1,45 +1,44 @@
 import SwiftUI
 import TopspotCore
 
+/// The gateway screen (D06): Start/Stop, who is connected and over which link, Bluetooth
+/// control, cellular, traffic, battery and heat, paired Macs and removal, Pocket Mode and
+/// a diagnostics export the user chooses to share. Small and native on purpose.
+///
 /// Status: not yet compiled on an Apple SDK.
 struct GatewayView: View {
     @ObservedObject var gateway: GatewayController
+    @StateObject private var conditions = DeviceConditions()
+    @AppStorage("topspot.introSeen") private var introSeen = false
+    @State private var showIntro = false
     @State private var showPocketWarning = false
     @State private var pocketMode = false
+    @State private var pendingRemoval: PeerID?
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    LabeledContent("Status", value: describe(gateway.status))
-                    LabeledContent("Cellular", value: gateway.cellularAvailable ? "Available" : "Unavailable")
-                    if gateway.running {
-                        Button("Stop", role: .destructive) { gateway.stop() }
-                    } else {
-                        Button("Start") { gateway.start() }
-                    }
-                }
-                Section("Pairing") {
-                    if let code = gateway.pairingCode {
-                        Text(code).font(.system(.largeTitle, design: .monospaced))
-                        Button("Codes match") { gateway.answerPairingCode(matches: true) }
-                        Button("Don't match", role: .destructive) { gateway.answerPairingCode(matches: false) }
-                    } else {
-                        Button("Pair a Mac") { gateway.openPairingWindow() }
-                    }
-                    if let message = gateway.pairingMessage { Text(message).font(.footnote) }
-                }
-                Section("Paired Macs") {
-                    ForEach(gateway.pairedClients, id: \.self) { client in
-                        Text("Mac " + String(client.raw.prefix(6)))
-                            .swipeActions { Button("Remove", role: .destructive) { gateway.revoke(client) } }
-                    }
-                }
+                statusSection
+                warningsSection
+                if gateway.running { trafficSection }
+                pairingSection
+                pairedSection
                 Section {
                     Button("Pocket Mode…") { showPocketWarning = true }
+                    NavigationLink("Diagnostics") { DiagnosticsView(gateway: gateway) }
+                    Button("How Topspot works") { showIntro = true }
                 }
             }
             .navigationTitle("Topspot")
+            .sheet(isPresented: $showIntro) {
+                IntroView { introSeen = true; showIntro = false }
+            }
+            .confirmationDialog("Remove this Mac?", isPresented: removalPresented, titleVisibility: .visible,
+                                presenting: pendingRemoval) { client in
+                Button("Remove", role: .destructive) { gateway.revoke(client) }
+            } message: { _ in
+                Text("It is disconnected now and must pair again before it can use this iPhone.")
+            }
         }
         .sheet(isPresented: $showPocketWarning) {
             PocketModeWarning(onContinue: { showPocketWarning = false; pocketMode = true },
@@ -48,6 +47,121 @@ struct GatewayView: View {
         .fullScreenCover(isPresented: $pocketMode) {
             PocketModeView { pocketMode = false }
         }
+        .onAppear {
+            conditions.start()
+            if !introSeen { showIntro = true }
+        }
+    }
+
+    // MARK: Sections
+
+    private var statusSection: some View {
+        Section {
+            LabeledContent("Status", value: describe(gateway.status))
+            LabeledContent("Mac", value: clientText)
+            LabeledContent("Data link", value: gateway.activeTransport.map(Self.title) ?? "None")
+            LabeledContent("Bluetooth control", value: bluetoothText)
+            LabeledContent("Cellular", value: gateway.cellularAvailable ? "Available" : "Unavailable")
+            if gateway.running {
+                Button("Stop", role: .destructive) { gateway.stop() }
+            } else {
+                Button("Start") { gateway.start() }
+            }
+        } footer: {
+            if gateway.running {
+                Text("Stop disconnects every Mac and ends the Live Activity.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var warningsSection: some View {
+        let warnings = [
+            conditions.thermalWarning,
+            conditions.batteryWarning,
+            gateway.running && !gateway.cellularAvailable ? "No cellular data. Your Mac stays connected but has no Internet." : nil,
+        ].compactMap { $0 }
+        if !warnings.isEmpty {
+            Section {
+                ForEach(warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    private var trafficSection: some View {
+        Section("Traffic") {
+            LabeledContent("Download", value: Self.rate(gateway.traffic.downloadRate))
+            LabeledContent("Upload", value: Self.rate(gateway.traffic.uploadRate))
+            LabeledContent("This session", value: "↓ " + Self.bytes(gateway.traffic.downloaded)
+                           + "  ↑ " + Self.bytes(gateway.traffic.uploaded))
+        }
+    }
+
+    private var pairingSection: some View {
+        Section("Pairing") {
+            if let code = gateway.pairingCode {
+                Text(code).font(.system(.largeTitle, design: .monospaced))
+                Button("Codes match") { gateway.answerPairingCode(matches: true) }
+                Button("Don't match", role: .destructive) { gateway.answerPairingCode(matches: false) }
+            } else {
+                Button("Pair a Mac") { gateway.openPairingWindow() }
+            }
+            if let message = gateway.pairingMessage { Text(message).font(.footnote) }
+        }
+    }
+
+    private var pairedSection: some View {
+        Section {
+            if gateway.pairedClients.isEmpty {
+                Text("No Macs yet").foregroundStyle(.secondary)
+            }
+            ForEach(gateway.pairedClients, id: \.self) { client in
+                HStack {
+                    Text(Self.label(client))
+                    Spacer()
+                    if client == gateway.activeClient {
+                        Text(gateway.controlConnected ? "Connected" : "Reconnecting")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .swipeActions {
+                    Button("Remove", role: .destructive) { pendingRemoval = client }
+                }
+            }
+        } header: {
+            Text("Paired Macs")
+        } footer: {
+            if !gateway.pairedClients.isEmpty {
+                Text("Swipe a Mac to remove it. Removing disconnects it at once.")
+            }
+        }
+    }
+
+    // MARK: Wording
+
+    private var removalPresented: Binding<Bool> {
+        Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })
+    }
+
+    private var clientText: String {
+        guard let client = gateway.activeClient else { return "None" }
+        return Self.label(client)
+    }
+
+    private var bluetoothText: String {
+        switch gateway.bluetooth {
+        case .poweredOff: return "Bluetooth is off"
+        case .unauthorized: return "Allow Bluetooth in Settings"
+        case .unsupported: return "Not available"
+        case .unknown: return "Starting"
+        case .poweredOn:
+            if gateway.controlConnected { return "Connected, encrypted" }
+            if case .controlRecovering = gateway.status { return "Mac out of reach" }
+            return gateway.running ? "Waiting for your Mac" : "Ready"
+        }
     }
 
     private func describe(_ status: GatewaySessionStatus) -> String {
@@ -55,9 +169,92 @@ struct GatewayView: View {
         case .stopped: return "Stopped"
         case .waitingForClient: return "Waiting for your Mac"
         case .authenticating: return "Verifying a Mac"
-        case .clientConnected: return "Mac connected over Bluetooth, no data yet"
-        case .serving(_, let kind): return "Serving over " + StatusPresentation.name(kind)
+        case .clientConnected: return "Connected, no data yet"
+        case .serving(_, let kind): return "Sharing over " + StatusPresentation.name(kind)
         case .controlRecovering: return "Reconnecting Bluetooth"
         }
+    }
+
+    static func title(_ kind: TransportKind) -> String {
+        let name = StatusPresentation.name(kind)
+        return name.prefix(1).uppercased() + name.dropFirst()
+    }
+
+    static func label(_ client: PeerID) -> String { "Mac " + String(client.raw.prefix(6)) }
+
+    static func rate(_ bytesPerSecond: Double) -> String {
+        bytes(Int64(max(0, bytesPerSecond))) + "/s"
+    }
+
+    static func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+    }
+}
+
+/// First-run explanation, shown once and again from "How Topspot works".
+struct IntroView: View {
+    let onDone: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Topspot lets your paired Mac use this iPhone's cellular data.")
+                        .font(.title3.bold())
+                    point("antenna.radiowaves.left.and.right",
+                          "Your Mac finds and controls this iPhone over Bluetooth. Only a Mac you paired, by confirming the same code on both devices, is accepted, and every connection is encrypted.")
+                    point("wifi",
+                          "Data goes over a direct peer-to-peer Wi-Fi link between the two devices, or over Bluetooth when traffic is light. A USB cable is used only if you choose it on your Mac.")
+                    point("personalhotspot",
+                          "Personal Hotspot stays off. Topspot never turns it on, joins it or uses it, and you don't need to enable it.")
+                    point("cellularbars",
+                          "Traffic leaves this iPhone only over cellular, never over Wi-Fi.")
+                    point("lock",
+                          "Whether sharing continues while this iPhone is locked is still being measured. If your Mac loses the connection, open Topspot.")
+                }
+                .padding()
+            }
+            .navigationTitle("Welcome")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Continue", action: onDone) }
+            }
+        }
+        .interactiveDismissDisabled()
+    }
+
+    private func point(_ symbol: String, _ text: String) -> some View {
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.tint)
+        }
+    }
+}
+
+/// A user-initiated export of the gateway trace (T1).
+struct DiagnosticsView: View {
+    @ObservedObject var gateway: GatewayController
+
+    var body: some View {
+        let text = gateway.diagnosticsText()
+        List {
+            Section {
+                Text("A timeline of this iPhone's connection events: status changes, which link was used, when links started, failed or resumed, Bluetooth and cellular changes, and app lifecycle, each with a time in seconds.")
+                Text("It contains no websites or addresses, no device names or identifiers, no keys and no traffic contents. It stays on this iPhone unless you share it.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                LabeledContent("Events", value: "\(gateway.diagnosticsEntryCount)")
+                if gateway.diagnosticsDropped > 0 {
+                    LabeledContent("Older events dropped", value: "\(gateway.diagnosticsDropped)")
+                }
+                ShareLink(item: text, subject: Text("Topspot diagnostics")) {
+                    Label("Share diagnostics", systemImage: "square.and.arrow.up")
+                }
+                .disabled(text.isEmpty)
+            }
+        }
+        .navigationTitle("Diagnostics")
     }
 }

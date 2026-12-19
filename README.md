@@ -133,6 +133,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1 — The iPhone gateway now records its own redacted trace, shared only through Share diagnostics, and shows the connected Mac, data link, Bluetooth control, rates, session bytes, heat and battery warnings and a first-run note that Personal Hotspot stays off. Fixed in source: one Mac could resume another Mac's streams, a removed Mac's messages could be accepted during a held session, and a replayed handshake message counted as authentication. A protocol failure now ends the whole session; Stop ends every link, the SOCKS server and the Live Activity. Not yet compiled.
+
 - 2026-12-19 · D1 — Demand now reaches the Auto policy: DemandMeter turns the Mac proxy's byte counters and the Bluetooth queue into one-second samples of what apps offer (not what the link delivers), and the session driver runs through TransportCoordinator with trace events. The Mac menu shows upload and download rates, session bytes and time online. Logic written by a parallel worker; CI result in the next record. Mac code not yet compiled.
 
 - 2026-12-19 · S1 — Added deterministic fuzz and adversarial tests (replay, reflection, revoked keys, cross-session and cross-transport links, every-bit flips) and a threat model in docs/SECURITY.md. The tests exposed three defects, now fixed: the gateway machine accepted control after a reconnect before re-authentication, the record decoder kept going after a bad record, and a handshake reply arriving with records was refused. Written by a parallel worker; CI result in the next record.

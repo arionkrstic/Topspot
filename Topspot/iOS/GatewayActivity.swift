@@ -3,7 +3,10 @@ import Foundation
 import TopspotCore
 
 /// Starts, throttles and ends the gateway Live Activity. Stopping the gateway always
-/// ends it. Updates follow `ActivityThrottle`, and data is marked stale if updates stop.
+/// ends it, and a new process ends any activity an earlier run left behind (for example
+/// after the system ended the app), since a fresh gateway is never serving. Updates
+/// follow `ActivityThrottle`, and data is marked stale if updates stop. The activity is
+/// status only; it never extends execution.
 /// Status: not yet compiled on an Apple SDK.
 final class GatewayActivity {
     private var activity: Activity<GatewayActivityAttributes>?
@@ -11,6 +14,7 @@ final class GatewayActivity {
 
     func start() {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, activity == nil else { return }
+        throttle = ActivityThrottle()
         let state = Self.content(GatewaySummary(clients: 0, transport: nil, health: .waiting, bytesPerSecond: 0, sessionBytes: 0))
         activity = try? Activity.request(attributes: GatewayActivityAttributes(startedAt: Date()),
                                          content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(throttle.staleAfter)))
@@ -28,6 +32,16 @@ final class GatewayActivity {
         guard let activity else { return }
         self.activity = nil
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    /// Ends this app's every gateway activity, including ones from an earlier process.
+    func endAll() {
+        activity = nil
+        let existing = Activity<GatewayActivityAttributes>.activities
+        guard !existing.isEmpty else { return }
+        Task {
+            for stale in existing { await stale.end(nil, dismissalPolicy: .immediate) }
+        }
     }
 
     private static func content(_ summary: GatewaySummary) -> GatewayActivityAttributes.ContentState {

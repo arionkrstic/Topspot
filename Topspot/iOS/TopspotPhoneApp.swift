@@ -8,6 +8,9 @@ struct TopspotPhoneApp: App {
     var body: some Scene {
         WindowGroup {
             GatewayView(gateway: gateway)
+                // Observation only (W2.1): app and protected-data notifications into the
+                // gateway trace. Idempotent.
+                .onAppear { gateway.startLifecycleTrace() }
         }
     }
 }
