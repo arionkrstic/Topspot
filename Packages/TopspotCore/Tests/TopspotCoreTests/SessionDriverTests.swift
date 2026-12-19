@@ -39,9 +39,18 @@ private final class FakeScheduler: WakeScheduler {
 final class SessionDriverTests: XCTestCase {
     private var now: TimeInterval = 0
 
-    private func makeDriver(_ control: FakeControl, _ data: FakeData, _ scheduler: FakeScheduler) -> SessionDriver<FixedRandom> {
-        SessionDriver(machine: makeMachine(), random: FixedRandom(value: 0.5), control: control, data: data,
+    private func makeDriver(_ control: FakeControl, _ data: FakeData, _ scheduler: FakeScheduler,
+                            mode: DataMode = .auto) -> SessionDriver<FixedRandom> {
+        SessionDriver(machine: makeMachine(mode: mode), random: FixedRandom(value: 0.5), control: control, data: data,
                       scheduler: scheduler, clock: { [unowned self] in self.now })
+    }
+
+    /// BLE power, the user's connect and the control link; then authentication unless `authenticate` is false.
+    private func connect(_ driver: SessionDriver<FixedRandom>, authenticate: Bool = true) {
+        driver.post(.bluetoothChanged(.poweredOn))
+        driver.post(.userConnect(phone))
+        driver.post(.controlConnected(phone))
+        if authenticate { driver.post(.peerAuthenticated(phone)) }
     }
 
     private func encoded(_ message: ControlMessage) -> Data { try! ControlCodec.encode(message) }
@@ -52,10 +61,7 @@ final class SessionDriverTests: XCTestCase {
         var statuses: [SessionStatus] = []
         driver.onStatus = { statuses.append($0) }
 
-        driver.post(.bluetoothChanged(.poweredOn))
-        driver.post(.userConnect(phone))
-        driver.post(.controlConnected(phone))
-        driver.post(.peerAuthenticated(phone))
+        connect(driver)
         XCTAssertEqual(control.log, ["connect phone-A", "authenticate phone-A"])
         XCTAssertEqual(control.sent.count, 2, "capabilities and settings")
 
@@ -77,10 +83,7 @@ final class SessionDriverTests: XCTestCase {
     func testMalformedControlBytesEndTheControlLink() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = makeDriver(control, data, scheduler)
-        driver.post(.bluetoothChanged(.poweredOn))
-        driver.post(.userConnect(phone))
-        driver.post(.controlConnected(phone))
-        driver.post(.peerAuthenticated(phone))
+        connect(driver)
         driver.receiveControl(Data([1, 0x7b]))
         XCTAssertEqual(control.log.last, "disconnect")
         XCTAssertFalse(driver.machine.controlUp)
@@ -90,9 +93,7 @@ final class SessionDriverTests: XCTestCase {
     func testUnsendableControlMessageIsTreatedAsLoss() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = makeDriver(control, data, scheduler)
-        driver.post(.bluetoothChanged(.poweredOn))
-        driver.post(.userConnect(phone))
-        driver.post(.controlConnected(phone))
+        connect(driver, authenticate: false)
         control.accepting = false
         driver.post(.peerAuthenticated(phone))
         XCTAssertEqual(control.log.last, "disconnect")
@@ -102,10 +103,7 @@ final class SessionDriverTests: XCTestCase {
     func testRecoveryWakesReconnectThroughScheduler() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
         let driver = makeDriver(control, data, scheduler)
-        driver.post(.bluetoothChanged(.poweredOn))
-        driver.post(.userConnect(phone))
-        driver.post(.controlConnected(phone))
-        driver.post(.peerAuthenticated(phone))
+        connect(driver)
         now = 10
         driver.post(.controlLost)
         scheduler.run(until: 12) { self.now = $0 }
@@ -113,12 +111,6 @@ final class SessionDriverTests: XCTestCase {
     }
 
     // MARK: - Through the transport coordinator (D13)
-
-    private func makeCoordinatedDriver(_ control: FakeControl, _ data: FakeData, _ scheduler: FakeScheduler,
-                                       mode: DataMode = .auto) -> SessionDriver<FixedRandom> {
-        SessionDriver(machine: makeMachine(mode: mode), random: FixedRandom(value: 0.5), control: control,
-                      data: data, scheduler: scheduler, clock: { [unowned self] in self.now })
-    }
 
     private func lastProposal(_ control: FakeControl) -> ModeProposal? {
         guard case .proposeMode(let proposal)? = control.sent.last else { return nil }
@@ -128,10 +120,7 @@ final class SessionDriverTests: XCTestCase {
     /// BLE power, control, authentication, the gateway's status and advert over encoded bytes,
     /// then the gateway accepts the first proposal and its path becomes ready.
     private func bringOnline(_ driver: SessionDriver<FixedRandom>, _ control: FakeControl) {
-        driver.post(.bluetoothChanged(.poweredOn))
-        driver.post(.userConnect(phone))
-        driver.post(.controlConnected(phone))
-        driver.post(.peerAuthenticated(phone))
+        connect(driver)
         driver.receiveControl(encoded(.gatewayStatus(GatewayStatus(cellularAvailable: true))))
         driver.receiveControl(encoded(.capabilities(CapabilityAdvert(dataTransports: [.bluetooth, .peerWiFi]))))
         guard let proposal = lastProposal(control) else { return XCTFail("no first proposal") }
@@ -237,7 +226,7 @@ final class SessionDriverTests: XCTestCase {
 
     func testDemandMovesDataToBluetoothAndBackThroughEncodedControl() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
-        let driver = makeCoordinatedDriver(control, data, scheduler)
+        let driver = makeDriver(control, data, scheduler)
         var trace: [TraceEvent] = []
         driver.onTrace = { trace.append($0) }
         bringOnline(driver, control)
@@ -308,7 +297,7 @@ final class SessionDriverTests: XCTestCase {
 
     func testBacklogPromotesOnTheFirstSample() {
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
-        let driver = makeCoordinatedDriver(control, data, scheduler, mode: .bluetoothOnly)
+        let driver = makeDriver(control, data, scheduler, mode: .bluetoothOnly)
         bringOnline(driver, control)
         XCTAssertEqual(driver.status, .online(.bluetooth))
         driver.post(.userSelectMode(.auto))
@@ -328,7 +317,7 @@ final class SessionDriverTests: XCTestCase {
     func testDemandMovesNothingInAManualMode() {
         now = 0
         let control = FakeControl(), data = FakeData(), scheduler = FakeScheduler()
-        let driver = makeCoordinatedDriver(control, data, scheduler, mode: .peerWiFiOnly)
+        let driver = makeDriver(control, data, scheduler, mode: .peerWiFiOnly)
         bringOnline(driver, control)
         XCTAssertEqual(driver.status, .online(.peerWiFi))
         let sent = control.sent.count
@@ -344,7 +333,7 @@ final class SessionDriverTests: XCTestCase {
     /// BLE in Auto with peer Wi-Fi available: starts in Bluetooth only, then the user picks Auto.
     private func onBluetoothInAuto(_ control: FakeControl, _ data: FakeData,
                                    _ scheduler: FakeScheduler) -> SessionDriver<FixedRandom> {
-        let driver = makeCoordinatedDriver(control, data, scheduler, mode: .bluetoothOnly)
+        let driver = makeDriver(control, data, scheduler, mode: .bluetoothOnly)
         bringOnline(driver, control)
         driver.post(.userSelectMode(.auto))
         XCTAssertEqual(driver.status, .online(.bluetooth))

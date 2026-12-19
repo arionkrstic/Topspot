@@ -635,3 +635,257 @@ KeychainDeviceStore has never been compiled on an Apple SDK.
 - The ledger relies on synthesized `Decodable` decoding `var` fields that have default values. It
   does, but `PairingLedgerTests` should confirm that a ledger missing `failures` or `lockoutCount`
   still fails safe.
+
+## P2.3 · App third pass (Mac client and iPhone gateway)
+
+Round 3, 2026-12-19, worker AW. Scope: Swift under `Topspot/`. Goal: fewer lines with the same
+behaviour, and no extra power use. Nothing was compiled: the host has no Swift toolchain or Apple
+SDK, and these apps have never been built.
+
+### Line counts
+
+Counted with `wc -l` at the start and end of this pass.
+
+| File | Before | After |
+|---|---|---|
+| macOS/ClientController.swift | 933 | 896 |
+| iOS/GatewayController.swift | 1060 | 1043 |
+| macOS/USBLink.swift | 327 | 309 |
+| macOS/LocalProxy.swift | 110 | 96 |
+| iOS/LifecycleTracer.swift | 99 | 85 |
+| Shared/RecordByteStream.swift | 136 | 130 |
+| iOS/GatewayView.swift | 298 | 293 |
+| Shared/SessionSupport.swift | 86 | 93 |
+| 10 other files (unchanged) | 621 | 621 |
+| **Total under Topspot/** | **3670** | **3566** (−104) |
+
+### What changed
+
+- **Mac client.** `received` hands data-channel and pairing bytes off with early returns, as the
+  gateway already did. One new `loseControl()` (disconnect, then post `.controlLost`) replaces the
+  same two lines in `authenticate` (handshake message not queued) and in the failed-handshake
+  denial path, in the same order. `controlProtocolFailed`, `revoke` (a `try?` guard with the same
+  message), `sampleDemand`, `openData`, `resume` and `authenticate` use single-line guards that
+  return the same call. `sendBluetoothData` and `receivedBluetoothData` use `try?` guards: in both,
+  the only throwing call is the one guarded, so the catch path is the same; the session is still
+  stored before `queueBluetooth`, so an overflow close is never undone. `makeDriver` calls the
+  `SessionMachine<SystemRandomSource>` and `SessionDriver` initializers with their default policy.
+- **Mac demand sample (power).** `sampleDemand` reads `central.flowMetrics` once for the trace
+  sample and the queue figures, instead of twice. No state changes between the two old reads; the
+  queue age is taken a few microseconds earlier.
+- **Gateway.** Data-link events (`wire`) deliver `.data` first, then check once that the event is
+  from the current link before `.ready`, `.pathRejected` or `.closed`, which each checked it
+  before. `.data` is still delivered without that check, as before. BLE data send and receive use
+  the same `try?` guards as the Mac (the record loop still stops once `bleData` is gone).
+  `refreshPairingLock` uses `assignIfChanged`. The reveal guard is one line. The comments in
+  `revoke` are merged; the T1.4 comment and the gap 7 reason stay.
+- **`LiveValue.update(_:)`** (Shared): changes a copy and publishes once if it differs. Used where
+  a single traffic field was reset (Mac `statusChanged`, gateway `followClient`).
+- **USBLink.** `Failure` cases on one line (same order and payloads); `refreshAttachment` is one
+  expression with the same mapping (unreachable → unavailable, 0 → none, 1 → one, else several);
+  `open` checks the iPhone count with two guards and the same two failures.
+- **LocalProxy.** `NSLock.withLock`, as PassthroughCore already uses on the same platforms.
+  Removed `bytesUp`, `bytesDown` and `Counters.acceptedConnections`: nothing in the repository read
+  them, so each accepted connection now does one fewer counter write.
+- **LifecycleTracer.** Removed the unused `stop()` and `isRunning`; `start()` still refuses a
+  second start. `ObserverTokens.deinit` calls `removeAll()`.
+- **RecordByteStream.** `withLock` for `onTerminated`; `send` decides refusal in one expression
+  (an empty or nil chunk is still never sent and still completes with nil); `cancel` sets both
+  flags in one tuple assignment.
+- **GatewayView.** The "Mac" row maps `activeClient` through `label` in place of `clientText`.
+
+### Looked at and left alone
+
+- **`central.stopScanning()` in the Mac's `connectGateway`.** `ControlCentral.connect(_:)` does stop
+  the scan (P2.4), but only after `retrievePeripherals` finds the peripheral; if it does not, it
+  returns before stopping. With the extra call gone, that case would leave the radio scanning
+  while `gatewayDevice` is set and every discovery is ignored, until the control deadline. A just
+  discovered peripheral should always be retrievable, but the call is one line and keeps the radio
+  idle in that case, so it stays.
+- **One shared byte and rate formatter.** The two apps do not format the same way. The Mac uses
+  `ByteCountFormatter` `.decimal` on `UInt64`, rounds rates and shows `0 B/s` for zero, negative or
+  non-finite rates. The iPhone uses `.file` on `Int64` and truncates rates with
+  `Int64(max(0, rate))`. Merging them would change visible text at some values, so each stays.
+  Durations (`h:mm:ss`) and wait texts are each used by one app only.
+- **Pairing code rows.** The Mac shows both buttons in an `HStack`; the iPhone lists them in a
+  `List` section with "Don't match" marked destructive. A shared view would change one layout.
+- `apply(_:)` effects, `arm(_:)` and `close(_:)` arms, `openData`/`closeData` and pairing
+  dispatch were already one arm per case with no repeated bodies; a table would need closures
+  over `self` and would not be shorter. Every security check, trace event, user-visible string,
+  timer, leeway and tolerance is unchanged.
+
+### Risks for the first Xcode build
+
+- Never compiled. Most likely to need a small fix:
+  - `completion(refused ? DataLinkClosed() : nil)` in `RecordByteStream.send` (ternary joined to
+    `Error?` from the argument type; add `as Error` if the compiler asks);
+  - `update { (cancelled, finished) = (true, true) }` (tuple assignment through implicit `self`
+    in a non-escaping closure);
+  - the nested ternary in `USBLink.refreshAttachment` (`.none` resolves against the annotated
+    non-optional `Attachment`);
+  - `gateway.activeClient.map(Self.label)` (a static method used as a function inside a view);
+  - `SessionMachine<SystemRandomSource>(pairedPeers:localTransports:configuration:)` relies on the
+    public constrained extension initializer in SessionMachine.swift;
+  - `NSLock.withLock` returning a value from a closure in a computed property.
+- `guard (try? session.send(bytes)) != nil` and `guard (try? store.revoke(phone)) != nil` compare
+  `Void?` with nil; the gateway already used the second form.
+- Found, not changed: the Mac's pairing `perform(.store)` ignores a failed `store.addPaired` and
+  still shows "Paired.", while the iPhone aborts and says nothing was paired. The iPhone's
+  `GatewayView.rate` would trap on a non-finite rate, where the Mac shows `0 B/s`. Both are
+  behaviour changes for a later, reviewed pass.
+
+## P2.3 · Test consolidation (worker AV)
+
+Shared test fixtures move into one support file per test target. Every test method keeps its name,
+inputs and assertions. Not compiled: written on Linux with no Swift toolchain, so the first
+`swift test` run is the check.
+
+### Line counts
+
+Owned files only. Nine files belong to another worker and are left out: SessionMachine,
+ControlDeadline, CandidateDeadline, Power, RecoverySettings, WorkloadReplay, Soak, Adversarial and
+ControlPlaneSimulation.
+
+| Target | Lines before | Lines after | `func test` before | after |
+| --- | --- | --- | --- | --- |
+| TopspotCoreTests (owned) | 6,052 | 5,997 | 252 | 252 |
+| TopspotSecurityTests (owned) | 1,522 | 1,516 | 84 | 84 |
+| All test files | 13,385 | 13,324 | 503 | 503 |
+
+| File | Before | After |
+| --- | --- | --- |
+| TopspotCoreTests/Support.swift | 53 | 120 |
+| BLEFlowAuthTests | 693 | 678 |
+| BLEFlowRoomTests | 411 | 391 |
+| BLEFlowTests | 390 | 361 |
+| BLEFramingTests | 191 | 187 |
+| DemandMeterTests | 354 | 347 |
+| FuzzTests | 434 | 414 |
+| GatewayMachineTests | 245 | 243 |
+| SessionDriverTests | 442 | 431 |
+| TraceAnalysisTests | 441 | 428 |
+| TraceFlowTests | 182 | 181 |
+| TopspotSecurityTests/Support.swift (new) | 0 | 23 |
+| KeyConfirmationTests | 413 | 389 |
+| NoiseTests | 329 | 325 |
+| SecureStreamSessionTests | 100 | 99 |
+
+### What moved
+
+- **TopspotCoreTests/Support.swift** now holds these shared helpers:
+  - `SplitMix64` replaces `AuthTestRandom` (BLEFlowAuthTests) and the core of `FuzzRandom`
+    (FuzzTests). `next` and `below` are the same arithmetic, so every seeded input is unchanged.
+    FuzzTests keeps its extra draws (`chance`, `byte`, `bytes`, `pick`, `mutate`) in a private
+    extension and draws them in the same order as before.
+  - `patternBytes(_:seed:step:offset:seedStep:)` replaces `payload` in BLEFlowTests and
+    BLEFramingTests and `pattern` in BLEFlowAuthTests. All three used the same 31/7/13 formula, and
+    a zero seed adds nothing. BLEFlowRoomTests keeps its own 29/3/17 bytes through a one-line
+    `payload` that passes those numbers.
+  - `drain(_:into:now:)` was copied word for word in BLEFlowTests and BLEFlowRoomTests. It now
+    lives here once.
+  - `plaintextPair(_:writeLength:)` and `grantedPlaintextPair(_:)` build the two-endpoint
+    plaintext-credit setups in BLEFlowTests, BLEFlowRoomTests, DemandMeterTests, FuzzTests and
+    TraceFlowTests. `grantedPlaintextPair` drains the second end to the first, then the first to
+    the second, which is the order every replaced call site used.
+  - `traceLine` and `traceLines` move here from TraceAnalysisTests with the same text.
+- **TopspotSecurityTests/Support.swift** (new) holds these:
+  - `repeatedKey(_:)` replaces `confirmationTestKey` (KeyConfirmationTests) and `key`
+    (NoiseTests). Both build the same 32-byte key.
+  - `framed(_:)` and `unframed(_:)` move here from KeyConfirmationTests.
+  - `streamClient(_:to:session:_:)` and `streamGateway(_:from:session:armed:)` construct
+    `SecureStreamSession`s in SecureStreamSessionTests and KeyConfirmationTests.
+- **Local arrange helpers** replace repeated setup inside a single file:
+  - SessionDriverTests: `connect(_:authenticate:)` replaces the four-event bring-up.
+    `makeCoordinatedDriver` was identical to `makeDriver` apart from its `mode` default, so it
+    becomes `makeDriver(..., mode:)`.
+  - GatewayMachineTests: `controlUp`, `servingPeerWiFi` and `propose` replace repeated setup.
+  - BLEFlowAuthTests: `awaiting()` builds the shared pre-authentication endpoint.
+  - DemandMeterTests: `startedMeter(_:)` builds a meter and records its baseline reading.
+  - KeyConfirmationTests: `var (a, b) = try (client(), gateway())` builds the client before the
+    gateway, as the two separate lines did.
+
+No commented-out code was found in the owned files.
+
+### For the integrator (files this worker did not own)
+
+These files duplicate helpers that now live in Support:
+
+- AdversarialTests: `fixedKey` and `frame` duplicate `repeatedKey` and `framed`. Delete both and
+  rename the call sites.
+- SoakTests: `SoakRandom` repeats the SplitMix64 arithmetic. A `RandomSource` extension of
+  `SplitMix64` that adds `unit`, `nextUnit` and `pick` would replace it.
+- RecoverySettingsTests: `RecoveryFake*` repeat the fakes in SessionDriverTests.
+- If another worker adds its own support file, check it for top-level names that clash with
+  `SplitMix64`, `patternBytes`, `drain`, `plaintextPair`, `grantedPlaintextPair`, `repeatedKey`,
+  `framed`, `unframed`, `streamClient` or `streamGateway`.
+
+### Risks for the first build
+
+These spots are the most likely to need a small fix:
+
+- `var (x, y) = try (client(), gateway())`: one `try` covers the whole tuple.
+- `var (sender, receiver) = try grantedPlaintextPair(small)`.
+- The `private extension SplitMix64` in FuzzTests calls `self.bytes(length)` inside `mutate`.
+- `import XCTest` in Support.swift, which `drain` needs for `XCTFail`.
+
+## D1 · Control connection deadline and third state-machine pass
+
+2026-12-19, Claude worker AU. Scope: `SessionMachine.swift` and `BLEFlow.swift` in TopspotCore,
+plus tests. Nothing was compiled or run: this host has no Swift toolchain. The integrator must run
+`swift build` and `swift test` in `Packages/TopspotCore` before relying on it.
+
+### Line counts
+
+| File | Before | After |
+|---|---|---|
+| SessionMachine.swift | 851 | 829 (−22, after adding about 30 lines for the connection deadline) |
+| BLEFlow.swift | 828 | 813 (−15) |
+
+### Connection deadline (behaviour change, on purpose)
+
+`ControlDeadlines.connect` (default 30 s, clamped to 1...120 s like the other control deadlines)
+bounds a control connection attempt from `.connectControl` to `.controlConnected`; a miss emits
+`.disconnectControl` (the Mac adapter's `ControlCentral.disconnect()` also stops the scan) and is
+handled exactly like a radio loss, so it spends one attempt of the bounded recovery budget, keeps
+the grace window running from the first loss (D19) and, once the budget is spent, leaves the
+session `offline(.controlLost)`; the deadline is one more term of `nextDeadline`, so the one
+coalesced wake (D26) covers it. A Connect for the same iPhone now starts over a session that gave
+up (`offline(.controlLost)` or `offline(.gatewayStopped)`), because the Mac menu offers Connect for
+that status and it used to do nothing.
+
+### What changed in the compression pass, and why behaviour is identical
+
+- **One expiry for both control waits.** `expireControl` replaces `expireAuthentication` and
+  covers the new connection deadline; `dropControl` is the single "disconnect, then the radio-loss
+  path" used by both control deadlines and the heartbeat. Same guards (the tick already requires a
+  target), same counters, same effects in the same order.
+- **`endSession(disconnect:)`** holds what `stop` and authentication failure or revocation both did
+  (tear down, forget the target, control down). `stop` still decides the goodbye before teardown
+  and still disconnects only if control was up or connecting; failure and revocation still always
+  disconnect.
+- **`connect(_:now:)`** is the one place an attempt starts (user connect, Bluetooth on, recovery
+  tick), so every attempt gets its deadline. `controlConnecting`'s `didSet` clears the deadline, as
+  `controlUp` and `candidate` already do for theirs, so `nextDeadline` reads `connectDeadline` and
+  `candidateDeadline` directly: each is nil whenever its tick could not act on it.
+- The client ignores `settings`, `proposeMode`, `ping`, `gatewayDemand` and `pong` in one case;
+  simple enum cases share lines; one-line `case … return` in `apply` and `heartbeatTick`;
+  `dataReady` lost an unused `now`; `ControlDeadlines` has a private `clamped` again, now that it
+  has three accessors.
+- **BLEFlow:** error and credit-mode cases share lines, the held-grant and stall branches are
+  shorter. Same values, same order of checks.
+
+### Tests changed
+
+Exact effect lists that now include the attempt's wake: `SessionMachineTests` (Bluetooth on),
+`ControlDeadlineTests` (recovery tick), `PowerTests` (request counts 7 and 11, the "no wake while
+connecting" test), `RecoverySettingsTests` (both scripts and the heartbeat grace close). New:
+`ConnectDeadlineTests`, and a soak fault (`unansweredConnections`) with a check after every step
+that no attempt outlives its deadline and that each miss stops the attempt on a tick.
+
+### For the integrator
+
+- `SessionDriver` traces control timeouts by comparing counters; add
+  `machine.connectTimeouts` → `.controlTimeout(.connect)` beside the two existing lines (not in
+  this worker's files).
+- Risks for the first build: the ternary `effects += bluetooth == .poweredOn ? [connect(…)] :
+  scheduleRecovery(…)` and `active.map { [SessionEffect.closeData($0)] } ?? []`.

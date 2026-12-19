@@ -29,7 +29,8 @@ final class SessionMachineTests: XCTestCase {
     func testControlStartsWhenBluetoothPowersOn() {
         var machine = makeMachine()
         _ = machine.handle(.userConnect(phone), now: 0)
-        XCTAssertEqual(machine.handle(.bluetoothChanged(.poweredOn), now: 1), [.connectControl(phone)])
+        // The attempt is bounded by the connection deadline (D1.6): 30 s by default, one wake.
+        XCTAssertEqual(machine.handle(.bluetoothChanged(.poweredOn), now: 1), [.connectControl(phone), .wake(at: 31)])
     }
 
     func testCableAloneCannotAuthorizeAProxy() {

@@ -8,23 +8,7 @@ import TopspotCore
 final class BLEFlowRoomTests: XCTestCase {
 
     private func payload(_ count: Int, seed: UInt8 = 0) -> Data {
-        Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 29 &+ 3 &+ Int(seed) &* 17) })
-    }
-
-    /// Writes every fragment `from` will offer into `to`, as a link that always has room.
-    private func drain(_ from: inout BLEFlowEndpoint, into to: inout BLEFlowEndpoint,
-                       now: TimeInterval) throws -> [BLEFlowInbound] {
-        var results: [BLEFlowInbound] = []
-        var moved = 0
-        while let fragment = from.nextFragment() {
-            moved += 1
-            guard moved < 100_000 else {
-                XCTFail("drain did not finish")
-                break
-            }
-            if let result = try to.receive(fragment, now: now) { results.append(result) }
-        }
-        return results
+        patternBytes(count, seed: seed, step: 29, offset: 3, seedStep: 17)
     }
 
     /// Fragment bytes `BLEFragmenter` produces for a control message of `count` bytes plus its
@@ -231,8 +215,7 @@ final class BLEFlowRoomTests: XCTestCase {
 
     /// A plaintext-credit pair that has exchanged initial grants: 1,000 bytes of credit each way.
     private func grantedPair() throws -> (BLEFlowEndpoint, BLEFlowEndpoint) {
-        var sender = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20, creditMode: .plaintext)
-        var receiver = BLEFlowEndpoint(configuration: config, maximumWriteLength: 20, creditMode: .plaintext)
+        var (sender, receiver) = plaintextPair(config)
         XCTAssertEqual(try drain(&receiver, into: &sender, now: 0), [.creditGranted])
         XCTAssertEqual(try drain(&sender, into: &receiver, now: 0), [.creditGranted])
         XCTAssertEqual(sender.metrics(now: 0).availableCredit, 1_000)
@@ -349,10 +332,7 @@ final class BLEFlowRoomTests: XCTestCase {
     /// Unread data dropped at a boundary counts as read, so its credit goes back to the peer.
     func testDiscardingUnreadDataReturnsItsCredit() throws {
         let small = BLEFlowConfiguration(maximumDataMessageLength: 100, receiveWindow: 200, sendBufferLimit: 1_000)
-        var sender = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
-        var receiver = BLEFlowEndpoint(configuration: small, maximumWriteLength: 20, creditMode: .plaintext)
-        _ = try drain(&receiver, into: &sender, now: 0)
-        _ = try drain(&sender, into: &receiver, now: 0)
+        var (sender, receiver) = try grantedPlaintextPair(small)
         for seed in 0..<3 { XCTAssertTrue(try sender.enqueueData(payload(100, seed: UInt8(seed)), now: 1)) }
         XCTAssertEqual(try drain(&sender, into: &receiver, now: 1), [.dataAvailable, .dataAvailable])
         XCTAssertTrue(sender.metrics(now: 1).isCreditStalled)

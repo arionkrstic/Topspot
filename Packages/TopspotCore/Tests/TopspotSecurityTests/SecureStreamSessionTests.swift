@@ -32,8 +32,8 @@ final class SecureStreamSessionTests: XCTestCase {
     }
 
     func testHandshakeThenExactBytesBothWays() throws {
-        var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: session, transport: .peerWiFi)
-        var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: session, armed: .peerWiFi)
+        var client = try streamClient(mac, to: phone, session: session)
+        var gateway = try streamGateway(phone, from: mac, session: session)
         XCTAssertThrowsError(try client.send(Data("early".utf8)), "nothing is sent before the handshake")
         _ = try exchange(&client, &gateway)
         XCTAssertTrue(client.isEstablished && gateway.isEstablished)
@@ -53,8 +53,8 @@ final class SecureStreamSessionTests: XCTestCase {
     }
 
     func testRecordsInTheHandshakeReadAreDelivered() throws {
-        var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: session, transport: .usb)
-        var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: session, armed: .usb)
+        var client = try streamClient(mac, to: phone, session: session, .usb)
+        var gateway = try streamGateway(phone, from: mac, session: session, armed: .usb)
         _ = try gateway.receive(client.takeOutput())
         XCTAssertFalse(gateway.isEstablished, "message 1 alone does not make the gateway ready")
         XCTAssertThrowsError(try gateway.send(Data("early".utf8)), "nothing is sent before the key confirmation") {
@@ -75,19 +75,18 @@ final class SecureStreamSessionTests: XCTestCase {
     }
 
     func testStaleSessionOrWrongTransportFails() throws {
-        var client = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey,
-                                             sessionHash: Data(repeating: 1, count: 32), transport: .peerWiFi)
-        var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: session, armed: .peerWiFi)
+        var client = try streamClient(mac, to: phone, session: Data(repeating: 1, count: 32))
+        var gateway = try streamGateway(phone, from: mac, session: session)
         XCTAssertThrowsError(try gateway.receive(client.takeOutput()))
         XCTAssertThrowsError(try gateway.receive(Data([0])), "a failed session stays failed")
 
-        var cable = try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: session, transport: .usb)
-        var armedWiFi = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: session, armed: .peerWiFi)
+        var cable = try streamClient(mac, to: phone, session: session, .usb)
+        var armedWiFi = try streamGateway(phone, from: mac, session: session)
         XCTAssertThrowsError(try armedWiFi.receive(cable.takeOutput()))
     }
 
     func testOversizeHandshakeIsRefused() throws {
-        var gateway = try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: session, armed: .peerWiFi)
+        var gateway = try streamGateway(phone, from: mac, session: session)
         XCTAssertThrowsError(try gateway.receive(Data([0xFF, 0xFF, 0, 0])))
     }
 

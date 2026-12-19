@@ -4,36 +4,22 @@ import XCTest
 import TopspotCore
 import TopspotSecurity
 
-private func confirmationTestKey(_ byte: UInt8) -> Curve25519.KeyAgreement.PrivateKey {
-    try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: byte, count: 32))
-}
-
-/// `[length:2][message]`.
-private func framed(_ message: Data) -> Data {
-    Data([UInt8(message.count >> 8), UInt8(message.count & 0xFF)]) + message
-}
-
-/// The message inside one `[length:2][message]` frame.
-private func unframed(_ bytes: Data) -> Data {
-    Data(bytes.dropFirst(2))
-}
-
 /// S1.4: key confirmation on stream data links (docs/SECURITY.md gap 11). The gateway (the
 /// iPhone, Noise responder) is ready only once the Mac's sealed confirmation opens as the
 /// first record, so a replayed handshake message 1 never makes it count a link bound.
 final class KeyConfirmationTests: XCTestCase {
-    private let mac = DeviceIdentity(privateKey: confirmationTestKey(0x11))
-    private let phone = DeviceIdentity(privateKey: confirmationTestKey(0x22))
-    private let otherMac = DeviceIdentity(privateKey: confirmationTestKey(0x33))
+    private let mac = DeviceIdentity(privateKey: repeatedKey(0x11))
+    private let phone = DeviceIdentity(privateKey: repeatedKey(0x22))
+    private let otherMac = DeviceIdentity(privateKey: repeatedKey(0x33))
     private let sessionHash = Data(repeating: 0xA5, count: 32)
     private let otherSessionHash = Data(repeating: 0x5A, count: 32)
 
     private func client(_ transport: TransportKind = .peerWiFi, hash: Data? = nil) throws -> SecureStreamSession {
-        try SecureStreamSession(initiator: mac, gatewayKey: phone.publicKey, sessionHash: hash ?? sessionHash, transport: transport)
+        try streamClient(mac, to: phone, session: hash ?? sessionHash, transport)
     }
 
     private func gateway(_ transport: TransportKind = .peerWiFi) throws -> SecureStreamSession {
-        try SecureStreamSession(responder: phone, clientKey: mac.publicKey, sessionHash: sessionHash, armed: transport)
+        try streamGateway(phone, from: mac, session: sessionHash, armed: transport)
     }
 
     /// Runs message 1 and message 2; returns the client's confirmation, not yet delivered.
@@ -46,8 +32,7 @@ final class KeyConfirmationTests: XCTestCase {
     // MARK: - Readiness
 
     func testInitiatorIsReadyOnMessageTwoAndResponderOnlyOnTheConfirmation() throws {
-        var macSide = try client()
-        var phoneSide = try gateway()
+        var (macSide, phoneSide) = try (client(), gateway())
         XCTAssertFalse(macSide.isEstablished)
         XCTAssertEqual(try phoneSide.receive(macSide.takeOutput()), [])
         XCTAssertFalse(phoneSide.isEstablished, "message 1 alone is not enough")
@@ -79,8 +64,7 @@ final class KeyConfirmationTests: XCTestCase {
     // MARK: - Replay
 
     func testReplayedMessageOneNeverBecomesReady() throws {
-        var macSide = try client()
-        var live = try gateway()
+        var (macSide, live) = try (client(), gateway())
         let recordedFirst = macSide.takeOutput()
         XCTAssertEqual(try live.receive(recordedFirst), [])
         XCTAssertEqual(try macSide.receive(live.takeOutput()), [])
@@ -137,8 +121,7 @@ final class KeyConfirmationTests: XCTestCase {
         var otherSession = try client(hash: otherSessionHash)
         var otherTransport = try client(.usb)
         var otherConnection = try client()
-        var stranger = try SecureStreamSession(initiator: otherMac, gatewayKey: phone.publicKey, sessionHash: sessionHash,
-                                               transport: .peerWiFi)
+        var stranger = try streamClient(otherMac, to: phone, session: sessionHash)
         let foreign: [(String, Data)] = [
             ("another session", try confirmation(from: &otherSession, armed: .peerWiFi, gatewayHash: otherSessionHash,
                                                  clientKey: mac.publicKey)),
@@ -150,8 +133,7 @@ final class KeyConfirmationTests: XCTestCase {
                                                     clientKey: otherMac.publicKey)),
         ]
         for (label, bytes) in foreign {
-            var macSide = try client()
-            var phoneSide = try gateway()
+            var (macSide, phoneSide) = try (client(), gateway())
             _ = try handshake(&macSide, &phoneSide)
             XCTAssertThrowsError(try phoneSide.receive(bytes), label) { XCTAssertEqual($0 as? NoiseError, .decryptFailed, label) }
             XCTAssertFalse(phoneSide.isEstablished, label)
@@ -160,8 +142,7 @@ final class KeyConfirmationTests: XCTestCase {
 
         // The gateway's own traffic reflected back cannot stand in for the confirmation:
         // the gateway sends nothing before it is ready, and message 2 is not a record.
-        var macSide = try client()
-        var phoneSide = try gateway()
+        var (macSide, phoneSide) = try (client(), gateway())
         XCTAssertEqual(try phoneSide.receive(macSide.takeOutput()), [])
         let reply = phoneSide.takeOutput()
         XCTAssertThrowsError(try phoneSide.receive(reply))
@@ -211,8 +192,7 @@ final class KeyConfirmationTests: XCTestCase {
     func testRecordsInTheConfirmationReadAreDelivered() throws {
         let records = [Data("first".utf8), Data((0..<70_000).map { UInt8(truncatingIfNeeded: $0 * 13) }), Data("last".utf8)]
         for chunk in [Int.max, 1, 7, 1_000] {
-            var macSide = try client(.usb)
-            var phoneSide = try gateway(.usb)
+            var (macSide, phoneSide) = try (client(.usb), gateway(.usb))
             XCTAssertEqual(try phoneSide.receive(macSide.takeOutput()), [])
             XCTAssertEqual(try macSide.receive(phoneSide.takeOutput()), [])
             for record in records { try macSide.send(record) }
@@ -358,8 +338,7 @@ final class KeyConfirmationTests: XCTestCase {
     // MARK: - Deadline
 
     func testResponderTimesOutWithoutTheConfirmation() throws {
-        var macSide = try client()
-        var phoneSide = try gateway()
+        var (macSide, phoneSide) = try (client(), gateway())
         phoneSide.readyDeadline = 5
         XCTAssertEqual(try phoneSide.receive(macSide.takeOutput(), now: 1), [])
         XCTAssertEqual(try macSide.receive(phoneSide.takeOutput()), [])
@@ -373,8 +352,7 @@ final class KeyConfirmationTests: XCTestCase {
         XCTAssertFalse(phoneSide.isEstablished)
 
         // A confirmation that arrives after the deadline, before any timer ran, fails too.
-        var lateMac = try client()
-        var late = try gateway()
+        var (lateMac, late) = try (client(), gateway())
         late.readyDeadline = 5
         let lateConfirmation = try handshake(&lateMac, &late)
         XCTAssertThrowsError(try late.receive(lateConfirmation, now: 5.5)) {
@@ -383,8 +361,7 @@ final class KeyConfirmationTests: XCTestCase {
         XCTAssertFalse(late.isEstablished)
 
         // In time: ready, and the deadline no longer matters.
-        var onTimeMac = try client()
-        var onTime = try gateway()
+        var (onTimeMac, onTime) = try (client(), gateway())
         onTime.readyDeadline = 5
         let onTimeConfirmation = try handshake(&onTimeMac, &onTime)
         XCTAssertEqual(try onTime.receive(onTimeConfirmation, now: 4), [])
@@ -394,8 +371,7 @@ final class KeyConfirmationTests: XCTestCase {
         XCTAssertEqual(try onTime.receive(onTimeMac.takeOutput(), now: 1_000), [Data("after".utf8)])
 
         // No deadline: no bound.
-        var unboundedMac = try client()
-        var unbounded = try gateway()
+        var (unboundedMac, unbounded) = try (client(), gateway())
         XCTAssertEqual(try unbounded.receive(unboundedMac.takeOutput(), now: 0), [])
         XCTAssertNoThrow(try unbounded.enforceDeadline(now: .greatestFiniteMagnitude))
         XCTAssertFalse(unbounded.hasFailed)

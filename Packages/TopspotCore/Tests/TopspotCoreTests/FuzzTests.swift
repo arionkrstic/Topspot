@@ -2,27 +2,8 @@ import Foundation
 import XCTest
 import TopspotCore
 
-/// SplitMix64 with a fixed seed per test, so every run feeds exactly the same inputs and a
-/// failure names a reproducible iteration. Nothing here reads the system random source.
-private struct FuzzRandom {
-    private var state: UInt64
-
-    init(seed: UInt64) { state = seed }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    /// A value in `0..<bound`, or 0 when the bound is not positive.
-    mutating func below(_ bound: Int) -> Int {
-        guard bound > 0 else { return 0 }
-        return Int(next() % UInt64(bound))
-    }
-
+/// Fuzzing draws on `SplitMix64` (Support.swift) with a fixed seed per test.
+private extension SplitMix64 {
     mutating func chance(_ percent: Int) -> Bool { below(100) < percent }
 
     mutating func byte() -> UInt8 { UInt8(truncatingIfNeeded: next()) }
@@ -127,7 +108,7 @@ final class FuzzTests: XCTestCase {
 
     func testControlCodecFailsClosedOnRandomAndMutatedInput() throws {
         let corpus = try controlSamples.map { try ControlCodec.encode($0) }
-        var random = FuzzRandom(seed: 0xC0_47_C0_DE)
+        var random = SplitMix64(seed: 0xC0_47_C0_DE)
         var accepted = 0
         for iteration in 0..<5_000 {
             let input: Data
@@ -174,7 +155,7 @@ final class FuzzTests: XCTestCase {
     func testReassemblerStaysBoundedAndRecoversAfterGarbage() throws {
         let limit = 512
         var reassembler = BLEReassembler(maximumMessageLength: limit, maximumAge: 5)
-        var random = FuzzRandom(seed: 0xB1E_F4A6)
+        var random = SplitMix64(seed: 0xB1E_F4A6)
         var corpus: [Data] = []
         for (index, size) in [0, 1, 15, 16, 17, 100, 511, 512, 513].enumerated() {
             let message = random.bytes(size)
@@ -228,7 +209,7 @@ final class FuzzTests: XCTestCase {
                                                          sendBufferLimit: 4096, maximumControlMessageLength: 128,
                                                          controlQueueLimit: 2048, reassemblyTimeout: 5)
 
-    private func flowCorpus(_ random: inout FuzzRandom) -> [Data] {
+    private func flowCorpus(_ random: inout SplitMix64) -> [Data] {
         var messages: [(Data, BLEChannel)] = []
         for size in [0, 1, 50, 128, 129] { messages.append((Data([BLEControlKind.application]) + random.bytes(size), .control)) }
         for limit: UInt64 in [0, 100, 1024, 1 << 40, UInt64.max] {
@@ -265,7 +246,7 @@ final class FuzzTests: XCTestCase {
 
     func testFlowEndpointFailsClosedAndStaysWithinItsWindow() throws {
         let configuration = flowConfiguration
-        var random = FuzzRandom(seed: 0xF1_0C_0DE)
+        var random = SplitMix64(seed: 0xF1_0C_0DE)
         let corpus = flowCorpus(&random)
         let grantCorpus = [UInt64(0), 1, 100, 1024, 1 << 40, UInt64.max].map { BLECreditGrant(limit: $0).encoded() }
         let modes: [BLECreditMode] = [.awaitingAuthentication, .plaintext, .sealed]
@@ -377,8 +358,7 @@ final class FuzzTests: XCTestCase {
     /// detects the overrun instead of buffering past its window. Under sealed credit the same
     /// grant is refused (`BLEFlowAuthTests`).
     func testForgedCreditGrantOnlyCausesADetectedOverrun() throws {
-        var sender = BLEFlowEndpoint(configuration: flowConfiguration, maximumWriteLength: 185, creditMode: .plaintext)
-        var receiver = BLEFlowEndpoint(configuration: flowConfiguration, maximumWriteLength: 185, creditMode: .plaintext)
+        var (sender, receiver) = plaintextPair(flowConfiguration, writeLength: 185)
         while let fragment = receiver.nextFragment() { _ = try sender.receive(fragment, now: 0) }
         let forged = try BLEFragmenter.fragments(of: BLECreditGrant(limit: UInt64.max).encoded(), channel: .control,
                                                  messageID: 200, maximumWriteLength: 185)
@@ -402,7 +382,7 @@ final class FuzzTests: XCTestCase {
             try ResumeRecord.encode([StreamPosition(i: 1, r: 0, f: false)]),
             try ResumeRecord.encode((0..<UInt32(50)).map { StreamPosition(i: $0 * 3, r: UInt64($0) << 33, f: $0 % 2 == 0) }),
         ]
-        var random = FuzzRandom(seed: 0x75_52_31)
+        var random = SplitMix64(seed: 0x75_52_31)
         var accepted = 0
         for iteration in 0..<4_000 {
             let input: Data

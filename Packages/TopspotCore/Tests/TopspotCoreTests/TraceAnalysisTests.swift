@@ -2,19 +2,6 @@ import Foundation
 import XCTest
 import TopspotCore
 
-/// One exported trace line, encoded as `TraceRecorder.exportJSONLines` writes it. Shared with
-/// `TraceReportTests`.
-func traceLine(_ t: Double, _ kind: String, _ value: String) -> String {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let data = try! encoder.encode(TraceEntry(t: t, kind: kind, value: value))
-    return String(decoding: data, as: UTF8.self)
-}
-
-func traceLines(_ items: [(Double, String, String)]) -> String {
-    items.map { traceLine($0.0, $0.1, $0.2) }.joined(separator: "\n")
-}
-
 private let analysisAccuracy = 1e-9
 
 final class TraceAnalysisTests: XCTestCase {

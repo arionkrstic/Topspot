@@ -11,6 +11,13 @@ final class DemandMeterTests: XCTestCase {
         DemandReading(time: time, bytesFromApps: up, bytesForApps: down, queuedBytes: queued, oldestQueuedAge: age)
     }
 
+    /// A meter that has taken `first` as its baseline.
+    private func startedMeter(_ first: DemandReading) -> DemandMeter {
+        var meter = DemandMeter()
+        _ = meter.record(first)
+        return meter
+    }
+
     func testSteadyTrafficGivesOneSamplePerInterval() throws {
         var meter = DemandMeter()
         XCTAssertNil(meter.record(reading(0, up: 0)), "the first reading is the baseline")
@@ -34,8 +41,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testReadingsBetweenGridPointsAccumulateIntoTheNextSample() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0))
+        var meter = startedMeter(reading(0, up: 0))
         XCTAssertNil(meter.record(reading(0.3, up: 1_000)))
         XCTAssertNil(meter.record(reading(0.6, up: 4_000, queued: 500, age: 0.1)))
         let m = try XCTUnwrap(meter.record(reading(1, up: 6_000, queued: 0)))
@@ -44,8 +50,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testJitteryTimerKeepsTheFixedGrid() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0))
+        var meter = startedMeter(reading(0, up: 0))
         // Grid points 1, 2, 3, 4, 5; a reading less than 0.25 s early takes its point.
         let times: [TimeInterval] = [1.02, 1.97, 3.0, 3.6, 4.4, 4.8]
         var emitted: [(TimeInterval, TimeInterval)] = []
@@ -64,8 +69,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testLateReadingTakesThePointItPassedAndStaysOnTheGrid() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0))
+        var meter = startedMeter(reading(0, up: 0))
         let late = try XCTUnwrap(meter.record(reading(3.5, up: 35_000)))
         XCTAssertEqual(late.window, 3.5, accuracy: 1e-9)
         XCTAssertEqual(late.sample.offeredBytesPerSecond, 10_000, accuracy: 1e-9, "averaged over the real window")
@@ -76,8 +80,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testCounterRestartCountsFromZero() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 1_000, down: 9_000))
+        var meter = startedMeter(reading(0, up: 1_000, down: 9_000))
         let first = try XCTUnwrap(meter.record(reading(1, up: 5_000, down: 9_500)))
         XCTAssertEqual(first.bytes, 4_500)
         // The proxy is recreated between readings: both counters restart.
@@ -93,16 +96,14 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testARestartedCounterThatOvertakesItsOldValueIsStillCounted() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 10_000))
+        var meter = startedMeter(reading(0, up: 10_000))
         XCTAssertNil(meter.record(reading(0.5, up: 0)))
         let m = try XCTUnwrap(meter.record(reading(1, up: 12_000)))
         XCTAssertEqual(m.bytes, 12_000, "not 2 000: the counter restarted at 0.5")
     }
 
     func testGapStartsANewBaselineInsteadOfSmearingBytes() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0))
+        var meter = startedMeter(reading(0, up: 0))
         _ = try XCTUnwrap(meter.record(reading(1, up: 1_000)))
         // Suspended for 9 s; 900 KB were offered at some unknown point in between.
         XCTAssertNil(meter.record(reading(10, up: 901_000)))
@@ -113,8 +114,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testClockGoingBackwardsStartsANewBaseline() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(5, up: 0))
+        var meter = startedMeter(reading(5, up: 0))
         XCTAssertNil(meter.record(reading(4, up: 50_000)))
         XCTAssertEqual(meter.gaps, 1)
         let m = try XCTUnwrap(meter.record(reading(5, up: 51_000)))
@@ -125,8 +125,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testResetForgetsTheBaseline() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0))
+        var meter = startedMeter(reading(0, up: 0))
         _ = meter.record(reading(0.5, up: 5_000))
         meter.reset()
         XCTAssertNil(meter.record(reading(1, up: 5_000)))
@@ -135,8 +134,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testInteractiveLatencyAndQueueAge() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0))
+        var meter = startedMeter(reading(0, up: 0))
         meter.noteInteractiveLatency(0.2)
         meter.noteInteractiveLatency(0.7)
         meter.noteInteractiveLatency(-1)
@@ -172,8 +170,7 @@ final class DemandMeterTests: XCTestCase {
     /// shows far less delivered; the real policy on BLE promotes.
     func testOfferedRateIsWhatAppsHandedOverNotWhatBLEDelivered() throws {
         // Plaintext credit, named explicitly: this test has no control session to seal grants.
-        var sender = BLEFlowEndpoint(maximumWriteLength: 185, creditMode: .plaintext)
-        var receiver = BLEFlowEndpoint(maximumWriteLength: 185, creditMode: .plaintext)
+        var (sender, receiver) = plaintextPair(writeLength: 185)
         var meter = DemandMeter()
         var policy = TransportPolicy()
         policy.activated(.bluetooth, at: 0)
@@ -231,8 +228,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testFreshGatewayReportGivesTheDownlinkRateAndAddsTheGatewayQueue() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0, down: 0))
+        var meter = startedMeter(reading(0, up: 0, down: 0))
         meter.noteGatewayReport(gatewayReport(1_000_000, span: 0), receivedAt: 0.2)
         let first = try XCTUnwrap(meter.record(reading(1, up: 2_000, down: 5_000, queued: 1_000, age: 0.1)))
         XCTAssertTrue(first.includesGatewayReport)
@@ -254,8 +250,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testGatewayReportOlderThanThreeSecondsIsIgnored() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(2.5, up: 0))
+        var meter = startedMeter(reading(2.5, up: 0))
         meter.noteGatewayReport(gatewayReport(0, span: 0), receivedAt: 0)
         meter.noteGatewayReport(gatewayReport(90_000, queued: 70_000, ageMilliseconds: 800), receivedAt: 0.5)
         // Received at 0.5: still fresh at 3.5, exactly 3 s later; stale at 4.5.
@@ -278,8 +273,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testGatewayRateNeedsAPreviousReportASpanAndACounterThatDidNotRestart() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0))
+        var meter = startedMeter(reading(0, up: 0))
         meter.noteGatewayReport(gatewayReport(50_000), receivedAt: 0.5)
         XCTAssertEqual(try XCTUnwrap(meter.record(reading(1, up: 0, down: 700))).downlinkBytesPerSecond, 700,
                        accuracy: 1e-9, "a first report has nothing to compare with, whatever its span")
@@ -298,8 +292,7 @@ final class DemandMeterTests: XCTestCase {
     }
 
     func testForgettingOrResettingDropsGatewayReports() throws {
-        var meter = DemandMeter()
-        _ = meter.record(reading(0, up: 0))
+        var meter = startedMeter(reading(0, up: 0))
         meter.noteGatewayReport(gatewayReport(0, span: 0), receivedAt: 0)
         meter.noteGatewayReport(gatewayReport(60_000, queued: 1_000, ageMilliseconds: 10), receivedAt: 0.5)
         meter.forgetGatewayReports()

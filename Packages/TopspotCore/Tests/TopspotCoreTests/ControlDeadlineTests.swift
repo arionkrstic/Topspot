@@ -79,7 +79,8 @@ final class ControlDeadlineTests: XCTestCase {
         XCTAssertEqual(machine.status, .connectingControl)
 
         // The next attempt reaches the right iPhone: it authenticates in time and nothing expires.
-        XCTAssertEqual(machine.handle(.tick, now: 11), [.connectControl(phone)])
+        // The attempt itself is bounded by its connection deadline at 41 (D1.6).
+        XCTAssertEqual(machine.handle(.tick, now: 11), [.connectControl(phone), .wake(at: 41)])
         XCTAssertEqual(machine.handle(.controlConnected(phone), now: 11), [.authenticate(phone), .wake(at: 21)])
         _ = machine.handle(.peerAuthenticated(phone), now: 12)
         XCTAssertNil(machine.authenticationDeadline)

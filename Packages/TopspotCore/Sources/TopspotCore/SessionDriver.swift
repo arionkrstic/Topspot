@@ -76,10 +76,12 @@ public final class SessionDriver<Random: RandomSource> {
         traceBeforeHandling(event)
         let losses = machine.heartbeatLosses
         let setupTimeouts = machine.dataSetupTimeouts
+        let connectTimeouts = machine.connectTimeouts
         let authenticationTimeouts = machine.authenticationTimeouts
         let proposalTimeouts = machine.proposalTimeouts
         let effects = coordinator.handle(event, now: clock())
         // D1.6: traced before the effects run, so the Mac can still see the link it gave up on.
+        if machine.connectTimeouts != connectTimeouts { onTrace?(.controlTimeout(.connect)) }
         if machine.authenticationTimeouts != authenticationTimeouts { onTrace?(.controlTimeout(.authentication)) }
         if machine.proposalTimeouts != proposalTimeouts { onTrace?(.controlTimeout(.proposalAnswer)) }
         perform(effects)

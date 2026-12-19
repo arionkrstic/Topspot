@@ -4,14 +4,10 @@ import TopspotCore
 
 final class BLEFramingTests: XCTestCase {
 
-    private func payload(_ count: Int) -> Data {
-        Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
-    }
-
     func testRoundTripAcrossWriteLengthsAndSizes() throws {
         for writeLength in [20, 23, 185, 244, 512] {
             for size in [0, 1, 15, 16, 17, 18, 100, 5_000, 65_535] {
-                let message = payload(size)
+                let message = patternBytes(size)
                 let fragments = try BLEFragmenter.fragments(of: message, channel: .data, messageID: 3,
                                                             maximumWriteLength: writeLength)
                 XCTAssertTrue(fragments.allSatisfy { $0.count <= writeLength }, "write \(writeLength) size \(size)")
@@ -30,24 +26,24 @@ final class BLEFramingTests: XCTestCase {
 
     func testFragmentCountMatchesHeaderOverhead() throws {
         // 20-byte writes: first carries 16 payload bytes, later ones 18.
-        XCTAssertEqual(try BLEFragmenter.fragments(of: payload(16), channel: .control, messageID: 0, maximumWriteLength: 20).count, 1)
-        XCTAssertEqual(try BLEFragmenter.fragments(of: payload(17), channel: .control, messageID: 0, maximumWriteLength: 20).count, 2)
-        XCTAssertEqual(try BLEFragmenter.fragments(of: payload(34), channel: .control, messageID: 0, maximumWriteLength: 20).count, 2)
-        XCTAssertEqual(try BLEFragmenter.fragments(of: payload(35), channel: .control, messageID: 0, maximumWriteLength: 20).count, 3)
+        XCTAssertEqual(try BLEFragmenter.fragments(of: patternBytes(16), channel: .control, messageID: 0, maximumWriteLength: 20).count, 1)
+        XCTAssertEqual(try BLEFragmenter.fragments(of: patternBytes(17), channel: .control, messageID: 0, maximumWriteLength: 20).count, 2)
+        XCTAssertEqual(try BLEFragmenter.fragments(of: patternBytes(34), channel: .control, messageID: 0, maximumWriteLength: 20).count, 2)
+        XCTAssertEqual(try BLEFragmenter.fragments(of: patternBytes(35), channel: .control, messageID: 0, maximumWriteLength: 20).count, 3)
     }
 
     func testRejectsUnusableWriteLengthAndOversizeMessages() {
-        XCTAssertThrowsError(try BLEFragmenter.fragments(of: payload(1), channel: .data, messageID: 0, maximumWriteLength: 19)) {
+        XCTAssertThrowsError(try BLEFragmenter.fragments(of: patternBytes(1), channel: .data, messageID: 0, maximumWriteLength: 19)) {
             XCTAssertEqual($0 as? BLEFramingError, .writeLengthTooSmall(19))
         }
-        XCTAssertThrowsError(try BLEFragmenter.fragments(of: payload(65_536), channel: .data, messageID: 0, maximumWriteLength: 512)) {
+        XCTAssertThrowsError(try BLEFragmenter.fragments(of: patternBytes(65_536), channel: .data, messageID: 0, maximumWriteLength: 512)) {
             XCTAssertEqual($0 as? BLEFramingError, .messageTooLarge(65_536))
         }
     }
 
     func testControlCanInterleaveWithDataFragments() throws {
-        let big = payload(300)
-        let small = payload(10)
+        let big = patternBytes(300)
+        let small = patternBytes(10)
         let data = try BLEFragmenter.fragments(of: big, channel: .data, messageID: 1, maximumWriteLength: 20)
         let control = try BLEFragmenter.fragments(of: small, channel: .control, messageID: 9, maximumWriteLength: 20)
         var reassembler = BLEReassembler()
@@ -61,7 +57,7 @@ final class BLEFramingTests: XCTestCase {
     }
 
     func testMalformedSequencesAreRejectedAndDropped() throws {
-        let fragments = try BLEFragmenter.fragments(of: payload(100), channel: .data, messageID: 4, maximumWriteLength: 20)
+        let fragments = try BLEFragmenter.fragments(of: patternBytes(100), channel: .data, messageID: 4, maximumWriteLength: 20)
         var reassembler = BLEReassembler()
 
         XCTAssertThrowsError(try reassembler.accept(fragments[1], now: 0)) {
@@ -98,7 +94,7 @@ final class BLEFramingTests: XCTestCase {
     /// message or complete one of exactly the declared length, whose content the authenticated
     /// layer above then refuses; the partial message never grows past its declared length.
     func testInjectedContinuationFailsOrCorruptsButNeverGrows() throws {
-        let genuine = payload(100)
+        let genuine = patternBytes(100)
         let fragments = try BLEFragmenter.fragments(of: genuine, channel: .data, messageID: 9, maximumWriteLength: 20)
         let forged = Data([BLEChannel.data.rawValue, 9]) + Data(repeating: 0xEE, count: 18)
         for position in 1..<fragments.count {
@@ -136,7 +132,7 @@ final class BLEFramingTests: XCTestCase {
     }
 
     func testStalePartialMessagesExpire() throws {
-        let fragments = try BLEFragmenter.fragments(of: payload(100), channel: .data, messageID: 2, maximumWriteLength: 20)
+        let fragments = try BLEFragmenter.fragments(of: patternBytes(100), channel: .data, messageID: 2, maximumWriteLength: 20)
         var reassembler = BLEReassembler(maximumAge: 10)
         _ = try reassembler.accept(fragments[0], now: 0)
         XCTAssertGreaterThan(reassembler.bufferedBytes, 0)
@@ -148,10 +144,10 @@ final class BLEFramingTests: XCTestCase {
 
     func testOutboxSendsControlFirstAndAppliesBackpressure() throws {
         var outbox = BLEOutbox(maximumWriteLength: 20, dataByteLimit: 100)
-        XCTAssertTrue(try outbox.enqueue(payload(60), on: .data))
-        XCTAssertFalse(try outbox.enqueue(payload(60), on: .data), "over the data bound")
+        XCTAssertTrue(try outbox.enqueue(patternBytes(60), on: .data))
+        XCTAssertFalse(try outbox.enqueue(patternBytes(60), on: .data), "over the data bound")
         let queued = outbox.queuedDataBytes
-        XCTAssertTrue(try outbox.enqueue(payload(5), on: .control))
+        XCTAssertTrue(try outbox.enqueue(patternBytes(5), on: .control))
 
         var reassembler = BLEReassembler()
         let first = try XCTUnwrap(outbox.next())
@@ -163,7 +159,7 @@ final class BLEFramingTests: XCTestCase {
                 delivered = message
             }
         }
-        XCTAssertEqual(delivered, payload(60))
+        XCTAssertEqual(delivered, patternBytes(60))
         XCTAssertEqual(outbox.queuedDataBytes, 0)
         XCTAssertGreaterThan(queued, 60)
         XCTAssertTrue(outbox.isEmpty)
@@ -172,8 +168,8 @@ final class BLEFramingTests: XCTestCase {
     func testPeekDoesNotConsume() throws {
         var outbox = BLEOutbox(maximumWriteLength: 20)
         XCTAssertNil(outbox.peek())
-        try outbox.enqueue(payload(3), on: .data)
-        try outbox.enqueue(payload(3), on: .control)
+        try outbox.enqueue(patternBytes(3), on: .data)
+        try outbox.enqueue(patternBytes(3), on: .control)
         let peeked = outbox.peek()
         XCTAssertEqual(peeked, outbox.next(), "a refused write can be retried with the same fragment")
         XCTAssertEqual(peeked?.first.map { $0 & 0x3F }, BLEChannel.control.rawValue)
@@ -181,8 +177,8 @@ final class BLEFramingTests: XCTestCase {
 
     func testDiscardDataKeepsControl() throws {
         var outbox = BLEOutbox(maximumWriteLength: 20)
-        try outbox.enqueue(payload(500), on: .data)
-        try outbox.enqueue(payload(3), on: .control)
+        try outbox.enqueue(patternBytes(500), on: .data)
+        try outbox.enqueue(patternBytes(3), on: .control)
         outbox.discardData()
         XCTAssertEqual(outbox.queuedDataBytes, 0)
         XCTAssertNotNil(outbox.next())

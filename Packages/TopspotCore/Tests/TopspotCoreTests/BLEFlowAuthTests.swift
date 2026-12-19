@@ -12,10 +12,6 @@ private let authConfiguration = BLEFlowConfiguration(maximumDataMessageLength: 3
                                                      sendBufferLimit: 2_000, maximumControlMessageLength: 256,
                                                      controlQueueLimit: 4_096, reassemblyTimeout: 10)
 
-private func pattern(_ count: Int, seed: UInt8) -> Data {
-    Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7 &+ Int(seed) &* 13) })
-}
-
 private func isPrefix(_ part: Data, of whole: Data) -> Bool {
     part.count <= whole.count && part == whole.prefix(part.count)
 }
@@ -27,22 +23,6 @@ private func grantFragment(_ limit: UInt64, id: UInt8 = 0xEE) throws -> Data {
 }
 
 private struct HarnessError: Error {}
-
-/// Deterministic SplitMix64, local to these tests.
-private struct AuthTestRandom {
-    private var state: UInt64
-    init(seed: UInt64) { state = seed }
-
-    mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    mutating func below(_ bound: Int) -> Int { bound > 0 ? Int(next() % UInt64(bound)) : 0 }
-}
 
 private struct SimulatedSessionError: Error {}
 
@@ -230,9 +210,9 @@ private struct SimulatedLink {
 
     init(macModern: Bool = true, phoneModern: Bool = true, writeLength: Int, bytes: Int = 12_000) {
         mac = SimulatedPeer(modern: macModern, initiator: true, writeLength: writeLength,
-                            outgoing: pattern(bytes, seed: 1))
+                            outgoing: patternBytes(bytes, seed: 1))
         phone = SimulatedPeer(modern: phoneModern, initiator: false, writeLength: writeLength,
-                              outgoing: pattern(bytes, seed: 2))
+                              outgoing: patternBytes(bytes, seed: 2))
     }
 
     var complete: Bool {
@@ -301,8 +281,13 @@ private func controlMessages(_ fragments: [Data]) throws -> [Data] {
 final class BLEFlowAuthTests: XCTestCase {
     private let configuration = authConfiguration
 
+    /// An endpoint with the shared configuration, before authentication.
+    private func awaiting() -> BLEFlowEndpoint {
+        BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+    }
+
     private func dataFragment(_ count: Int) throws -> Data {
-        try BLEFragmenter.fragments(of: pattern(count, seed: 9), channel: .data, messageID: 0, maximumWriteLength: 185)[0]
+        try BLEFragmenter.fragments(of: patternBytes(count, seed: 9), channel: .data, messageID: 0, maximumWriteLength: 185)[0]
     }
 
     // MARK: Negotiation and refusal, one endpoint
@@ -322,11 +307,11 @@ final class BLEFlowAuthTests: XCTestCase {
     }
 
     func testNoCreditMovesBeforeAuthentication() throws {
-        var endpoint = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+        var endpoint = awaiting()
         XCTAssertEqual(endpoint.creditMode, .awaitingAuthentication, "as the BLE adapters create it")
         XCTAssertNil(endpoint.nextFragment(), "no grant is offered before authentication")
         XCTAssertNil(endpoint.sealedGrantDue())
-        XCTAssertTrue(try endpoint.enqueueData(pattern(50, seed: 3), now: 0))
+        XCTAssertTrue(try endpoint.enqueueData(patternBytes(50, seed: 3), now: 0))
         XCTAssertNil(endpoint.nextFragment(), "no data leaves without credit")
         XCTAssertTrue(endpoint.metrics(now: 0).isCreditStalled)
 
@@ -365,7 +350,7 @@ final class BLEFlowAuthTests: XCTestCase {
     func testHeldGrantsCountOnlyAsNegotiationAllows() throws {
         // An older peer's initial plaintext grant arrives before its advert and counts under
         // plaintext credit; this end then grants in plaintext too.
-        var legacy = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+        var legacy = awaiting()
         XCTAssertNil(try legacy.receive(grantFragment(500, id: 0), now: 0))
         XCTAssertNil(try legacy.receive(grantFragment(300, id: 1), now: 0))
         XCTAssertEqual(try legacy.negotiateCredit(sealed: false), .creditGranted)
@@ -377,19 +362,19 @@ final class BLEFlowAuthTests: XCTestCase {
 
         // Under sealed credit a held sealed grant counts and a held plaintext one, possibly
         // forged, is dropped.
-        var modern = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+        var modern = awaiting()
         XCTAssertNil(try modern.receive(grantFragment(UInt64.max), now: 0))
         XCTAssertNil(try modern.receiveSealedGrant(BLECreditGrant(limit: 700).encoded()))
         XCTAssertEqual(try modern.negotiateCredit(sealed: true), .creditGranted)
         XCTAssertEqual(modern.metrics(now: 0).availableCredit, 700)
 
-        var forgedOnly = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+        var forgedOnly = awaiting()
         XCTAssertNil(try forgedOnly.receive(grantFragment(UInt64.max), now: 0))
         XCTAssertNil(try forgedOnly.negotiateCredit(sealed: true))
         XCTAssertEqual(forgedOnly.metrics(now: 0).availableCredit, 0, "a grant forged before authentication is dropped")
 
         // A peer that sealed a grant but advertised no sealed credit contradicts itself.
-        var contradictory = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+        var contradictory = awaiting()
         XCTAssertNil(try contradictory.receiveSealedGrant(BLECreditGrant(limit: 700).encoded()))
         XCTAssertThrowsError(try contradictory.negotiateCredit(sealed: false)) {
             XCTAssertEqual($0 as? BLEFlowError, .sealedCreditRefused)
@@ -398,7 +383,7 @@ final class BLEFlowAuthTests: XCTestCase {
     }
 
     func testPlaintextGrantIsRefusedOnceSealedCreditIsNegotiated() throws {
-        var endpoint = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+        var endpoint = awaiting()
         XCTAssertNil(try endpoint.negotiateCredit(sealed: true))
         XCTAssertNil(endpoint.nextFragment(), "sealed credit never puts a grant on the radio in plaintext")
         XCTAssertEqual(try endpoint.receiveSealedGrant(BLECreditGrant(limit: 400).encoded()), .creditGranted)
@@ -422,7 +407,7 @@ final class BLEFlowAuthTests: XCTestCase {
     }
 
     func testSealedGrantIsRefusedUnderPlaintextCredit() throws {
-        var endpoint = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+        var endpoint = awaiting()
         XCTAssertNil(try endpoint.negotiateCredit(sealed: false))
         XCTAssertNil(endpoint.sealedGrantDue(), "plaintext credit never seals")
         XCTAssertNotNil(endpoint.nextFragment(), "it grants in plaintext, as an older peer expects")
@@ -433,7 +418,7 @@ final class BLEFlowAuthTests: XCTestCase {
     }
 
     func testReplayedOrStaleSealedGrantIsHarmless() throws {
-        var endpoint = BLEFlowEndpoint(configuration: configuration, maximumWriteLength: 185, creditMode: .awaitingAuthentication)
+        var endpoint = awaiting()
         XCTAssertNil(try endpoint.negotiateCredit(sealed: true))
         let grant = BLECreditGrant(limit: 500).encoded()
         XCTAssertEqual(try endpoint.receiveSealedGrant(grant), .creditGranted)
@@ -469,7 +454,7 @@ final class BLEFlowAuthTests: XCTestCase {
         XCTAssertNil(endpoint.sealedGrantDue(), "nothing more is owed")
 
         // It leaves as an application control message, ahead of data.
-        XCTAssertTrue(try endpoint.enqueueData(pattern(10, seed: 4), now: 0))
+        XCTAssertTrue(try endpoint.enqueueData(patternBytes(10, seed: 4), now: 0))
         var reassembler = BLEReassembler()
         var control: [Data] = []
         while let fragment = endpoint.nextFragment() {
@@ -625,7 +610,7 @@ final class BLEFlowAuthTests: XCTestCase {
     /// bytes or control the peer did not send, never credit from a forged grant, and never a
     /// buffer past its bound (checked every round by `SimulatedLink.run`).
     func testTamperedFragmentsFailDetectablyNeverSilently() throws {
-        var random = AuthTestRandom(seed: 0x7A3B_E5C1)
+        var random = SplitMix64(seed: 0x7A3B_E5C1)
         var detections = 0
         var tamperedRuns = 0
         for trial in 0..<64 {

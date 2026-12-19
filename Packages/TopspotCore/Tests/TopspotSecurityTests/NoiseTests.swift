@@ -14,21 +14,17 @@ private func hex(_ string: String) -> Data {
     return data
 }
 
-private func key(_ byte: UInt8) -> Curve25519.KeyAgreement.PrivateKey {
-    try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Data(repeating: byte, count: 32))
-}
-
 final class NoiseTests: XCTestCase {
     private let prologue = Data("topspot-v1".utf8)
 
     private func pair(initiatorEphemeral: UInt8 = 3, responderEphemeral: UInt8 = 4)
         throws -> (NoiseKKHandshake, NoiseKKHandshake) {
-        let initiator = try NoiseKKHandshake(role: .initiator, localStatic: key(1),
-                                             remoteStatic: key(2).publicKey.rawRepresentation,
-                                             prologue: prologue, ephemeral: key(initiatorEphemeral))
-        let responder = try NoiseKKHandshake(role: .responder, localStatic: key(2),
-                                             remoteStatic: key(1).publicKey.rawRepresentation,
-                                             prologue: prologue, ephemeral: key(responderEphemeral))
+        let initiator = try NoiseKKHandshake(role: .initiator, localStatic: repeatedKey(1),
+                                             remoteStatic: repeatedKey(2).publicKey.rawRepresentation,
+                                             prologue: prologue, ephemeral: repeatedKey(initiatorEphemeral))
+        let responder = try NoiseKKHandshake(role: .responder, localStatic: repeatedKey(2),
+                                             remoteStatic: repeatedKey(1).publicKey.rawRepresentation,
+                                             prologue: prologue, ephemeral: repeatedKey(responderEphemeral))
         return (initiator, responder)
     }
 
@@ -57,8 +53,8 @@ final class NoiseTests: XCTestCase {
     }
 
     func testUnexpectedInitiatorIsRejected() throws {
-        var impostor = try NoiseKKHandshake(role: .initiator, localStatic: key(9),
-                                            remoteStatic: key(2).publicKey.rawRepresentation, prologue: prologue)
+        var impostor = try NoiseKKHandshake(role: .initiator, localStatic: repeatedKey(9),
+                                            remoteStatic: repeatedKey(2).publicKey.rawRepresentation, prologue: prologue)
         var (_, responder) = try pair()
         let m1 = try impostor.writeFirst()
         XCTAssertThrowsError(try responder.readFirst(m1)) { XCTAssertEqual($0 as? NoiseError, .decryptFailed) }
@@ -66,16 +62,16 @@ final class NoiseTests: XCTestCase {
 
     func testUnexpectedResponderIsRejected() throws {
         var (initiator, _) = try pair()
-        var impostor = try NoiseKKHandshake(role: .responder, localStatic: key(9),
-                                            remoteStatic: key(1).publicKey.rawRepresentation, prologue: prologue)
+        var impostor = try NoiseKKHandshake(role: .responder, localStatic: repeatedKey(9),
+                                            remoteStatic: repeatedKey(1).publicKey.rawRepresentation, prologue: prologue)
         let m1 = try initiator.writeFirst()
         // The impostor cannot even read message 1, because `ss` uses the real responder key.
         XCTAssertThrowsError(try impostor.readFirst(m1))
     }
 
     func testPrologueMismatchFails() throws {
-        var initiator = try NoiseKKHandshake(role: .initiator, localStatic: key(1),
-                                             remoteStatic: key(2).publicKey.rawRepresentation, prologue: Data("other".utf8))
+        var initiator = try NoiseKKHandshake(role: .initiator, localStatic: repeatedKey(1),
+                                             remoteStatic: repeatedKey(2).publicKey.rawRepresentation, prologue: Data("other".utf8))
         var (_, responder) = try pair()
         XCTAssertThrowsError(try responder.readFirst(try initiator.writeFirst()))
     }
@@ -105,7 +101,7 @@ final class NoiseTests: XCTestCase {
         XCTAssertThrowsError(try responder.readFirst(Data(repeating: 0, count: 10))) {
             XCTAssertEqual($0 as? NoiseError, .invalidMessage)
         }
-        XCTAssertThrowsError(try NoiseKKHandshake(role: .initiator, localStatic: key(1), remoteStatic: Data([1, 2]), prologue: Data())) {
+        XCTAssertThrowsError(try NoiseKKHandshake(role: .initiator, localStatic: repeatedKey(1), remoteStatic: Data([1, 2]), prologue: Data())) {
             XCTAssertEqual($0 as? NoiseError, .invalidKey)
         }
     }
@@ -124,8 +120,8 @@ final class NoiseTests: XCTestCase {
 final class PairingTests: XCTestCase {
     private func run(initiatorStatic: UInt8 = 1, responderStatic: UInt8 = 2)
         throws -> (PairingOutcome, PairingOutcome) {
-        var mac = PairingInitiator(localStatic: key(initiatorStatic), ephemeral: key(5), nonce: Data(repeating: 7, count: 16))
-        var phone = PairingResponder(localStatic: key(responderStatic), ephemeral: key(6), nonce: Data(repeating: 8, count: 16))
+        var mac = PairingInitiator(localStatic: repeatedKey(initiatorStatic), ephemeral: repeatedKey(5), nonce: Data(repeating: 7, count: 16))
+        var phone = PairingResponder(localStatic: repeatedKey(responderStatic), ephemeral: repeatedKey(6), nonce: Data(repeating: 8, count: 16))
         let commitment = try mac.commit()
         let offer = try phone.respond(toCommitment: commitment)
         let (reveal, macOutcome) = try mac.reveal(after: offer)
@@ -138,8 +134,8 @@ final class PairingTests: XCTestCase {
         XCTAssertEqual(mac.code, phone.code)
         XCTAssertEqual(mac.code.count, 6)
         XCTAssertTrue(mac.code.allSatisfy(\.isNumber))
-        XCTAssertEqual(mac.remoteStatic, key(2).publicKey.rawRepresentation)
-        XCTAssertEqual(phone.remoteStatic, key(1).publicKey.rawRepresentation)
+        XCTAssertEqual(mac.remoteStatic, repeatedKey(2).publicKey.rawRepresentation)
+        XCTAssertEqual(phone.remoteStatic, repeatedKey(1).publicKey.rawRepresentation)
         try phone.verifyPeerConfirmation(mac.confirmation())
         try mac.verifyPeerConfirmation(phone.confirmation())
     }
@@ -152,9 +148,9 @@ final class PairingTests: XCTestCase {
     }
 
     func testRevealMustMatchCommitment() throws {
-        var mac = PairingInitiator(localStatic: key(1), ephemeral: key(5), nonce: Data(repeating: 7, count: 16))
-        var attacker = PairingInitiator(localStatic: key(9), ephemeral: key(10), nonce: Data(repeating: 7, count: 16))
-        var phone = PairingResponder(localStatic: key(2), ephemeral: key(6))
+        var mac = PairingInitiator(localStatic: repeatedKey(1), ephemeral: repeatedKey(5), nonce: Data(repeating: 7, count: 16))
+        var attacker = PairingInitiator(localStatic: repeatedKey(9), ephemeral: repeatedKey(10), nonce: Data(repeating: 7, count: 16))
+        var phone = PairingResponder(localStatic: repeatedKey(2), ephemeral: repeatedKey(6))
         let offer = try phone.respond(toCommitment: try mac.commit())
         _ = try attacker.commit()
         let (substituted, _) = try attacker.reveal(after: offer)
@@ -166,10 +162,10 @@ final class PairingTests: XCTestCase {
     func testRelayedPairingShowsDifferentCodes() throws {
         // A man in the middle runs one exchange with each device. With his own keys the
         // two devices see different codes, so the user's comparison catches him.
-        var mac = PairingInitiator(localStatic: key(1), ephemeral: key(5), nonce: Data(repeating: 7, count: 16))
-        var phone = PairingResponder(localStatic: key(2), ephemeral: key(6), nonce: Data(repeating: 8, count: 16))
-        var towardMac = PairingResponder(localStatic: key(20), ephemeral: key(21), nonce: Data(repeating: 9, count: 16))
-        var towardPhone = PairingInitiator(localStatic: key(22), ephemeral: key(23), nonce: Data(repeating: 10, count: 16))
+        var mac = PairingInitiator(localStatic: repeatedKey(1), ephemeral: repeatedKey(5), nonce: Data(repeating: 7, count: 16))
+        var phone = PairingResponder(localStatic: repeatedKey(2), ephemeral: repeatedKey(6), nonce: Data(repeating: 8, count: 16))
+        var towardMac = PairingResponder(localStatic: repeatedKey(20), ephemeral: repeatedKey(21), nonce: Data(repeating: 9, count: 16))
+        var towardPhone = PairingInitiator(localStatic: repeatedKey(22), ephemeral: repeatedKey(23), nonce: Data(repeating: 10, count: 16))
 
         let macCommit = try mac.commit()
         let fakeOffer = try towardMac.respond(toCommitment: macCommit)
@@ -181,12 +177,12 @@ final class PairingTests: XCTestCase {
         let phoneOutcome = try phone.finish(reveal: fakeReveal)
 
         XCTAssertNotEqual(macOutcome.code, phoneOutcome.code)
-        XCTAssertNotEqual(macOutcome.remoteStatic, key(2).publicKey.rawRepresentation)
+        XCTAssertNotEqual(macOutcome.remoteStatic, repeatedKey(2).publicKey.rawRepresentation)
     }
 
     func testMalformedAndOutOfOrderMessages() throws {
-        var mac = PairingInitiator(localStatic: key(1))
-        var phone = PairingResponder(localStatic: key(2))
+        var mac = PairingInitiator(localStatic: repeatedKey(1))
+        var phone = PairingResponder(localStatic: repeatedKey(2))
         XCTAssertThrowsError(try mac.reveal(after: Data())) { XCTAssertEqual($0 as? PairingError, .wrongState) }
         XCTAssertThrowsError(try phone.finish(reveal: Data())) { XCTAssertEqual($0 as? PairingError, .wrongState) }
         XCTAssertThrowsError(try phone.respond(toCommitment: Data([1]))) { XCTAssertEqual($0 as? PairingError, .invalidMessage) }
@@ -227,7 +223,7 @@ final class LowOrderKeyTests: XCTestCase {
         for point in Self.all {
             XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: point), point.map { String(format: "%02x", $0) }.joined())
         }
-        XCTAssertTrue(X25519KeyCheck.isAcceptable(publicKey: key(1).publicKey.rawRepresentation))
+        XCTAssertTrue(X25519KeyCheck.isAcceptable(publicKey: repeatedKey(1).publicKey.rawRepresentation))
         XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: Data(repeating: 9, count: 31)))
         XCTAssertFalse(X25519KeyCheck.isAcceptable(publicKey: Data(repeating: 9, count: 33)))
         // The production list and this one agree.
@@ -243,13 +239,13 @@ final class LowOrderKeyTests: XCTestCase {
         for point in Self.all {
             let outcome: Backend
             if let publicKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: point) {
-                if let secret = try? key(1).sharedSecretFromKeyAgreement(with: publicKey) {
+                if let secret = try? repeatedKey(1).sharedSecretFromKeyAgreement(with: publicKey) {
                     let bytes = secret.withUnsafeBytes { Data($0) }
                     outcome = bytes.allSatisfy { $0 == 0 } ? .zeroSecret : .nonZeroSecret
                 } else {
                     outcome = .agreementRefused
                 }
-                XCTAssertNil(X25519KeyCheck.sharedSecret(key(1), publicKey), "Topspot refuses whatever the backend did")
+                XCTAssertNil(X25519KeyCheck.sharedSecret(repeatedKey(1), publicKey), "Topspot refuses whatever the backend did")
             } else {
                 outcome = .keyRejected
             }
@@ -261,11 +257,11 @@ final class LowOrderKeyTests: XCTestCase {
 
     func testNoiseRefusesASmallOrderStaticKey() {
         for point in Self.all {
-            XCTAssertThrowsError(try NoiseKKHandshake(role: .initiator, localStatic: key(1), remoteStatic: point,
+            XCTAssertThrowsError(try NoiseKKHandshake(role: .initiator, localStatic: repeatedKey(1), remoteStatic: point,
                                                       prologue: Data())) {
                 XCTAssertEqual($0 as? NoiseError, .invalidKey)
             }
-            XCTAssertThrowsError(try NoiseKKHandshake(role: .responder, localStatic: key(2), remoteStatic: point,
+            XCTAssertThrowsError(try NoiseKKHandshake(role: .responder, localStatic: repeatedKey(2), remoteStatic: point,
                                                       prologue: Data())) {
                 XCTAssertEqual($0 as? NoiseError, .invalidKey)
             }
@@ -274,10 +270,10 @@ final class LowOrderKeyTests: XCTestCase {
 
     func testNoiseRefusesASmallOrderEphemeralWithoutChangingState() throws {
         let prologue = Data("topspot-v1".utf8)
-        var initiator = try NoiseKKHandshake(role: .initiator, localStatic: key(1),
-                                             remoteStatic: key(2).publicKey.rawRepresentation, prologue: prologue)
-        var responder = try NoiseKKHandshake(role: .responder, localStatic: key(2),
-                                             remoteStatic: key(1).publicKey.rawRepresentation, prologue: prologue)
+        var initiator = try NoiseKKHandshake(role: .initiator, localStatic: repeatedKey(1),
+                                             remoteStatic: repeatedKey(2).publicKey.rawRepresentation, prologue: prologue)
+        var responder = try NoiseKKHandshake(role: .responder, localStatic: repeatedKey(2),
+                                             remoteStatic: repeatedKey(1).publicKey.rawRepresentation, prologue: prologue)
         for point in Self.all {
             XCTAssertThrowsError(try responder.readFirst(point + Data(repeating: 0x42, count: 16))) {
                 XCTAssertEqual($0 as? NoiseError, .invalidMessage)
@@ -297,13 +293,13 @@ final class LowOrderKeyTests: XCTestCase {
 
     func testPairingRefusesSmallOrderKeysInTheOffer() throws {
         let realOffer: Data = try {
-            var phone = PairingResponder(localStatic: key(2), ephemeral: key(6))
+            var phone = PairingResponder(localStatic: repeatedKey(2), ephemeral: repeatedKey(6))
             return try phone.respond(toCommitment: Data(repeating: 1, count: 32))
         }()
         let ephemeral = realOffer.prefix(32), staticKey = realOffer.dropFirst(32).prefix(32), nonce = realOffer.suffix(16)
         for point in Self.all {
             for offer in [point + staticKey + nonce, ephemeral + point + nonce] {
-                var mac = PairingInitiator(localStatic: key(1), ephemeral: key(5))
+                var mac = PairingInitiator(localStatic: repeatedKey(1), ephemeral: repeatedKey(5))
                 _ = try mac.commit()
                 XCTAssertThrowsError(try mac.reveal(after: Data(offer))) {
                     XCTAssertEqual($0 as? PairingError, .invalidMessage)
@@ -315,10 +311,10 @@ final class LowOrderKeyTests: XCTestCase {
     func testPairingRefusesSmallOrderKeysInACommittedReveal() throws {
         // A malicious Mac commits honestly to a reveal that carries a small-order key.
         let nonce = Data(repeating: 7, count: 16)
-        let goodEphemeral = key(5).publicKey.rawRepresentation, goodStatic = key(1).publicKey.rawRepresentation
+        let goodEphemeral = repeatedKey(5).publicKey.rawRepresentation, goodStatic = repeatedKey(1).publicKey.rawRepresentation
         for point in Self.all {
             for reveal in [point + goodStatic + nonce, goodEphemeral + point + nonce] {
-                var phone = PairingResponder(localStatic: key(2), ephemeral: key(6))
+                var phone = PairingResponder(localStatic: repeatedKey(2), ephemeral: repeatedKey(6))
                 _ = try phone.respond(toCommitment: TopspotPairing.commitment(reveal))
                 XCTAssertThrowsError(try phone.finish(reveal: reveal)) {
                     XCTAssertEqual($0 as? PairingError, .invalidMessage)

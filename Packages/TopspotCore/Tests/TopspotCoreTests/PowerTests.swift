@@ -60,9 +60,11 @@ final class WakeCoalescingTests: XCTestCase {
 
     /// RecoverySwitchMachineTests' Auto script under a one-timer scheduler. Before P2.2 the
     /// machine asked for six wakes here (10, 10, 21, 40, 11, 21) and the Mac's scheduler, one
-    /// timer per request, woke six times; five of those found nothing to do. Now it asks for six
-    /// and, because each request replaces the last, wakes twice: the recovery at 11, and once
-    /// more at 21 for the authentication deadline that was met at 12 (nothing can withdraw a timer).
+    /// timer per request, woke six times; five of those found nothing to do. Now it asks for seven
+    /// (30, 10, 10, 21, 11, 40, 21: the first is the D1.6 connection deadline, replaced before it
+    /// fires) and, because each request replaces the last, wakes twice: the recovery at 11, and
+    /// once more at 21 for the authentication deadline that was met at 12 (nothing can withdraw a
+    /// timer).
     func testTheAutoScriptWakesTwiceInsteadOfSixTimes() {
         var machine = makeMachine()
         var timer = OneTimer<SessionEffect>(wakeTime: sessionWake)
@@ -87,7 +89,7 @@ final class WakeCoalescingTests: XCTestCase {
         timer.advance(to: 60) { machine.handle(.tick, now: $0) }
 
         XCTAssertEqual(timer.times(of: .connectControl(phone)), [0, 11], "recovery at 11, from the one wake")
-        XCTAssertEqual(timer.requests, 6)
+        XCTAssertEqual(timer.requests, 7, "six, plus the connection deadline of the first attempt (D1.6)")
         XCTAssertEqual(timer.fired, [11, 21])
         XCTAssertEqual(machine.status, .online(.peerWiFi))
         XCTAssertNil(machine.nextDeadline, "online and idle: no wake at all")
@@ -97,7 +99,8 @@ final class WakeCoalescingTests: XCTestCase {
     /// timeouts, the grace window from the first loss, and the recovery attempts between them.
     /// Before P2.2 the same sequence asked for ten wakes, three of them for the grace window at
     /// 40, and a scheduler that kept only the latest would have lost the grace wake. Now each of
-    /// the eight wakeups does work.
+    /// the eight wakeups does work. The eleventh request is the connection deadline (D1.6) of the
+    /// attempt started at 51.5, after this test's window.
     func testEveryDeadlineFiresOnTimeWithOneTimer() {
         var machine = makeMachine()
         machine.establishControl()
@@ -118,7 +121,7 @@ final class WakeCoalescingTests: XCTestCase {
         XCTAssertEqual(timer.times(of: .closeData(.peerWiFi)), [40], "grace from the first loss, on time")
         XCTAssertEqual(timer.times(of: .connectControl(phone)), [11, 22.5, 35.5, 51.5])
         XCTAssertEqual(timer.fired, [11, 21, 22.5, 32.5, 35.5, 40, 45.5, 51.5])
-        XCTAssertEqual(timer.requests, 10)
+        XCTAssertEqual(timer.requests, 11)
         XCTAssertEqual(machine.authenticationTimeouts, 3)
     }
 
@@ -170,12 +173,13 @@ final class WakeCoalescingTests: XCTestCase {
 
     /// A deadline a tick cannot act on yet never causes a wake: while a connection is being
     /// attempted, a pending recovery time is not a deadline, so no wake repeats without progress.
+    /// The attempt's own connection deadline (D1.6) is the only wake.
     func testNoWakeForADeadlineATickCannotActOn() {
         var machine = makeMachine()
         machine.establishControl()
         XCTAssertEqual(machine.handle(.bluetoothChanged(.poweredOff), now: 5), [.wake(at: 6)], "recovery at 6")
-        XCTAssertEqual(machine.handle(.bluetoothChanged(.poweredOn), now: 5.5), [.connectControl(phone)])
-        XCTAssertNil(machine.nextDeadline, "connecting, with no live data: nothing to wake for")
+        XCTAssertEqual(machine.handle(.bluetoothChanged(.poweredOn), now: 5.5), [.connectControl(phone), .wake(at: 35.5)])
+        XCTAssertEqual(machine.nextDeadline, 35.5, "connecting, with no live data: only the connection deadline")
         XCTAssertEqual(machine.handle(.tick, now: 6), [])
 
         var gateway = GatewayMachine(pairedClients: [mac], localTransports: everything)

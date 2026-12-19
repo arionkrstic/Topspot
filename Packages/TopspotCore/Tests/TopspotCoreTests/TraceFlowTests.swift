@@ -29,8 +29,7 @@ final class TraceFlowTests: XCTestCase {
     /// The Mac uploads 3000 bytes a second from 5 s to 34 s; the iPhone reads at once. Both
     /// ends sample every second through a 2 s gate, as the apps would.
     private func simulate() throws -> Run {
-        var mac = BLEFlowEndpoint(maximumWriteLength: 185, creditMode: .plaintext)
-        var phone = BLEFlowEndpoint(maximumWriteLength: 185, creditMode: .plaintext)
+        var (mac, phone) = plaintextPair(writeLength: 185)
         var macTrace = TraceRecorder(origin: 0)
         var phoneTrace = TraceRecorder(origin: 0)
         var macGate = BLEFlowTraceGate(interval: 2)

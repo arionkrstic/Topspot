@@ -6,13 +6,31 @@ final class GatewayMachineTests: XCTestCase {
     private let mac = PeerID("mac-A")
     private let other = PeerID("mac-B")
 
-    private func connected(transports: Set<TransportKind> = [.bluetooth, .peerWiFi, .usb]) -> GatewayMachine {
-        var gateway = GatewayMachine(pairedClients: [mac, other], localTransports: transports)
+    /// Started with the control link up, before authentication.
+    private func controlUp(_ paired: Set<PeerID>, _ transports: Set<TransportKind>) -> GatewayMachine {
+        var gateway = GatewayMachine(pairedClients: paired, localTransports: transports)
         _ = gateway.handle(.userStart, now: 0)
         _ = gateway.handle(.controlConnected, now: 0)
+        return gateway
+    }
+
+    private func connected(transports: Set<TransportKind> = [.bluetooth, .peerWiFi, .usb]) -> GatewayMachine {
+        var gateway = controlUp([mac, other], transports)
         _ = gateway.handle(.cellularChanged(true), now: 0)
         _ = gateway.handle(.clientAuthenticated(mac), now: 0)
         return gateway
+    }
+
+    /// `connected()`, then serving `mac` over peer Wi-Fi from proposal 1, all at t = 1.
+    private func servingPeerWiFi() -> GatewayMachine {
+        var gateway = connected()
+        _ = gateway.handle(propose(1, .auto, .peerWiFi), now: 1)
+        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+        return gateway
+    }
+
+    private func propose(_ id: UInt32, _ mode: DataMode, _ transport: TransportKind) -> GatewayEvent {
+        .received(.proposeMode(ModeProposal(id: id, mode: mode, transport: transport)))
     }
 
     private func decision(_ effects: [GatewayEffect]) -> ModeDecision? {
@@ -22,7 +40,7 @@ final class GatewayMachineTests: XCTestCase {
 
     func testStartAdvertisesAndStopEndsEverything() {
         var gateway = connected()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
+        _ = gateway.handle(propose(1, .auto, .peerWiFi), now: 1)
         _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 2)
         XCTAssertEqual(gateway.status, .serving(mac, .peerWiFi))
         XCTAssertEqual(gateway.handle(.userStop, now: 3),
@@ -31,27 +49,21 @@ final class GatewayMachineTests: XCTestCase {
     }
 
     func testNothingIsAnsweredBeforeAuthentication() {
-        var gateway = GatewayMachine(pairedClients: [mac], localTransports: [.peerWiFi])
-        _ = gateway.handle(.userStart, now: 0)
-        _ = gateway.handle(.controlConnected, now: 0)
-        let effects = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 0)
+        var gateway = controlUp([mac], [.peerWiFi])
+        let effects = gateway.handle(propose(1, .auto, .peerWiFi), now: 0)
         XCTAssertEqual(effects, [])
         XCTAssertEqual(gateway.handle(.dataLinkBound(.peerWiFi), now: 0), [.closeData(.peerWiFi)])
         XCTAssertEqual(gateway.status, .authenticating)
     }
 
     func testUnpairedClientIsIgnored() {
-        var gateway = GatewayMachine(pairedClients: [mac], localTransports: [.peerWiFi])
-        _ = gateway.handle(.userStart, now: 0)
-        _ = gateway.handle(.controlConnected, now: 0)
+        var gateway = controlUp([mac], [.peerWiFi])
         XCTAssertEqual(gateway.handle(.clientAuthenticated(PeerID("stranger")), now: 0), [])
         XCTAssertNil(gateway.client)
     }
 
     func testAuthenticationAdvertisesCapabilitiesAndCellular() {
-        var gateway = GatewayMachine(pairedClients: [mac], localTransports: [.peerWiFi, .bluetooth])
-        _ = gateway.handle(.userStart, now: 0)
-        _ = gateway.handle(.controlConnected, now: 0)
+        var gateway = controlUp([mac], [.peerWiFi, .bluetooth])
         XCTAssertEqual(gateway.handle(.clientAuthenticated(mac), now: 0), [
             .send(.capabilities(CapabilityAdvert(dataTransports: [.peerWiFi, .bluetooth]))),
             .send(.gatewayStatus(GatewayStatus(cellularAvailable: false))),
@@ -60,7 +72,7 @@ final class GatewayMachineTests: XCTestCase {
 
     func testAcceptedProposalArmsOnlyThatPath() {
         var gateway = connected()
-        let effects = gateway.handle(.received(.proposeMode(ModeProposal(id: 4, mode: .auto, transport: .peerWiFi))), now: 1)
+        let effects = gateway.handle(propose(4, .auto, .peerWiFi), now: 1)
         XCTAssertEqual(effects, [.armData(.peerWiFi), .send(.modeDecision(ModeDecision(proposalID: 4, accepted: true))),
                                  .wake(at: 21)], "armed with its setup deadline (D1.5)")
         XCTAssertEqual(gateway.armedDeadline, 21)
@@ -71,19 +83,17 @@ final class GatewayMachineTests: XCTestCase {
 
     func testRefusesProposalsOutsideModeOrCapability() {
         var gateway = connected(transports: [.peerWiFi, .usb])
-        XCTAssertEqual(decision(gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .usb))), now: 1))?.accepted, false)
-        XCTAssertEqual(decision(gateway.handle(.received(.proposeMode(ModeProposal(id: 2, mode: .bluetoothOnly, transport: .bluetooth))), now: 1))?.accepted, false)
-        XCTAssertEqual(decision(gateway.handle(.received(.proposeMode(ModeProposal(id: 3, mode: .usbOnly, transport: .usb))), now: 1))?.accepted, false, "no cable")
+        XCTAssertEqual(decision(gateway.handle(propose(1, .auto, .usb), now: 1))?.accepted, false)
+        XCTAssertEqual(decision(gateway.handle(propose(2, .bluetoothOnly, .bluetooth), now: 1))?.accepted, false)
+        XCTAssertEqual(decision(gateway.handle(propose(3, .usbOnly, .usb), now: 1))?.accepted, false, "no cable")
         _ = gateway.handle(.usbAttachment(true), now: 2)
-        XCTAssertEqual(decision(gateway.handle(.received(.proposeMode(ModeProposal(id: 4, mode: .usbOnly, transport: .usb))), now: 2))?.accepted, true)
+        XCTAssertEqual(decision(gateway.handle(propose(4, .usbOnly, .usb), now: 2))?.accepted, true)
         XCTAssertNil(gateway.active)
     }
 
     func testMakeBeforeBreakMigration() {
-        var gateway = connected()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 2, mode: .auto, transport: .bluetooth))), now: 10)
+        var gateway = servingPeerWiFi()
+        _ = gateway.handle(propose(2, .auto, .bluetooth), now: 10)
         XCTAssertEqual(gateway.active, .peerWiFi)
         XCTAssertEqual(gateway.handle(.dataLinkBound(.bluetooth), now: 11), [.closeData(.peerWiFi)])
         XCTAssertEqual(gateway.status, .serving(mac, .bluetooth))
@@ -96,9 +106,7 @@ final class GatewayMachineTests: XCTestCase {
     }
 
     func testControlLossBoundsLiveDataAndAnotherClientCannotTakeOver() {
-        var gateway = connected()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+        var gateway = servingPeerWiFi()
         XCTAssertEqual(gateway.handle(.controlLost, now: 5), [.wake(at: 35)])
         XCTAssertEqual(gateway.status, .controlRecovering(mac))
         _ = gateway.handle(.controlConnected, now: 6)
@@ -107,9 +115,7 @@ final class GatewayMachineTests: XCTestCase {
     }
 
     func testLiveDataClosesAfterGrace() {
-        var gateway = connected()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+        var gateway = servingPeerWiFi()
         _ = gateway.handle(.controlLost, now: 5)
         XCTAssertEqual(gateway.handle(.tick, now: 34), [])
         XCTAssertEqual(gateway.handle(.tick, now: 35), [.closeData(.peerWiFi)])
@@ -117,9 +123,7 @@ final class GatewayMachineTests: XCTestCase {
     }
 
     func testSameClientRecoversWithinGrace() {
-        var gateway = connected()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+        var gateway = servingPeerWiFi()
         _ = gateway.handle(.controlLost, now: 5)
         _ = gateway.handle(.controlConnected, now: 8)
         _ = gateway.handle(.clientAuthenticated(mac), now: 8)
@@ -128,9 +132,7 @@ final class GatewayMachineTests: XCTestCase {
     }
 
     func testRevocationClosesClientImmediately() {
-        var gateway = connected()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
-        _ = gateway.handle(.dataLinkBound(.peerWiFi), now: 1)
+        var gateway = servingPeerWiFi()
         XCTAssertEqual(gateway.handle(.clientRevoked(mac), now: 2), [.closeData(.peerWiFi), .disconnectControl])
         XCTAssertFalse(gateway.pairedClients.contains(mac))
         _ = gateway.handle(.controlConnected, now: 3)
@@ -140,16 +142,14 @@ final class GatewayMachineTests: XCTestCase {
     func testCableRemovalClosesUSBPath() {
         var gateway = connected()
         _ = gateway.handle(.usbAttachment(true), now: 0)
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .usbOnly, transport: .usb))), now: 1)
+        _ = gateway.handle(propose(1, .usbOnly, .usb), now: 1)
         _ = gateway.handle(.dataLinkBound(.usb), now: 1)
         XCTAssertEqual(gateway.handle(.usbAttachment(false), now: 2), [.closeData(.usb)])
         XCTAssertEqual(gateway.status, .clientConnected(mac))
     }
 
     func testNewlyPairedClientCanAuthenticate() {
-        var gateway = GatewayMachine(pairedClients: [], localTransports: [.peerWiFi])
-        _ = gateway.handle(.userStart, now: 0)
-        _ = gateway.handle(.controlConnected, now: 0)
+        var gateway = controlUp([], [.peerWiFi])
         XCTAssertEqual(gateway.handle(.clientAuthenticated(mac), now: 0), [])
         _ = gateway.handle(.clientPaired(mac), now: 1)
         XCTAssertFalse(gateway.handle(.clientAuthenticated(mac), now: 1).isEmpty)
@@ -214,9 +214,7 @@ final class GatewayMachineTests: XCTestCase {
     }
 
     func testPingsAreAnsweredAfterAuthenticationAtMostOncePerSecond() {
-        var waiting = GatewayMachine(pairedClients: [mac], localTransports: [.bluetooth])
-        _ = waiting.handle(.userStart, now: 0)
-        _ = waiting.handle(.controlConnected, now: 0)
+        var waiting = controlUp([mac], [.bluetooth])
         XCTAssertEqual(waiting.handle(.received(.ping(ControlPing(id: 1))), now: 0), [], "not authenticated")
 
         var gateway = connected()
@@ -232,7 +230,7 @@ final class GatewayMachineTests: XCTestCase {
 
     func testClientBoundMessagesFromTheClientChangeNothing() {
         var gateway = connected()
-        _ = gateway.handle(.received(.proposeMode(ModeProposal(id: 1, mode: .auto, transport: .peerWiFi))), now: 1)
+        _ = gateway.handle(propose(1, .auto, .peerWiFi), now: 1)
         let before = gateway
         let report = GatewayDemandReport(queuedBytes: 1, oldestQueuedAgeMilliseconds: 1, bytesFromInternet: 1, spanMilliseconds: 1)
         for message: ControlMessage in [.gatewayDemand(report), .pong(ControlPing(id: 1))] {

@@ -140,6 +140,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · D1 — A Bluetooth connection attempt that finds no iPhone within 30 s now stops (the scan ends) and counts against the bounded recovery budget, so a Mac whose iPhone is gone goes offline instead of scanning until Disconnect; Connect restarts a session that gave up (D29). SessionMachine and BLEFlow shrank (−22 and −15 lines) and shared test fixtures cut 61 test lines with all 503 tests kept, plus new deadline and soak tests. Not yet compiled; CI next.
+
 - 2026-12-19 · P2 — CI passed on the crypto and trace pass (503 tests). Benchmark: encrypted streams read in small pieces got about 50% faster, beyond the roughly 30% that this run's faster runner added to code that did not change; the other gains are within that runner variance. Recorded both runs side by side in docs/PERFORMANCE.md.
 
 - 2026-12-19 · P2 — Cut radio and screen work in source (not yet compiled): the Mac scans only until a connection starts (it could keep scanning after Disconnect before), the iPhone stops advertising while its Mac is connected and asks for power-saving Bluetooth latency when Bluetooth only carries control, both apps redraw only on real changes, the iPhone samples every 30 seconds with no Mac connected, and the pairing lockout redraws once a minute instead of every second. Savings are computed, not measured.

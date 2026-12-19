@@ -22,8 +22,11 @@ import TopspotCore
 // the iPhone accepts a BLE connection and never answers the handshake, and lost decisions, where
 // a mode decision never reaches the Mac. After every step no connected control link on either
 // end stays unauthenticated past its authentication deadline, and no proposal stays pending past
-// its answer deadline. Every opt-in fault draws from the generator only when it is enabled, so
-// the default scenarios are drawn exactly as before.
+// its answer deadline. A further opt-in fault, unanswered connections, leaves some BLE control
+// connection attempts open with no gateway ever found (the iPhone is gone); after every step no
+// attempt is older than its connection deadline (D1.6), and each miss stops the attempt and counts
+// against the recovery budget. Every opt-in fault draws from the generator only when it is
+// enabled, so the default scenarios are drawn exactly as before.
 //
 // Everything is deterministic: scenario `n` of a family always uses the same seed, and a failure
 // names the seed, the step and the recent events. To replay one, run
@@ -100,6 +103,10 @@ struct SoakStats {
     var gatewayAuthenticationTimeouts = 0
     /// Proposals the Mac dropped as unanswered at their deadline (D1.6).
     var proposalTimeouts = 0
+    /// Connection attempts the unanswered-connection fault left open (D1.6).
+    var unansweredConnections = 0
+    /// Connection attempts the Mac stopped at their connection deadline (D1.6).
+    var connectTimeouts = 0
 
     mutating func add(_ other: SoakStats) {
         messages += other.messages
@@ -121,6 +128,8 @@ struct SoakStats {
         authenticationTimeouts += other.authenticationTimeouts
         gatewayAuthenticationTimeouts += other.gatewayAuthenticationTimeouts
         proposalTimeouts += other.proposalTimeouts
+        unansweredConnections += other.unansweredConnections
+        connectTimeouts += other.connectTimeouts
     }
 }
 
@@ -199,6 +208,8 @@ private struct SoakClientSnapshot {
     let controlUp: Bool
     let authenticationTimeouts: Int
     let proposalTimeouts: Int
+    let controlConnecting: Bool
+    let connectTimeouts: Int
 
     init(_ machine: SessionMachine<SoakRandom>) {
         active = machine.active
@@ -212,6 +223,8 @@ private struct SoakClientSnapshot {
         controlUp = machine.controlUp
         authenticationTimeouts = machine.authenticationTimeouts
         proposalTimeouts = machine.proposalTimeouts
+        controlConnecting = machine.controlConnecting
+        connectTimeouts = machine.connectTimeouts
     }
 }
 
@@ -237,12 +250,17 @@ final class SoakWorld {
     private let silentHandshakes: Bool
     /// Adds a fault the default soak never draws: a mode decision is lost on its way to the Mac (D1.6).
     private let lostDecisions: Bool
+    /// Adds a fault the default soak never draws: a BLE control connection attempt finds no
+    /// gateway and never completes, until the Mac stops it (D1.6 connection deadline).
+    private let unansweredConnections: Bool
     /// Default setup deadlines, as both machines in this world use them (D1.5).
     private let deadlines = DataSetupDeadlines()
     /// Default control-plane deadlines, as both machines in this world use them (D1.6).
     private let controlDeadlines = ControlDeadlines()
     /// When each end's current control link came up, and when the Mac's pending proposal was sent.
     private var macControlUpAt = -Double.infinity
+    /// When the Mac's current control connection attempt started.
+    private var macConnectStartedAt = -Double.infinity
     private var gatewayControlUpAt = -Double.infinity
     private var proposalSentAt = -Double.infinity
     /// The control link generation that is silent, if any, and since when.
@@ -306,7 +324,8 @@ final class SoakWorld {
     private var recent: [SoakLogEntry] = []
 
     init(seed: UInt64, family: SoakFamily, recovery: RecoverySettings = .control, silentLinks: Bool = false,
-         stalledSetups: Bool = false, silentHandshakes: Bool = false, lostDecisions: Bool = false) {
+         stalledSetups: Bool = false, silentHandshakes: Bool = false, lostDecisions: Bool = false,
+         unansweredConnections: Bool = false) {
         self.seed = seed
         self.family = family
         self.recovery = recovery
@@ -314,6 +333,7 @@ final class SoakWorld {
         self.stalledSetups = stalledSetups
         self.silentHandshakes = silentHandshakes
         self.lostDecisions = lostDecisions
+        self.unansweredConnections = unansweredConnections
         var rng = SoakRandom(seed: seed)
         latency = rng.pick([0, 0.02, 0.15])
         connectDelay = rng.pick([0.05, 0.3, 1.0])
@@ -540,6 +560,15 @@ final class SoakWorld {
             try check(!machine.controlUp && effects.contains(.disconnectControl),
                       "a missed authentication deadline left control up after \(cause)")
         }
+        // D1.6: a missed connection deadline ends only on a tick and stops the attempt it ended.
+        let unconnected = machine.connectTimeouts - before.connectTimeouts
+        if unconnected > 0 {
+            stats.connectTimeouts += unconnected
+            try check(fromTick && unconnected == 1 && before.controlConnecting,
+                      "\(unconnected) connection deadlines missed on \(cause)")
+            try check(!machine.controlConnecting && effects.contains(.disconnectControl),
+                      "a missed connection deadline left the attempt open after \(cause)")
+        }
         let unanswered = machine.proposalTimeouts - before.proposalTimeouts
         if unanswered > 0 {
             stats.proposalTimeouts += unanswered
@@ -624,6 +653,10 @@ final class SoakWorld {
                           "opened \(kind) without a wake at or before its setup deadline")
                 candidateOpenedAt = now
             case .connectControl:
+                // D1.6: every attempt starts with a wake at or before its connection deadline.
+                try check(machine.scheduledWake.map { $0 <= now + controlDeadlines.connectSeconds + soakEpsilon } == true,
+                          "started a control connection attempt without a wake at or before its deadline")
+                macConnectStartedAt = now
                 if fromTick {
                     recoveryConnects += 1
                     try check(recoveryConnects <= SessionConfiguration().controlRecoveryAttempts,
@@ -693,6 +726,12 @@ final class SoakWorld {
                 generation += 1
                 link = .connecting
                 closing = false
+                // Only drawn when unanswered connections are enabled, so the default soak's sequence is unchanged.
+                if unansweredConnections && rng.chance(25) {
+                    stats.unansweredConnections += 1
+                    log(.world(now, "no gateway answers the connection attempt"))
+                    break
+                }
                 schedule(at: now + connectDelay, .connectDone(generation))
             case .authenticate:
                 guard link == .up && !closing else { break }
@@ -1052,7 +1091,12 @@ final class SoakWorld {
                 return false
             }, "no iPhone tick is scheduled by its next deadline \(deadline)")
         }
-        // D1.6: nothing waits on the peer over BLE control beyond its deadline, on either end.
+        // D1.6: nothing waits on the peer over BLE control beyond its deadline, on either end,
+        // and no connection attempt (a scan for a gateway) outlives its connection deadline.
+        if machine.controlConnecting {
+            try check(now - macConnectStartedAt <= controlDeadlines.connectSeconds + soakEpsilon,
+                      "the Mac has tried to connect for \(now - macConnectStartedAt) s, past its connection deadline")
+        }
         if machine.target != nil, machine.controlUp, !machine.authorized {
             try check(now - macControlUpAt <= controlDeadlines.authenticationSeconds + soakEpsilon,
                       "the Mac has waited \(now - macControlUpAt) s for the iPhone to authenticate, past its deadline")
@@ -1279,12 +1323,13 @@ final class SoakTests: XCTestCase {
     /// Runs `count` scenarios from consecutive seeds; reports at most a few violations.
     private func soak(_ family: SoakFamily, count: Int, steps: Int, firstSeed: UInt64,
                       stalledSetups: Bool = false, silentHandshakes: Bool = false,
-                      lostDecisions: Bool = false) -> SoakStats {
+                      lostDecisions: Bool = false, unansweredConnections: Bool = false) -> SoakStats {
         var total = SoakStats()
         var failures = 0
         for index in 0..<count {
             let world = SoakWorld(seed: firstSeed + UInt64(index), family: family, stalledSetups: stalledSetups,
-                                  silentHandshakes: silentHandshakes, lostDecisions: lostDecisions)
+                                  silentHandshakes: silentHandshakes, lostDecisions: lostDecisions,
+                                  unansweredConnections: unansweredConnections)
             do {
                 try world.run(steps: steps)
             } catch {
@@ -1347,6 +1392,26 @@ final class SoakTests: XCTestCase {
         XCTAssertGreaterThan(stats.lostDecisions, 20, "decisions were lost")
         XCTAssertGreaterThan(stats.proposalTimeouts, 20, "the Mac's deadline dropped unanswered proposals")
         XCTAssertGreaterThan(stats.onlineSteps, 500, "sessions came back online")
+    }
+
+    /// D1.6 connection deadline: 96 scenarios of 200 steps with every fault, where a quarter of BLE
+    /// control connection attempts find no gateway and never complete (the iPhone is gone). After
+    /// every step no attempt has been open past its connection deadline; each miss stops the
+    /// attempt (`.disconnectControl`, which also ends the adapter's scan) on a tick and counts
+    /// against the recovery budget, which the existing check bounds; every other invariant still
+    /// holds and sessions still come online.
+    func testConnectionDeadlineEndsEveryUnansweredAttempt() {
+        let stats = soak(.faults, count: 96, steps: 200, firstSeed: 0x70F5_C044, unansweredConnections: true)
+        XCTAssertGreaterThan(stats.unansweredConnections, 20, "connection attempts went unanswered")
+        XCTAssertGreaterThan(stats.connectTimeouts, 10, "the Mac's deadline stopped unanswered attempts")
+        XCTAssertGreaterThan(stats.onlineSteps, 250, "sessions came back online")
+    }
+
+    /// The default soak never leaves an attempt open long enough to miss its deadline.
+    func testDefaultSoakMissesNoConnectionDeadline() {
+        let stats = soak(.faults, count: 16, steps: 200, firstSeed: 0x70F5_0000)
+        XCTAssertEqual(stats.connectTimeouts, 0)
+        XCTAssertEqual(stats.unansweredConnections, 0)
     }
 
     /// Replays one scenario. Point it at a reported seed and step count while debugging.

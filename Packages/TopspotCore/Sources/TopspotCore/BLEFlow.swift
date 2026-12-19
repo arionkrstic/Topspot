@@ -4,14 +4,8 @@ import Foundation
 /// endpoint failed: credit accounting can no longer be trusted, so the caller tears the
 /// link down and both ends `reset()` before data moves again.
 public enum BLEFlowError: Error, Equatable, Sendable {
-    case emptyDataMessage
-    case dataMessageTooLarge(Int)
-    case controlMessageTooLarge(Int)
-    case emptyControlEnvelope
-    case unknownControlKind(UInt8)
-    case creditMessageTooLarge(Int)
-    case malformedCreditMessage
-    case unsupportedCreditVersion(UInt8)
+    case emptyDataMessage, dataMessageTooLarge(Int), controlMessageTooLarge(Int), emptyControlEnvelope
+    case unknownControlKind(UInt8), creditMessageTooLarge(Int), malformedCreditMessage, unsupportedCreditVersion(UInt8)
     /// The peer sent more data bytes than this end has granted.
     case creditExceeded(received: UInt64, limit: UInt64)
     /// A partly received data message aged out, so its bytes were never counted.
@@ -91,9 +85,7 @@ public struct BLEDataCut: Equatable, Sendable {
 ///
 /// The choice is sticky for the life of the endpoint: a later advert cannot change it.
 public enum BLECreditMode: Equatable, Sendable {
-    case awaitingAuthentication
-    case sealed
-    case plaintext
+    case awaitingAuthentication, sealed, plaintext
 }
 
 /// First byte of every message on the BLE control channel once the flow layer is in use.
@@ -425,9 +417,7 @@ public struct BLEFlowEndpoint: Sendable {
     // MARK: Sending
 
     /// Send-buffer room left for data, in payload bytes.
-    public var freeSendBufferBytes: Int {
-        failure == nil ? configuration.sendBufferLimit - pendingBytes : 0
-    }
+    public var freeSendBufferBytes: Int { failure == nil ? configuration.sendBufferLimit - pendingBytes : 0 }
 
     /// Queues one data message. Returns false, queuing nothing, when the send buffer is full.
     @discardableResult
@@ -705,11 +695,8 @@ public struct BLEFlowEndpoint: Sendable {
     /// grant that travelled the other way than the negotiated mode fails the endpoint.
     private mutating func applyGrant(_ grant: BLECreditGrant, sealed: Bool) throws -> BLEFlowInbound? {
         if creditMode == .awaitingAuthentication {
-            if sealed {
-                heldSealedLimit = max(heldSealedLimit ?? 0, grant.limit)
-            } else {
-                heldPlaintextLimit = max(heldPlaintextLimit ?? 0, grant.limit)
-            }
+            if sealed { heldSealedLimit = max(heldSealedLimit ?? 0, grant.limit) }
+            else { heldPlaintextLimit = max(heldPlaintextLimit ?? 0, grant.limit) }
             return nil
         }
         guard creditMode == (sealed ? BLECreditMode.sealed : .plaintext) else {
@@ -772,10 +759,8 @@ public struct BLEFlowEndpoint: Sendable {
         guard outbox.queuedDataBytes == 0 else { return }
         let cost = UInt64(head.message.count)
         guard creditLimit - sentTotal >= cost else {
-            if !stalled {
-                stalled = true
-                creditStalls += 1
-            }
+            if !stalled { creditStalls += 1 }  // counted once per stall
+            stalled = true
             return
         }
         guard (try? outbox.enqueue(head.message, on: .data)) == true else { return }
