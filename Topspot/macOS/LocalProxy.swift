@@ -7,20 +7,54 @@ import PassthroughCore
 /// the real socket over cellular. Mirrors the inherited `LocalForwarder`, but over a
 /// Topspot mux instead of a `PhoneDevice`. Never listens beyond loopback.
 ///
+/// Traffic is counted where `Splice` reads it: uplink bytes when they are taken from an
+/// application's socket (bytes offered, before the mux or the link has carried them),
+/// downlink bytes when they arrive from the mux for an application. The counters are
+/// cumulative for the proxy's lifetime, never reset by `stop()`, and safe to read from any
+/// queue; `DemandMeter` turns them into rates.
+///
 /// Status: not yet compiled on an Apple SDK.
 final class LocalProxy {
     static let defaultPort: UInt16 = 17890
     static let gatewaySOCKSPort: UInt16 = 7890
 
+    /// A consistent snapshot of the proxy's traffic.
+    struct Counters: Equatable {
+        /// Bytes accepted from applications for sending.
+        var bytesUp: UInt64 = 0
+        /// Bytes delivered to applications from the mux.
+        var bytesDown: UInt64 = 0
+        /// Application connections currently spliced to mux streams.
+        var openConnections = 0
+        /// Application connections accepted since launch.
+        var acceptedConnections: UInt64 = 0
+    }
+
     let port: UInt16
-    private(set) var bytesUp: Int = 0
-    private(set) var bytesDown: Int = 0
+    private let countersLock = NSLock()
+    private var current = Counters()
     private var listener: NWListener?
     private var splices: [ObjectIdentifier: Splice] = [:]
     private let queue = DispatchQueue(label: "topspot.proxy")
     var mux: Mux?
 
     init(port: UInt16 = LocalProxy.defaultPort) { self.port = port }
+
+    /// Read from the main queue by the demand sampler; written on the proxy queue.
+    var counters: Counters {
+        countersLock.lock()
+        defer { countersLock.unlock() }
+        return current
+    }
+
+    var bytesUp: UInt64 { counters.bytesUp }
+    var bytesDown: UInt64 { counters.bytesDown }
+
+    private func updateCounters(_ change: (inout Counters) -> Void) {
+        countersLock.lock()
+        change(&current)
+        countersLock.unlock()
+    }
 
     func start() throws {
         guard listener == nil, let nwPort = NWEndpoint.Port(rawValue: port) else { return }
@@ -42,6 +76,7 @@ final class LocalProxy {
         queue.async { [self] in
             splices.values.forEach { $0.close() }
             splices.removeAll()
+            updateCounters { $0.openConnections = 0 }
         }
     }
 
@@ -52,12 +87,18 @@ final class LocalProxy {
         let remote = mux.open(port: Self.gatewaySOCKSPort)
         var key: ObjectIdentifier?
         let splice = Splice(client, remote, queue: queue, onBytes: { [weak self] up, count in
-            if up { self?.bytesUp += count } else { self?.bytesDown += count }
+            let bytes = UInt64(max(0, count))
+            self?.updateCounters { if up { $0.bytesUp &+= bytes } else { $0.bytesDown &+= bytes } }
         }, onClose: { [weak self] in
-            if let key { self?.splices[key] = nil }
+            guard let self, let key, self.splices.removeValue(forKey: key) != nil else { return }
+            self.updateCounters { $0.openConnections -= 1 }
         })
         key = ObjectIdentifier(splice)
         splices[key!] = splice
+        updateCounters {
+            $0.openConnections += 1
+            $0.acceptedConnections &+= 1
+        }
         splice.start()
     }
 }

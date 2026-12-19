@@ -17,6 +17,12 @@ import TopspotSecurity
 /// stream positions as the first record of the new link, the Mac resumes with them and
 /// answers with its own, and open streams continue (M1, D09).
 ///
+/// Demand (D03, D13): while a session runs, a one-second main-queue timer reads the proxy's
+/// cumulative byte counters and, while BLE data is open, the BLE flow controller's queue and
+/// the sealed-byte backlog. `DemandMeter` turns them into samples for the driver's
+/// `TransportCoordinator`, which may propose BLE ↔ peer Wi-Fi over BLE control in Auto.
+/// Status, proposals, decisions and queue episodes go to the trace.
+///
 /// Status: not yet compiled on an Apple SDK.
 final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdapter, WakeScheduler {
     @Published private(set) var status: SessionStatus = .stopped
@@ -27,6 +33,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     @Published private(set) var pairingMessage: String?
     @Published private(set) var keepAwakeNote: String?
     @Published var keepAwakeEnabled = false { didSet { applyKeepAwake() } }
+    @Published private(set) var traffic = TrafficSummary()
     private(set) var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
     private let keepAwake = KeepAwake()
 
@@ -48,17 +55,40 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var pairing: (initiator: PairingInitiator, confirmation: PairingConfirmation?)?
     private var pairingMode = false
 
+    // Demand sampling (main queue only).
+    private static let sampleInterval: TimeInterval = 1
+    /// Queued BLE data this old behind a credit stall means the iPhone is not reading:
+    /// BLE is not a healthy place to move light traffic to.
+    private static let bluetoothStallLimit: TimeInterval = 2
+    /// While data stays queued, a queue entry is traced at most this often.
+    private static let queueTraceInterval: TimeInterval = 10
+    private var meter = DemandMeter(configuration: DemandMeterConfiguration(interval: ClientController.sampleInterval))
+    private var sampler: DispatchSourceTimer?
+    private var sessionBaseline = LocalProxy.Counters()
+    private var onlineSince: TimeInterval?
+    private var lastQueueTraceAt: TimeInterval?
+
     init(store: DeviceStore = KeychainDeviceStore(service: (Bundle.main.bundleIdentifier ?? "topspot") + ".keys")) {
         self.store = store
         identity = (try? store.identity()) ?? DeviceIdentity()
         let peers = (try? store.pairedPeers()) ?? []
         pairedPhones = Array(peers).sorted { $0.raw < $1.raw }
         selectedPhone = pairedPhones.first
-        let machine = SessionMachine(pairedPeers: peers, localTransports: [.bluetooth, .peerWiFi, .usb])
-        driver = SessionDriver(machine: machine, control: self, data: self, scheduler: self,
-                               clock: { ProcessInfo.processInfo.systemUptime })
-        driver.onStatus = { [weak self] in self?.statusChanged($0) }
+        driver = makeDriver(pairedPeers: peers)
         wireCentral()
+    }
+
+    /// A driver whose events and demand samples go through `TransportCoordinator`.
+    private func makeDriver(pairedPeers: Set<PeerID>) -> SessionDriver<SystemRandomSource> {
+        let machine = SessionMachine(pairedPeers: pairedPeers, localTransports: [.bluetooth, .peerWiFi, .usb])
+        let driver = SessionDriver(machine: machine, policy: TransportPolicy(), random: SystemRandomSource(),
+                                   control: self, data: self, scheduler: self,
+                                   clock: { ProcessInfo.processInfo.systemUptime })
+        driver.onStatus = { [weak self] in self?.statusChanged($0) }
+        driver.onTrace = { [weak self] event in
+            self?.trace.record(event, now: ProcessInfo.processInfo.systemUptime)
+        }
+        return driver
     }
 
     // MARK: User actions
@@ -66,10 +96,12 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     func connect() {
         guard let phone = selectedPhone else { return }
         driver.post(.userConnect(phone))
+        startSampling()  // after the session starts; a refused connect stops it at once
     }
 
     func disconnect() {
         driver.post(.userDisconnect)
+        stopSampling()
         retireMux()
         proxy.stop()
         keepAwake.release()
@@ -80,9 +112,90 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     func exportTrace() -> String { trace.exportJSONLines() }
 
     private func statusChanged(_ newStatus: SessionStatus) {
+        let now = ProcessInfo.processInfo.systemUptime
         status = newStatus
-        trace.record(status: newStatus, now: ProcessInfo.processInfo.systemUptime)
+        trace.record(status: newStatus, now: now)
+        if newStatus.hasInternet, sampler != nil, onlineSince == nil {
+            onlineSince = now
+            traffic.connectedFor = 0
+        }
         applyKeepAwake()
+    }
+
+    // MARK: Demand sampling
+
+    private func startSampling() {
+        stopSampling()
+        sessionBaseline = proxy.counters
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + Self.sampleInterval, repeating: Self.sampleInterval,
+                       leeway: .milliseconds(50))
+        timer.setEventHandler { [weak self] in self?.sampleDemand() }
+        sampler = timer
+        timer.resume()
+        sampleDemand()  // the meter's baseline
+    }
+
+    private func stopSampling() {
+        sampler?.cancel()
+        sampler = nil
+        meter.reset()
+        onlineSince = nil
+        lastQueueTraceAt = nil
+        traffic = TrafficSummary()
+    }
+
+    /// One reading every interval. Offered bytes come from the proxy; the queue is what BLE
+    /// has not yet sent (flow controller plus sealed backlog). Peer Wi-Fi's socket buffers are
+    /// not visible here, so its queue reads as empty.
+    private func sampleDemand() {
+        guard sampler != nil else { return }
+        guard driver.machine.isStarted else {
+            stopSampling()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let counters = proxy.counters
+        var queued = 0
+        var oldest: TimeInterval = 0
+        var bluetoothHealthy = driver.machine.controlUp
+        if bleData != nil {
+            let flow = central.flowMetrics
+            queued = flow.queuedDataBytes + bluetoothBacklog.reduce(0) { $0 + $1.count }
+            oldest = flow.oldestQueuedAge
+            if flow.isCreditStalled && flow.oldestQueuedAge >= Self.bluetoothStallLimit { bluetoothHealthy = false }
+        }
+
+        if counters.bytesUp < sessionBaseline.bytesUp || counters.bytesDown < sessionBaseline.bytesDown {
+            sessionBaseline = LocalProxy.Counters()  // the proxy's counters restarted
+        }
+        traffic.sessionBytesUp = counters.bytesUp - sessionBaseline.bytesUp
+        traffic.sessionBytesDown = counters.bytesDown - sessionBaseline.bytesDown
+        traffic.openConnections = counters.openConnections
+        traffic.connectedFor = onlineSince.map { now - $0 }
+        traffic.activeTransport = driver.machine.active
+
+        let reading = DemandReading(time: now, bytesFromApps: counters.bytesUp, bytesForApps: counters.bytesDown,
+                                    queuedBytes: queued, oldestQueuedAge: oldest)
+        guard let measurement = meter.record(reading) else { return }
+        traffic.uplinkBytesPerSecond = measurement.uplinkBytesPerSecond
+        traffic.downlinkBytesPerSecond = measurement.downlinkBytesPerSecond
+        traceQueue(measurement, now: now)
+        driver.observe(measurement.sample, bluetoothDataHealthy: bluetoothHealthy)
+    }
+
+    /// Queue episodes, not every sample: when data starts waiting, every
+    /// `queueTraceInterval` while it waits, and once when it drains.
+    private func traceQueue(_ measurement: DemandMeasurement, now: TimeInterval) {
+        let bytes = measurement.sample.queuedBytes
+        if bytes > 0 {
+            if let last = lastQueueTraceAt, now - last < Self.queueTraceInterval { return }
+            lastQueueTraceAt = now
+            trace.record(.queue(bytes: bytes, oldestAge: measurement.oldestQueuedAge), now: now)
+        } else if lastQueueTraceAt != nil {
+            lastQueueTraceAt = nil
+            trace.record(.queue(bytes: 0, oldestAge: 0), now: now)
+        }
     }
 
     private func applyKeepAwake() {
@@ -99,6 +212,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// Starts pairing with a nearby iPhone that has its pairing window open.
     func startPairing() {
         driver.post(.userDisconnect)
+        stopSampling()
         pairingMode = true
         pairingMessage = "Open Topspot on your iPhone and tap Pair a Mac."
         central.startScanning()
@@ -443,11 +557,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
                 let peer = DeviceIdentity.peerID(for: remoteStatic)
                 if !pairedPhones.contains(peer) { pairedPhones.append(peer) }
                 selectedPhone = peer
-                driver = SessionDriver(machine: SessionMachine(pairedPeers: Set(pairedPhones),
-                                                               localTransports: [.bluetooth, .peerWiFi, .usb]),
-                                       control: self, data: self, scheduler: self,
-                                       clock: { ProcessInfo.processInfo.systemUptime })
-                driver.onStatus = { [weak self] in self?.statusChanged($0) }
+                driver = makeDriver(pairedPeers: Set(pairedPhones))
                 endPairing("Paired.")
             case .abort:
                 _ = try? central.send(PairingMessage.abort.encoded(), on: .control)
@@ -464,4 +574,17 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         central.disconnect()
         gatewayDevice = nil
     }
+}
+
+/// What the menu shows about traffic. Rates are offered demand per direction over the last
+/// sample window; session bytes count from Connect; duration from the first moment the
+/// session had Internet.
+struct TrafficSummary: Equatable {
+    var uplinkBytesPerSecond: Double = 0
+    var downlinkBytesPerSecond: Double = 0
+    var sessionBytesUp: UInt64 = 0
+    var sessionBytesDown: UInt64 = 0
+    var openConnections = 0
+    var connectedFor: TimeInterval?
+    var activeTransport: TransportKind?
 }

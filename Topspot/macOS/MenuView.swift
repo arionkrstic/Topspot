@@ -1,7 +1,8 @@
 import SwiftUI
 import TopspotCore
 
-/// The menu bar panel. Status comes only from the session state.
+/// The menu bar panel. Status comes only from the session state; traffic figures come from
+/// the controller's one-second demand samples.
 /// Status: not yet compiled on an Apple SDK.
 struct MenuView: View {
     @ObservedObject var client: ClientController
@@ -14,6 +15,10 @@ struct MenuView: View {
                 if let detail = presentation.detail {
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
                 }
+            }
+
+            if client.status != .stopped {
+                TrafficView(traffic: client.traffic)
             }
 
             if let code = client.pairingCode {
@@ -69,5 +74,46 @@ struct MenuView: View {
         }
         .padding(14)
         .frame(width: 300)
+    }
+}
+
+/// Upload and download rates (bytes applications offered per second), bytes this session and
+/// how long it has had Internet. Status: not yet compiled on an Apple SDK.
+struct TrafficView: View {
+    let traffic: TrafficSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 12) {
+                Label(Self.rate(traffic.uplinkBytesPerSecond), systemImage: "arrow.up")
+                Label(Self.rate(traffic.downlinkBytesPerSecond), systemImage: "arrow.down")
+            }
+            .font(.system(.callout, design: .monospaced))
+            Text(sessionLine).font(.caption).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var sessionLine: String {
+        var parts = ["This session: " + Self.bytes(traffic.sessionBytesUp) + " up, "
+                     + Self.bytes(traffic.sessionBytesDown) + " down"]
+        if let duration = traffic.connectedFor { parts.append("connected " + Self.duration(duration)) }
+        return parts.joined(separator: " · ")
+    }
+
+    static func bytes(_ count: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: count), countStyle: .decimal)
+    }
+
+    static func rate(_ bytesPerSecond: Double) -> String {
+        guard bytesPerSecond.isFinite, bytesPerSecond > 0, bytesPerSecond < 1e18 else { return "0 B/s" }
+        return bytes(UInt64(bytesPerSecond.rounded())) + "/s"
+    }
+
+    /// h:mm:ss, or m:ss under an hour.
+    static func duration(_ seconds: TimeInterval) -> String {
+        let total = Int(max(0, seconds.isFinite ? seconds : 0))
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 }
