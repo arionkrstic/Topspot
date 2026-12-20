@@ -863,3 +863,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Five deterministic incoming callback fixtures pass against production queue logic with synthetic adapters.
 - Blockers: No claim that a rejected socket never exchanged handshake bytes or that a physical peer is stable.
 - Next: Use the controlled peer replay matrix after Apple eligibility; revert this commit to roll back.
+
+## 2026-12-19 · R1.1 · Routing safety · feature/topspot-overnight-reliability · active
+- Work: Do not report routing off when helper cleanup is unverified.
+- Evidence: Seven scoped Swift policy checks and four static build wiring guards passed.
+- Blockers: Real process death, kernel route cleanup, and rollback remain unverified; routing is inactive.
+- Next: Keep disabled and document independent cleanup observation before any attended trial. Revert this commit to roll back.

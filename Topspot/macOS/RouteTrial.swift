@@ -26,8 +26,11 @@ private final class TrialMetrics: NSObject, URLSessionTaskDelegate, @unchecked S
 
 /// Trial is deliberately nonpersistent. A fresh confirmation is required every time.
 final class RouteTrial: ObservableObject {
-    @Published private(set) var message = "System routing off"
+    @Published private(set) var message = "No system routing trial started"
     @Published private(set) var running = false
+    @Published private(set) var removing = false
+    private var footprint = RoutingTrialFootprint.untouched
+    var allowsNewTrial: Bool { !removing && footprint.allowsNewTrial }
     private var token = UUID()
     private var connection: NSXPCConnection?
     private var check: URLSessionDataTask?
@@ -46,29 +49,35 @@ final class RouteTrial: ObservableObject {
     }
     func update(_ available: Bool) {
         ready = available
-        if !available && running { stop("Relay lost. Routing stopped.") }
+        if !available && running { stop("Relay lost.") }
     }
     private var conflict: Bool {
         guard let proxy = SCDynamicStoreCopyProxies(nil) as? [String: Any] else { return true }
         return ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"]
             .contains { (proxy[$0] as? NSNumber)?.boolValue == true }
     }
-    func stop(_ reason: String = "System routing off") {
-        token = UUID(); running = false; message = reason
+    func stop(_ reason: String? = nil) {
+        footprint.stopRequested()
+        token = UUID(); running = false
+        message = footprint.status(reason ?? (footprint.allowsNewTrial ? "No system routing trial active" : "Stop requested."))
         check?.cancel(); check = nil
         (connection?.remoteObjectProxy as? RouteIPC)?.stop()
         connection?.invalidate(); connection = nil
     }
     #if TOPSPOT_ROUTING_TRIAL
     func remove() {
+        guard !removing else { return }
         stop()
+        removing = true
         let daemon = service
         Task { @MainActor in
-            do { try await daemon.unregister(); self.message = "Helper unregistered" }
-            catch { self.message = "Check Login Items for helper status." }
+            defer { self.removing = false }
+            do { try await daemon.unregister(); self.message = self.footprint.status("Helper unregistered.") }
+            catch { self.message = self.footprint.status("Check Login Items for helper status.") }
         }
     }
     func start() {
+        guard allowsNewTrial else { return }
         guard !running, ready, !conflict else { message = "Check relay and existing proxies first."; return }
         running = true; message = "Checking relay before routing…"
         let id = UUID(); token = id
@@ -95,7 +104,7 @@ final class RouteTrial: ObservableObject {
                 guard let self, self.current(id) else { return }
                 guard RoutingLease.permits(consent: self.running, ready: self.ready, healthy: ok, conflict: self.conflict,
                                            probeAge: probeStarted.duration(to: .now))
-                else { self.stop("Health check failed. Routing stopped."); return }
+                else { self.stop("Relay health check failed."); return }
                 if preflight {
                     #if TOPSPOT_ROUTING_TRIAL
                     // Do not register a persistent Login Item until this session's
@@ -123,7 +132,7 @@ final class RouteTrial: ObservableObject {
         let failed = { [weak self] in
             DispatchQueue.main.async {
                 guard let self, self.current(id) else { return }
-                self.stop("Trial ended. System routing off.")
+                self.stop("Trial no longer verified.")
             }
         }
         if first {
@@ -146,7 +155,12 @@ final class RouteTrial: ObservableObject {
                 }
             }
         }
-        if first { helper.begin(ack) } else { helper.pulse(ack) }
+        if first {
+            guard footprint.beginMayReachHelper() else { failed(); return }
+            helper.begin(ack)
+        } else {
+            helper.pulse(ack)
+        }
     }
 }
 
@@ -157,19 +171,19 @@ struct RouteControls: View {
     var body: some View {
         VStack(alignment: .leading) {
             Text(trial.message).font(.subheadline)
-            if !trial.running && available {
-                Text("Only apps using SOCKS5 at 127.0.0.1:17890 use this relay. Leave Wi-Fi proxy settings off.")
+            if !trial.running && trial.allowsNewTrial && available {
+                Text("Apps can use the local SOCKS5 relay at 127.0.0.1:17890. Leave Wi-Fi proxy settings off.")
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
             }
             #if TOPSPOT_ROUTING_TRIAL
             if trial.running { Button("Stop routing now") { trial.stop() } }
             else {
-                Button("Test system routing…") { confirm = true }.disabled(!available)
+                Button("Test system routing…") { confirm = true }.disabled(!available || !trial.allowsNewTrial)
                     .confirmationDialog("Register a privileged helper and temporarily route IPv4, IPv6 and DNS through your phone? This may interrupt Internet access. Checks contact example.org and use cellular data. Stop here or disconnect; automatic stop after 60 seconds.", isPresented: $confirm, titleVisibility: .visible) {
                         Button("Start 60-second trial") { trial.start() }
                         Button("Cancel", role: .cancel) {}
                     }
-                Button("Unregister routing helper") { trial.remove() }
+                Button("Unregister routing helper") { trial.remove() }.disabled(trial.removing)
             }
             #endif
         }

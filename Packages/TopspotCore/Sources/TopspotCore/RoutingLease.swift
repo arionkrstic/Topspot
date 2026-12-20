@@ -38,6 +38,28 @@ public struct RoutingLease: Sendable {
     }
 }
 
+/// What this app instance knows about the trial, not a claim about the OS.
+public enum RoutingTrialFootprint: Sendable {
+    case untouched, beginSent, cleanupUnverified
+
+    public var allowsNewTrial: Bool { self == .untouched }
+
+    /// Record before sending IPC: a lost begin reply does not prove nothing happened.
+    public mutating func beginMayReachHelper() -> Bool {
+        guard allowsNewTrial else { return false }
+        self = .beginSent
+        return true
+    }
+
+    public mutating func stopRequested() {
+        if self == .beginSent { self = .cleanupUnverified }
+    }
+
+    public func status(_ text: String) -> String {
+        self == .cleanupUnverified ? text + " Network cleanup hasn’t been verified." : text
+    }
+}
+
 /// Kernel-owned interface only. Never edit Wi-Fi, replace a default, delete another
 /// route or install a reject route that could survive a process exit.
 public struct TunnelPlan: Sendable {

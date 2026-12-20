@@ -41,6 +41,13 @@ class OvernightL5TrialGates(unittest.TestCase):
         self.assertIn("preflight: true", start)
         self.assertNotIn(".register()", start)
 
+    def test_no_unverified_cleanup_success_after_helper_begin(self):
+        trial = config(self.app, enabled=True)
+        for presumed_success in ("Trial ended. System routing off.", "Health check failed. Routing stopped.",
+                                 "Relay lost. Routing stopped."):
+            self.assertNotIn(presumed_success, trial)
+        self.assertLess(trial.index("footprint.beginMayReachHelper()"), trial.index("helper.begin(ack)"))
+
     def test_independent_watchdog_uses_same_ceiling_before_arming(self):
         helper = config((ROOT / "Topspot/RoutingHelper/main.swift").read_text(), enabled=True)
         self.assertIn("private let origin = ContinuousClock.now", helper)
