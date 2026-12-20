@@ -917,3 +917,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Actual-size vector comparison selected the curved mark; six glyph sizes pass the clearance fixture.
 - Blockers: Vector design artifact, not an ActivityKit screenshot or device animation.
 - Next: Inspect real Lock Screen and Dynamic Island layouts with one live refresh when authorized; revert this patch to roll back.
+
+## 2026-12-19 · W1.1 · Verification · feature/topspot-overnight-reliability · active
+- Work: Align the first attended relay procedure with distinct relay and Internet states.
+- Evidence: Procedure and blank template now differentiate BLE fallback, greeting failure and matched cellular evidence. No device used.
+- Blockers: Signed test and routing approval are separate; ordinary browsing remains unverified.
+- Next: Start with one same-build awake Mac-to-iPhone controlled HTTPS object through explicit SOCKS and stop if the greeting fails.

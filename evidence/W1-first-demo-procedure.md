@@ -18,10 +18,12 @@ Nothing below has been run. It is the exact procedure for the first Topspot demo
 
 ## Steps and pass criteria
 
+Start with one foreground controlled proxy transfer. Do not register or start the routing helper or add a system SOCKS setting. If the fixed loopback proxy accepts the socket but never completes SOCKS negotiation, stop there; check listener → mux OPEN → gateway greeting → client reply before testing DNS or cellular egress. Keep disconnect and proxy refusal as the recovery observation; this preflight does not prove system routing or restore-after-crash.
+
 | # | Action | Pass |
 |---|---|---|
 | 1 | iPhone: Start, then Pair a Mac. Mac: Pair an iPhone…, then Codes match on both. | Same six-digit code on both screens. Confirm on both. Both list the other as paired. |
-| 2 | Mac: Connect with mode Auto. | Menu passes Looking → Verifying → Bluetooth connected (No Internet yet) → Connecting → Connected using peer-to-peer Wi-Fi. |
+| 2 | Mac: Connect with mode Auto. | Menu reaches Relay ready and names the actual transport, with Internet not verified until the separate controlled probe. A BLE fallback is not a peer Wi-Fi pass. |
 | 3 | Mac: run the [controlled HTTPS probe](#controlled-https-probe) with the known digest. | Probe exits 0: an HTTP 200 response with the expected nonempty object arrived via the Mac’s loopback proxy. |
 | 4 | Check the [active peer route](#active-peer-route) during step 3. | Require both `pathAccepted` (`peerToPeer for peerWiFi`) before `dataLinkReady` on the iPhone with no intervening loss/fallback, and a unique, active Topspot TCP flow on a peer interface delivering the controlled transfer to the Mac. |
 | 5 | Check [carrier egress](#carrier-egress) for the same request. | The controlled TLS origin received that request from a source independently distinguishable as carrier egress, and iPhone cellular accounting for Topspot corroborates it. No raw source addresses in the result. |

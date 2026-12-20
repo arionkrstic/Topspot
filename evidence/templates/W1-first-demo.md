@@ -57,7 +57,7 @@ Pass criteria are copied from the procedure as of 2026-12-19. If the procedure h
 | # | Action | Pass criterion (copied) | Observed | Pass / fail / unknown / not run |
 |---|---|---|---|---|
 | 1 | iPhone: Start, then Pair a Mac. Mac: Pair an iPhone…, then Codes match on both. | Same six-digit code on both screens. Confirm on both. Both list the other as paired. | (do not write the code) | |
-| 2 | Mac: Connect with mode Auto. | Menu passes Looking → Verifying → Bluetooth connected (No Internet yet) → Connecting → Connected using peer-to-peer Wi-Fi. | states seen, in order: | |
+| 2 | Mac: Connect with mode Auto. | Menu reaches Relay ready and names the actual transport, with Internet not verified until the separate controlled probe. A BLE fallback is not a peer Wi-Fi pass. | states seen, in order: | |
 | 3 | Mac: run the procedure’s controlled HTTPS probe. | Probe exits 0 with HTTP 200 and an independently known object digest match. | size, time, digest match yes/no (no host, no URL) | |
 | 4 | Corroborate the active peer route during step 3. | Ordered `pathAccepted` then `dataLinkReady` for `peerWiFi`, no intervening loss/fallback; independently matched active Topspot TCP socket on peer Wi-Fi. | events yes/no/unknown; socket match yes/no/unknown; interface class AWDL/LLW/infrastructure/other/unknown (no endpoints or PIDs) | |
 | 5 | Corroborate carrier egress for the same request. | Direct TLS origin peer classified as distinct carrier egress and iPhone Topspot cellular accounting supports the same request. | origin matched uniquely yes/no/unknown; exit carrier/fixed/other/unknown; per-app delta consistent/ambiguous/unavailable (no address, prefix, carrier or request marker) | |
