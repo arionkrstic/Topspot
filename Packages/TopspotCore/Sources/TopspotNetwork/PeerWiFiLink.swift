@@ -677,7 +677,7 @@ public final class PeerWiFiDialer {
     private var interfaces: [String: NWInterface] = [:]
     private var prohibited: [NWInterface] = []
     private let pending: PendingLinks<Target>
-    private var wakeup: DispatchWorkItem?
+    private var wakeup: (until: TimeInterval, work: DispatchWorkItem)?
     private var generation = 0
 
     public init(queue: DispatchQueue, clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -704,7 +704,7 @@ public final class PeerWiFiDialer {
 
     public func stop() {
         generation &+= 1
-        wakeup?.cancel()
+        wakeup?.work.cancel()
         wakeup = nil
         stopBrowsing()
         pending.cancelAll()
@@ -754,8 +754,6 @@ public final class PeerWiFiDialer {
     }
 
     private func evaluate() {
-        wakeup?.cancel()
-        wakeup = nil
         while let decision = candidates?.next(now: clock()) {
             switch decision {
             case .dial(let target):
@@ -815,12 +813,17 @@ public final class PeerWiFiDialer {
     }
 
     private func schedule(at time: TimeInterval) {
+        // Bonjour can deliver many equivalent snapshots before any timeout or retry.
+        // Keep the queued wake if its absolute deadline hasn't moved.
+        guard wakeup?.until != time else { return }
+        wakeup?.work.cancel()
         let current = generation
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.generation == current else { return }
+            guard let self, self.generation == current, self.wakeup?.until == time else { return }
+            self.wakeup = nil
             self.evaluate()
         }
-        wakeup = item
+        wakeup = (time, item)
         queue.asyncAfter(deadline: .now() + max(0, time - clock()), execute: item)
     }
 }

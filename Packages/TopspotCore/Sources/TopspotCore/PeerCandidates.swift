@@ -240,7 +240,8 @@ public struct PeerCandidates<ID: Hashable> {
         if now >= deadlineTime { return finish(.exhausted(.deadline)) }
         let flying = entries.values.lazy.filter { $0.inFlightSince != nil }.count
         if discoveryEnded, flying == 0 { return finish(.exhausted(.discoveryUnavailable)) }
-        if !discoveryEnded, flying < configuration.maximumConcurrent, attemptsMade < configuration.maximumAttempts,
+        let canStart = !discoveryEnded && flying < configuration.maximumConcurrent && attemptsMade < configuration.maximumAttempts
+        if canStart,
            var pick = entries.values.filter({ isEligible($0, now: now) }).min(by: Self.precedes) {
             (pick.inFlightSince, pick.attempts, pick.retryAt) = (now, pick.attempts + 1, nil)
             entries[pick.id] = pick
@@ -251,7 +252,9 @@ public struct PeerCandidates<ID: Hashable> {
         var wake = deadlineTime
         for entry in entries.values {
             if let since = entry.inFlightSince { wake = min(wake, since + configuration.attemptTimeout) }
-            if let retryAt = entry.retryAt, retryAt > now, entry.advertised { wake = min(wake, retryAt) }
+            // A busy or spent dialer cannot act on a retry timer. Completion and
+            // timeout already evaluate again when a slot actually opens.
+            if canStart, let retryAt = entry.retryAt, retryAt > now, entry.advertised { wake = min(wake, retryAt) }
         }
         return .wait(until: wake)
     }

@@ -9,7 +9,13 @@ struct DispatchTime: Comparable {
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.value < rhs.value }
 }
 
-final class DispatchQueue {
+public final class DispatchQueue {
+    var totalScheduled = 0
+    var work: [(DispatchTime, DispatchWorkItem)] = []
+    func asyncAfter(deadline: DispatchTime, execute: DispatchWorkItem) {
+        totalScheduled += 1
+        work.append((deadline, execute))
+    }
     var timers: [(DispatchTime, () -> Void)] = []
     func asyncAfter(deadline: DispatchTime, execute: @escaping () -> Void) {
         timers.append((deadline, execute))
@@ -19,13 +25,54 @@ final class DispatchQueue {
         let due = timers.filter { $0.0 <= .now() }
         timers.removeAll { $0.0 <= .now() }
         for (_, run) in due { run() }
+        let ready = work.filter { $0.0 <= .now() }
+        work.removeAll { $0.0 <= .now() }
+        for (_, item) in ready { item.perform() }
     }
 }
 
 struct NWError: Error {}
 enum DataLinkError: Error { case readyTimedOut }
 
-final class SecureConnection {
+// Inert Bonjour and socket shells: these only deliver the same event shapes
+// to the production dialer. They never create a radio connection or authorize a path.
+struct NWInterface: Hashable { let name: String }
+struct NWEndpoint: Hashable { let name: String }
+struct NWConnection { let to: NWEndpoint; let using: Bool }
+public struct SecureStreamSession {}
+enum PeerDiscoveryTag { static func tag(sessionHash: Data) -> String { "fixture" } }
+enum NonPeerInterfaces {
+    static func read(queue: DispatchQueue, completion: ([NWInterface]) -> Void) { completion([]) }
+}
+enum TopspotBonjour {
+    static let serviceType = "_fixture._tcp", tagKey = "tag"
+    static func parameters(prohibiting: [NWInterface], requiring: NWInterface? = nil) -> Bool { true }
+}
+final class NWBrowser {
+    enum Descriptor { case bonjourWithTXTRecord(type: String, domain: String?) }
+    enum Meta: Hashable { case bonjour([String: String]); case none }
+    enum State { case failed(NWError); case waiting }
+    struct Result: Hashable { let endpoint: NWEndpoint; let interfaces: [NWInterface]; let metadata: Meta }
+    static weak var current: NWBrowser?
+    var browseResultsChangedHandler: ((Set<Result>, Set<Result>) -> Void)?
+    var stateUpdateHandler: ((State) -> Void)?
+    init(for descriptor: Descriptor, using: Bool) {}
+    func start(queue: DispatchQueue) { Self.current = self }
+    func cancel() {}
+    func show(_ ids: String...) {
+        let results = ids.map { Result(endpoint: .init(name: $0), interfaces: [.init(name: "awdl0")],
+                                      metadata: .bonjour(["tag": "fixture"])) }
+        browseResultsChangedHandler?(Set(results), [])
+    }
+}
+public final class SecureConnection {
+    static var opened: [String] = []
+    static weak var last: SecureConnection?
+    init() {}
+    init(connection: NWConnection, session: SecureStreamSession, queue: DispatchQueue) {
+        Self.opened.append(connection.to.name)
+        Self.last = self
+    }
     var onEvent: ((PeerWiFiLinkEvent) -> Void)?
     var cancellations = 0
     func start() {}
@@ -125,10 +172,55 @@ private func testNoPendingTimeoutForDialer() {
     expect(events == ["ready"] && queue.timers.isEmpty, "dialer retains its separate candidate budget")
 }
 
+private func testDiscoveryWakeCoalescing() {
+    DispatchTime.seconds = 0
+    let queue = DispatchQueue()
+    let dialer = PeerWiFiDialer(queue: queue, clock: { DispatchTime.seconds })
+    var exhausted = 0
+    dialer.onExhausted = { _ in exhausted += 1 }
+    SecureConnection.opened = []
+    dialer.start(sessionHash: Data(), configuration: .init(maximumConcurrent: 1)) { SecureStreamSession() }
+    guard let browser = NWBrowser.current else { return expect(false, "browser did not start") }
+    for _ in 0..<1000 { browser.show() }
+    expect(queue.totalScheduled == 1, "unchanged discovery snapshots should retain just one deadline")
+    print("Timer submissions after one start and 1000 duplicate snapshots: \(queue.totalScheduled)")
+    browser.show("first")
+    expect(SecureConnection.opened == ["first"], "first advertisement dials through the adapter")
+    expect(queue.totalScheduled == 2, "dial timeout replaces the discovery deadline")
+    DispatchTime.seconds = 1
+    SecureConnection.last?.emit(.closed(nil))
+    DispatchTime.seconds = 1.25
+    browser.show("first", "second")
+    expect(SecureConnection.opened == ["first", "second"], "untried target takes the open slot")
+    expect(queue.work.last?.0.value == 7.25, "no wake for first's retry while second owns the only slot")
+    DispatchTime.seconds = 1.75
+    SecureConnection.last?.emit(.closed(nil))
+    expect(queue.work.last?.0.value == 2, "early slot release restores the first retry deadline")
+    DispatchTime.seconds = 2
+    queue.drain()
+    expect(SecureConnection.opened == ["first", "second", "first"], "retry runs once at its original deadline")
+    dialer.stop()
+    DispatchTime.seconds = 99
+    queue.drain()
+    expect(exhausted == 0 && SecureConnection.opened.count == 3, "stop cancels every future effect")
+}
+
+private func testSpentBudgetDoesNotWakeForRetries() {
+    var search = PeerCandidates<Int>(configuration: .init(maximumAttempts: 2), startedAt: 0)
+    search.update([1, 2].map { PeerAdvertisement(id: $0, interfaceName: "awdl0") }, now: 0)
+    expect(search.next(now: 0) == .dial(1) && search.next(now: 0) == .dial(2), "both attempts start")
+    search.failed(1, .connectionFailed, now: 1)
+    expect(search.next(now: 1) == .wait(until: 6), "spent budget can only wake for a live attempt or deadline")
+    expect(search.next(now: 6) == .abandon(2) && search.next(now: 6) == .exhausted(.attempts),
+           "normal timeout and budget exhaustion remain unchanged")
+}
+
+testDiscoveryWakeCoalescing()
+testSpentBudgetDoesNotWakeForRetries()
 testLateReady(at: 106)
 testLateReady(at: 106.125)
 testTimelyReadyAndKeyReuse()
 testTimerFirst()
 testNoPendingTimeoutForDialer()
-print("5 pending-link scenarios; \(failures) failed assertions")
+print("7 peer timer and pending-link scenarios; \(failures) failed assertions")
 exit(failures == 0 ? 0 : 1)

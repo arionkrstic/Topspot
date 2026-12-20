@@ -1055,3 +1055,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Four regression tests exercise the real driver and coordinator; the combined 793-test portable suite passed.
 - Blockers: No field power or handoff measurement; thresholds and retry budget are unchanged.
 - Next: Check a real wake only after W1, or revert this commit for previous behavior.
+
+## 2026-12-20 · W1.2 · Peer review · feature/topspot-overnight-reliability · done
+- Work: Avoid redundant peer discovery timer submissions while preserving eligibility and setup deadlines.
+- Evidence: The shipping dialer under an inert event harness submitted one timer instead of 1001 for 1000 duplicate snapshots; all seven scenarios passed.
+- Blockers: No RF or device energy measurement.
+- Next: Observe the physical peer path only after W1; revert this commit for the previous scheduling behavior.
