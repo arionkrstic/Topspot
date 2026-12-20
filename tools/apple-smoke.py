@@ -51,7 +51,7 @@ def plist(path):
     try:
         with path.open("rb") as stream:
             return plistlib.load(stream)
-    except (OSError, ValueError, ExpatError) as exc:
+    except (OSError, ValueError, plistlib.InvalidFileException, ExpatError) as exc:
         raise CheckFailed("missing or unreadable " + path.name) from exc
 
 

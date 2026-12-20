@@ -1037,3 +1037,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: 17 packaging and six inert-helper fixtures passed; previous behavior could run later SDKs after a global preflight failure.
 - Blockers: Physical and native Apple verification are separate.
 - Next: Run the unsigned three-SDK smoke; revert this commit to undo the tooling and documentation change.
+
+## 2026-12-20 · W1.1 · Mac relay review · feature/topspot-overnight-reliability · done
+- Work: Close both relay directions when the final write fails.
+- Evidence: New default loopback regression failed on the old splice; 12 groups passed after the fix, plus 389121 exact bytes each direction through confined CONNECT.
+- Blockers: Apple network callbacks and device behavior remain untested.
+- Next: Run the Mac-only confined roundtrip and foreground W1 transfer; revert this commit to restore the previous half-close behavior.
+
+## 2026-12-20 · N1.1 · Build review · feature/topspot-overnight-reliability · done
+- Work: Make the packaging fixtures independent of the caller’s Xcode configuration.
+- Evidence: All 17 packaging fixtures passed with a synthetic global override set in the caller; existing unreadable plist handling remains explicit.
+- Blockers: Native SDK compile not performed by this fixture.
+- Next: Run the unchanged unsigned smoke command from a clean device-test checkout.

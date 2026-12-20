@@ -143,6 +143,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · N1.1 — Make the packaging fixtures independent of the caller’s Xcode configuration.
+
+- 2026-12-20 · W1.1 — Close both relay directions when the final write fails.
+
 - 2026-12-20 · N1.1 — Reject global Xcode overrides before any smoke build and report malformed product plists per target.
 
 - 2026-12-20 · Q1.6 — Opened a second review of the overnight relay, gateway, transport, build, routing and Activity changes.

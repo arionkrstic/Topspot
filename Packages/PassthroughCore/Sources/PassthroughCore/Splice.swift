@@ -1,3 +1,4 @@
+// Modified by Topspot: terminate both directions if forwarding EOF fails.
 import Foundation
 
 /// Joins two byte streams: whatever one receives the other sends, half-closes
@@ -71,9 +72,11 @@ public final class Splice: @unchecked Sendable {
     /// Counts once the end-of-stream has actually gone out: data still queued
     /// behind flow control would be lost if both streams were torn down sooner.
     private func halfClose(_ sink: ByteStream) {
-        sink.send(nil, isComplete: true) { [weak self] _ in
+        sink.send(nil, isComplete: true) { [weak self] sendError in
             guard let self else { return }
             self.queue.async {
+                guard !self.closed else { return }
+                if sendError != nil { self.close(); return }
                 self.halfClosures += 1
                 if self.endTogether || self.halfClosures >= 2 { self.close() }
             }

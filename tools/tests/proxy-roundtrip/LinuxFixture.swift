@@ -37,10 +37,11 @@ final class Peer: ByteStream, @unchecked Sendable {
                     }
                 }
             } else if frame.kind == .data,
-                      mode == "one" || mode == "healthy" || mode == "preconnect" || (mode == "budget" && (frame.stream == 1 || frame.stream >= 9)) {
+                      mode == "one" || mode == "healthy" || mode == "final-write" || mode == "preconnect" || (mode == "budget" && (frame.stream == 1 || frame.stream >= 9)) {
                 for byte: UInt8 in frame.payload == Data([0x3f]) ? [0x21] : mode == "one" ? [5] : [5, 0] {
                     buffered.append(MuxFrame(.data, stream: frame.stream, payload: Data([byte])).encoded)
                 }
+                if mode == "final-write" { buffered.append(MuxFrame(.fin, stream: frame.stream).encoded) }
                 pump()
             }
         }
@@ -60,9 +61,19 @@ final class Peer: ByteStream, @unchecked Sendable {
     func cancel() { reader = nil }
 }
 
+// Inject only a final-write failure. Ordinary data and the client-side socket
+// remain real, and a still-open client sends no EOF to cover up a stuck splice.
+final class FinalWriteFails: FixtureSocket, @unchecked Sendable {
+    override func writeSocket(_ data: Data?, isComplete: Bool, completion: @escaping @Sendable (Error?) -> Void) {
+        if isComplete { completion(FixtureError.closed) }
+        else { super.writeSocket(data, isComplete: false, completion: completion) }
+    }
+}
+
 let mode = CommandLine.arguments[1], fd = Int32(CommandLine.arguments[2])!
 let q = DispatchQueue(label: "fixture.mux")
-let client = NWConnection(fd), peer = Peer(mode, queue: q)
+let client: NWConnection = mode == "final-write" ? FinalWriteFails(fd) : NWConnection(fd)
+let peer = Peer(mode, queue: q)
 let clients = [client] + CommandLine.arguments.dropFirst(3).map { NWConnection(Int32($0)!) }
 let mux = Mux(transport: peer, isOpener: true, queue: q, resumable: true)
 mux.start()

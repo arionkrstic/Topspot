@@ -132,6 +132,26 @@ def check(exe, mode, observe):
         print(f'PASS {mode}: {opened} mux opens, {active} active splices remain')
 
 
+def failed_final_write(exe):
+    from run import exact
+    with open_fixture(exe, 'final-write') as (p, client):
+        client.sendall(bytes([5, 1, 0]))
+        assert exact(client, 2) == bytes([5, 0]), 'application was not fully negotiated'
+        # Keep the real client write side open. A failed delivery of the peer's
+        # FIN cannot complete legitimately by waiting for another client byte.
+        until = time.monotonic() + 1
+        while True:
+            p.stdin.write('STATS\n'); p.stdin.flush()
+            tag, opened, active, up, down, cancels, streams = line(p).split()
+            assert tag == 'STATS' and (opened, up, down) == ('1', '3', '2')
+            if (active, cancels, streams) == ('0', '1', '0'):
+                break
+            assert time.monotonic() < until, 'failed FIN delivery left the negotiated splice active'
+            time.sleep(.01)
+        assert client.recv(1) == b'', 'peer FIN error did not reach the client'
+        print('PASS failed final write: greeting delivered; open client and mux released once without client EOF')
+
+
 def raced(exe, delay_ms):
     with open_fixture(exe, f'delay:{delay_ms}') as (p, client):
         client.sendall(bytes([5, 1, 0]))
@@ -495,7 +515,7 @@ def gateway_hello(exe):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
-    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration', 'gateway', 'connect'])
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration', 'final-write', 'gateway', 'connect'])
     args = parser.parse_args()
     if sys.platform != 'linux' or not shutil.which('swiftc'):
         sys.exit(77)
@@ -507,8 +527,10 @@ if __name__ == '__main__':
             (gateway_connect if connect else gateway_hello)(build_gateway(pathlib.Path(t), connect))
             sys.exit(0)
         exe = build(pathlib.Path(t), args.baseline_source)
-        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration']):
-            if name == 'race':
+        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration', 'final-write']):
+            if name == 'final-write':
+                failed_final_write(exe)
+            elif name == 'race':
                 race_suite(exe)
             elif name == 'handoff':
                 handoff(exe)

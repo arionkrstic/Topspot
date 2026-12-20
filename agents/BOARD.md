@@ -1,6 +1,8 @@
 # Topspot · work board · 2026-12-20
 
 **Second review**
+- `N1.1 | Build review | feature/topspot-overnight-reliability | Make the packaging fixtures independent of the caller’s Xcode configuration. | All 17 packaging fixtures passed with a synthetic global override set in the caller; existing unreadable plist handling remains explicit. | Run the unchanged unsigned smoke command from a clean device-test checkout. | Native SDK compile not performed by this fixture.`
+- `W1.1 | Mac relay review | feature/topspot-overnight-reliability | Close both relay directions when the final write fails. | New default loopback regression failed on the old splice; 12 groups passed after the fix, plus 389121 exact bytes each direction through confined CONNECT. | Run the Mac-only confined roundtrip and foreground W1 transfer; revert this commit to restore the previous half-close behavior. | Apple network callbacks and device behavior remain untested.`
 - `N1.1 | Build review | feature/topspot-overnight-reliability | Reject global Xcode overrides before any smoke build and report malformed product plists per target. | 17 packaging and six inert-helper fixtures passed; previous behavior could run later SDKs after a global preflight failure. | Run the unsigned three-SDK smoke; revert this commit to undo the tooling and documentation change. | Physical and native Apple verification are separate.`
 - `Q1.6 | Dot integrator | feature/topspot-overnight-reliability | relay, gateway, transport, packaging, route safeguards, Activity and W1 checklist | 115b4fe published; Linux tests and confined relay passed | integrate reproducible corrections and rerun unsigned builds before owner-run W1 | physical testing reserved for the owner`
 

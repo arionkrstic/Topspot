@@ -27,6 +27,10 @@ def write(path, obj, fmt=plistlib.FMT_XML):
 
 class Fixtures(unittest.TestCase):
     def setUp(self):
+        # Model a clean build shell regardless of the developer's host configuration.
+        env = patch.dict(smoke.os.environ, {"XCODE_XCCONFIG_FILE": ""})
+        env.start()
+        self.addCleanup(env.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
@@ -238,8 +242,7 @@ class Fixtures(unittest.TestCase):
         apps = self.products()
         (apps["macOS"] / "Contents" / "Info.plist").write_bytes(b'<?xml version="1.0"?><plist><dict>')
         errors = io.StringIO()
-        with patch.dict(smoke.os.environ, {"XCODE_XCCONFIG_FILE": ""}), \
-                patch.object(smoke.subprocess, "run"), patch.object(smoke, "verify_mac_inert"), \
+        with patch.object(smoke.subprocess, "run"), patch.object(smoke, "verify_mac_inert"), \
                 patch.object(smoke, "compile_command") as compile, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
             self.assertEqual(smoke.run_builds(self.work, self.source.parent), ["TopspotMac"])
