@@ -1019,3 +1019,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Four Linux TCP connections verified split/coalesced negotiation, refusal and EOF; all sessions and splices closed.
 - Blockers: Controlled transport and post-greeting sink are local. Ordinary app Internet, Apple CONNECT and physical handshake remain unverified.
 - Next: Run the confined Mac fixture before one attended same-build paired object; revert this fixture to roll back.
+
+## 2026-12-19 · W1.1 · Mac relay · feature/topspot-overnight-reliability · active
+- Work: Verify the actual SOCKS CONNECT parser and byte pumps against one owned loopback origin.
+- Evidence: Linux fixture used real TCP client and owned origin sockets, actual production parser and in-process muxes. Exact bidirectional echo, half-close, bounded refusal, and teardown passed.
+- Blockers: The fixture substitutes an allowlisted IPv4 adapter for Apple Network.framework. No claim for DNS/UDP, cellular or system routing.
+- Next: Run the native confined Mac fixture and then one separately authorized paired controlled request. Revert this fixture to roll back.

@@ -1,15 +1,19 @@
 """Reproduce admission/timeout behavior on Linux: actual LocalProxy, Mux and Splice;
-real client-side TCP; synthetic listener, Apple connection adapter and downstream.
-NOT a test of Apple's listener, the phone SOCKS parser or end-to-end egress.
+real client-side TCP; synthetic listener, Apple connection adapter and downstream. --case gateway
+adds the production phone SOCKS greeting, and --case connect adds production
+TCP forwarding to one real loopback origin through a Linux-only socket adapter.
+Neither is a test of Network.framework or device egress.
 """
 import argparse
 import contextlib
 import concurrent.futures
 import runpy
 import pathlib
+import random
 import selectors
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -43,7 +47,7 @@ def line(p):
 
 
 @contextlib.contextmanager
-def open_fixtures(exe, mode, count):
+def open_fixtures(exe, mode, count, *, extra_fds=()):
     with contextlib.ExitStack() as stack, socket.socket() as listener:
         listener.bind(('127.0.0.1', 0)); listener.listen(count)
         clients, servers = [], []
@@ -52,7 +56,7 @@ def open_fixtures(exe, mode, count):
             server, _ = listener.accept()
             servers.append(stack.enter_context(server))
         fds = tuple(s.fileno() for s in servers)
-        p = subprocess.Popen([str(exe), mode, *map(str, fds)], pass_fds=fds,
+        p = subprocess.Popen([str(exe), mode, *map(str, fds)], pass_fds=fds + tuple(extra_fds),
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         for s in servers: s.close()
         listener.close()
@@ -70,8 +74,8 @@ def open_fixtures(exe, mode, count):
 
 
 @contextlib.contextmanager
-def open_fixture(exe, mode):
-    with open_fixtures(exe, mode, 1) as (p, clients):
+def open_fixture(exe, mode, **kwargs):
+    with open_fixtures(exe, mode, 1, **kwargs) as (p, clients):
         yield p, clients[0]
 
 
@@ -317,9 +321,9 @@ def phase_limits(exe, mode):
             print(f'PASS registration ended at {elapsed:.3f}s; no delayed OPEN when mux recovered')
 
 
-def build_gateway(work):
+def build_gateway(work, connect=False):
     # Use the gateway's existing source assembler. Its controller/parser methods
-    # and no-egress post-greeting sentinel stay identical in both fixtures.
+    # stay identical, with the optional confined TCP test replacing the sentinel.
     gateway_path = HERE.parent / 'topspot-ios/gateway-handoff/test.py'
     gateway = runpy.run_path(str(gateway_path))
     proxy = (ROOT / 'Topspot/macOS/LocalProxy.swift').read_text()
@@ -328,10 +332,131 @@ def build_gateway(work):
             if line not in ('import Network', 'import PassthroughCore')))
     splice = ROOT / 'Packages/PassthroughCore/Sources/PassthroughCore/Splice.swift'
     entry = (HERE / 'OvernightL1GatewayEntry.swift').read_text()
-    return gateway['build'](work, main_transform=lambda main: gateway['preamble'](main) + '\n' + entry,
-                         extra_sources=(portable_proxy, splice, HERE / 'LoopbackSocket.swift'),
-                         repository=ROOT)
+    extras = [portable_proxy, splice, HERE / 'LoopbackSocket.swift']
 
+    def tcp_socks(source):
+        between = gateway['between']
+        return ((HERE / 'ConnectHarness.swift').read_text()
+            .replace('// PRODUCTION SOCKS WIRE TYPES',
+                between(source, 'public enum SOCKS5 {', '/// The network new outbound'))
+            .replace('// PRODUCTION REGISTRATION',
+                between(source, '    public var activeSessions:', '    fileprivate func authenticate'))
+            .replace('// PRODUCTION SESSION FIELDS',
+                between(source, '    private let server: SOCKS5Server', '    /// A connection the listener accepted'))
+            .replace('// PRODUCTION TCP METHODS',
+                between(source, '    init(server: SOCKS5Server, stream: ByteStream)', '    // MARK: UDP over'))
+            .replace('// PRODUCTION DESCRIBE AND CLOSE',
+                between(source, '    static func describe(', '    private func peer(')
+                + between(source, '    func close(reason:', '\n}\n')))
+
+    if connect:
+        extras.append(HERE / 'ConnectSocket.swift')
+    return gateway['build'](work, main_transform=lambda main: gateway['preamble'](main) + '\n' + entry,
+                            extra_sources=extras, repository=ROOT,
+                            socks_source=tcp_socks if connect else None,
+                            swift_defines=('FIXTURE_CONNECT',) if connect else ())
+
+
+def gateway_connect(exe):
+    from run import exact  # same independent socket reader as the Apple fixture
+    def reply(sock, code):
+        assert exact(sock, 10) == bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0]), 'unexpected CONNECT result'
+
+    def eof(sock):
+        assert sock.recv(1) == b'', 'unexpected trailing data'
+
+    def settle(p, expected):
+        until = time.monotonic() + 1
+        while True:
+            p.stdin.write('STATE\n'); p.stdin.flush()
+            if line(p) == expected:
+                return
+            assert time.monotonic() < until, 'unexpected dial count or unclosed SOCKS/proxy session'
+            time.sleep(.005)
+
+    # The test creates the only dialable origin and owns both lifetime and bytes.
+    with socket.socket() as origin, concurrent.futures.ThreadPoolExecutor(max_workers=1) as thread:
+        origin.bind(('127.0.0.1', 0)); origin.listen(2); origin.settimeout(6)
+        port = origin.getsockname()[1]
+        request = bytes([5, 1, 0, 1, 127, 0, 0, 1]) + struct.pack('!H', port)
+
+        def echo(payload):
+            conn, _ = origin.accept()
+            with conn:
+                conn.settimeout(6)
+                assert exact(conn, len(payload)) == payload, 'origin upload differs'
+                assert conn.recv(1) == b'', 'origin did not get clean EOF'
+                conn.sendall(payload)
+                conn.shutdown(socket.SHUT_WR)
+
+        with open_fixtures(exe, f'connect-fd:{origin.fileno()}', 7, extra_fds=(origin.fileno(),)) as (p, c):
+            for client in c:
+                client.settimeout(6)
+            for i, client in enumerate(c[:2]):
+                payload = random.Random(1093 + i).randbytes(190 * 1024 + i)
+                done = thread.submit(echo, payload)
+                if i == 0:
+                    client.sendall(bytes([5, 1, 0]))
+                    assert exact(client, 2) == bytes([5, 0])
+                    for chunk in (request[:3], request[3:7], request[7:]):
+                        client.sendall(chunk); time.sleep(.005)
+                    reply(client, 0)
+                    client.sendall(payload)
+                else:
+                    client.sendall(bytes([5, 1, 0]) + request + payload)  # pipeline data
+                client.shutdown(socket.SHUT_WR)
+                if i == 1:
+                    assert exact(client, 2) == bytes([5, 0])
+                    reply(client, 0)
+                assert exact(client, len(payload)) == payload, 'client download differs'
+                eof(client)
+                done.result(timeout=6)
+
+            # All synthetic requests remain on fixture clients. A wrong port,
+            # valid other command, unknown address type and truncated request
+            # never result in an origin socket.
+            port_other = port - 1 if port == 65535 else port + 1
+            cases = [(request[:-2] + struct.pack('!H', port_other), 3),
+                     (request[:7] + bytes([2]) + request[8:], 3),  # another address, same port
+                     (request[:1] + bytes([2]) + request[2:], 7),
+                     (bytes([5, 1, 0, 255]), 8),
+                     (request[:-1], None)]
+            for client, (fragment, code) in zip(c[2:], cases):
+                client.sendall(bytes([5, 1, 0]))
+                assert exact(client, 2) == bytes([5, 0])
+                client.sendall(fragment)
+                if code is None:
+                    client.shutdown(socket.SHUT_WR)
+                else:
+                    reply(client, code)
+                eof(client)
+
+            settle(p, 'STATE 2 0 0 7')
+
+        origin.setblocking(False)
+        try:
+            extra, _ = origin.accept()
+        except BlockingIOError:
+            pass
+        else:
+            extra.close()
+            raise AssertionError('unexpected extra origin socket')
+    # A separately owned, bound but not listening origin exercises the real
+    # ECONNREFUSED path. There is no retry to any alternative address.
+    with socket.socket() as refused:
+        refused.bind(('127.0.0.1', 0))
+        port = refused.getsockname()[1]
+        with open_fixture(exe, f'connect-fd:{refused.fileno()}', extra_fds=(refused.fileno(),)) as (p, client):
+            client.sendall(bytes([5, 1, 0]))
+            assert exact(client, 2) == bytes([5, 0])
+            client.sendall(bytes([5, 1, 0, 1, 127, 0, 0, 1]) + struct.pack('!H', port))
+            reply(client, 5)
+            eof(client)
+            settle(p, 'STATE 1 0 0 1')
+
+    print('PASS confined CONNECT: two real TCP echoes (389121 bytes each direction in total), '
+          'five request negative cases, one real refused port and cleanup. '
+          'Linux socket adapter; no Apple or network-route claim.')
 
 def gateway_hello(exe):
     from run import exact  # same real TCP reader the Apple fixture uses
@@ -370,15 +495,16 @@ def gateway_hello(exe):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
-    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration', 'gateway'])
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration', 'gateway', 'connect'])
     args = parser.parse_args()
     if sys.platform != 'linux' or not shutil.which('swiftc'):
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-linux-admission-') as t:
-        if args.case == 'gateway':
+        if args.case in ('gateway', 'connect'):
             if args.baseline_source:
-                parser.error('--baseline-source applies to local-admission cases, not --case gateway')
-            gateway_hello(build_gateway(pathlib.Path(t)))
+                parser.error('--baseline-source applies only to local-admission cases')
+            connect = args.case == 'connect'
+            (gateway_connect if connect else gateway_hello)(build_gateway(pathlib.Path(t), connect))
             sys.exit(0)
         exe = build(pathlib.Path(t), args.baseline_source)
         for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration']):

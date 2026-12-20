@@ -1,7 +1,7 @@
 import Foundation
 import Dispatch
 
-enum FixtureLogLevel { case info, warning }
+enum FixtureLogLevel { case info, warning, debug }
 func ptLog(_ level: FixtureLogLevel, _ message: @autoclosure () -> String) {}
 enum TransportKind: Hashable { case bluetooth, peerWiFi, usb }
 struct GatewayMachineStandIn { var client: Int? = 1 }

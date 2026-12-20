@@ -23,11 +23,14 @@ def preamble(main):
     return helper
 
 
-def build(work, *, main_transform=None, extra_sources=(), repository=None):
+def build(work, *, main_transform=None, extra_sources=(), repository=None,
+          socks_source=None, swift_defines=()):
     """Compile the same source into an isolated directory; return the executable, don't run it.
 
     A cross-fixture supplies main_transform(assembled_main) and optional additional Swift
     files. It can use preamble(assembled_main) for the exact gateway, without copied code.
+    socks_source(production_source) may replace only the greeting fixture translation
+    unit for a confined forwarding check. Defaults still do not open any sockets.
     The caller owns its temporary directory and must give each concurrent build its own.
     """
     work = Path(work)
@@ -48,19 +51,20 @@ def build(work, *, main_transform=None, extra_sources=(), repository=None):
     )
     socks = (legacy / "SOCKS5.swift").read_text()
     production_greeting = between(socks, "    init(server: SOCKS5Server, stream: ByteStream)", "    private func readAuth()")
-    (work / "Greeting.swift").write_text((here / "GreetingHarness.swift").read_text()
+    greeting = ((here / "GreetingHarness.swift").read_text()
         .replace("// PRODUCTION GREETING CONSTANTS",
                  between(socks, "public enum SOCKS5 {", "    public enum Command") + "}\n")
         .replace("// PRODUCTION REGISTRATION",
                  between(socks, "    public var activeSessions:", "    fileprivate func authenticate"))
         .replace("// PRODUCTION START, READ, WRITE AND GREETING", production_greeting))
+    (work / "Greeting.swift").write_text(greeting if socks_source is None else socks_source(socks))
     # The production controller uses its own mux queue in these methods.
     main = ((here / "Fixture.swift").read_text()
         .replace("// PRODUCTION MUX METHODS", between(ios, "    private func startMux(", "    private func close("))
         .replace("// PRODUCTION DELIVER", between(ios, "    private func deliver(", "    /// A data link failed")))
     (work / "main.swift").write_text(main if main_transform is None else main_transform(main))
     exe = work / "check"
-    subprocess.run(["swiftc", "-swift-version", "5", "-module-cache-path", str(work / "cache"),
+    subprocess.run(["swiftc", "-swift-version", "5", *[f"-D{flag}" for flag in swift_defines], "-module-cache-path", str(work / "cache"),
                     str(core / "ResumeRecord.swift"), str(legacy / "Mux.swift"),
                     str(work / "Adapter.swift"), str(work / "Greeting.swift"), str(work / "main.swift"),
                     *map(str, extra_sources), "-o", str(exe)],

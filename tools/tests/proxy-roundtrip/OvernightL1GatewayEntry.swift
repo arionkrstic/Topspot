@@ -1,6 +1,13 @@
 // Alternative test entry for the existing gateway fixture's helpers and real
-// registration / SOCKS parser. Its fake egress consumes only two sentinel bytes.
+// registration / SOCKS parser. Default mode stops at the sentinel sink.
+#if FIXTURE_CONNECT
+let target = CommandLine.arguments[1]
+precondition(target.hasPrefix("connect-fd:"))
+let origin = FixtureOrigin(socket: Int32(target.dropFirst("connect-fd:".count))!)
+let parser = SOCKS5Server(origin)
+#else
 let parser = SOCKS5Server()
+#endif
 phone.socks.perform = { parser.accept($0) }
 let pair = wire(.usb)
 phone.install(.usb, pair.1) { _ in require(false, "unexpected test handoff") }
@@ -18,7 +25,11 @@ DispatchQueue.global().async {
             switch command {
             case "STOP": proxy.stop(); print("STOPPED"); fflush(stdout)
             case "STATE":
+                #if FIXTURE_CONNECT
+                let count = origin.dialCount
+                #else
                 let count = parser.prefixes.filter { $0 == Data([0xa9, 0x37]) }.count
+                #endif
                 print("STATE \(count) \(parser.activeSessions) \(proxy.counters.openConnections) \(phone.socks.admissions)")
                 fflush(stdout)
             default: break

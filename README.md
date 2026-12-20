@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1.1 — Verify the actual SOCKS CONNECT parser and byte pumps against one owned loopback origin.
+
 - 2026-12-19 · W1.1 — Join a real local client, production Mac relay and the real gateway method parser in one repeatable check.
 
 - 2026-12-19 · W1.1 — Exercise the real SOCKS method negotiation through an interrupted partial greeting.
