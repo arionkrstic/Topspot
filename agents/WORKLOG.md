@@ -953,3 +953,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Production mux, record stream and gateway callbacks carried 339802 deterministic bytes and exact EOF. Terminal OPEN failed before the lifecycle fix.
 - Blockers: Authorized transport and echo handler are controlled doubles; no actual radios or egress measured.
 - Next: Rerun this production-source fixture before the attended signed W1 probe; revert this fixture to roll back.
+
+## 2026-12-19 · B2.1 · Transport · feature/topspot-overnight-reliability · active
+- Work: Verify actual mux and resume bridge with repeated candidate failure and transport replacement.
+- Evidence: Portable controlled check delivered 213152 bytes in both directions across six simulated handoffs without duplicate bytes.
+- Blockers: In-memory transport only; no radio or latency claim. BLE-first and strict-mode transition changes are not enabled.
+- Next: Repeat on a real foreground pair after the known-object W1 gate, then incorporate controller gating; revert this fixture to roll back.
