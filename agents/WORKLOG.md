@@ -959,3 +959,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Portable controlled check delivered 213152 bytes in both directions across six simulated handoffs without duplicate bytes.
 - Blockers: In-memory transport only; no radio or latency claim. BLE-first and strict-mode transition changes are not enabled.
 - Next: Repeat on a real foreground pair after the known-object W1 gate, then incorporate controller gating; revert this fixture to roll back.
+
+## 2026-12-19 · I1.1 · Gateway · feature/topspot-overnight-reliability · active
+- Work: Keep existing streams during authenticated recovery grace but refuse new OPEN until current control proof returns.
+- Evidence: Production two-mux regression shows one existing echo continues, new OPEN fails without payload during control loss, and new authenticated OPEN succeeds after recovery.
+- Blockers: Test uses controlled in-process transport; no Apple lifecycle or carrier claim.
+- Next: Verify exactly one fresh request after a real authorized same-device control reconnect; revert this fix to roll back.

@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1.1 — Keep existing streams during authenticated recovery grace but refuse new OPEN until current control proof returns.
+
 - 2026-12-19 · B2.1 — Verify actual mux and resume bridge with repeated candidate failure and transport replacement.
 
 - 2026-12-19 · I1.1 — Exercise a real in-process gateway mux through fragmented open, suspension and resume.

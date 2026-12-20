@@ -844,7 +844,8 @@ final class GatewayController: ObservableObject {
             // OPEN arrives on the mux queue. Commit handler creation on the same queue
             // as stop/revoke/adoption so a queued OPEN cannot outlive its own session.
             DispatchQueue.main.async {
-                guard let self, let newMux, !newMux.isClosed, self.running, self.mux === newMux,
+                // Control-loss grace preserves established streams, not new admissions.
+                guard let self, let newMux, !newMux.isClosed, self.running, self.controlConnected, self.mux === newMux,
                       self.muxOwner == client, self.gateway.client == client else {
                     muxStream.cancel()
                     return

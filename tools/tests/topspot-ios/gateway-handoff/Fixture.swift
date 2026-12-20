@@ -33,6 +33,7 @@ final class EchoSink: @unchecked Sendable {
 
 final class Phone: @unchecked Sendable {
     var gateway = GatewayMachineStandIn(), secure: IdentityStandIn? = IdentityStandIn(), running = true
+    var controlConnected = true
     var mux: Mux?, muxOwner: Int?, muxTransport: TransportKind?, awaitingResume: TransportKind?
     var streams = [TransportKind: RecordByteStream](), dataLinks = [TransportKind: Link]()
     let muxQueue = DispatchQueue(label: "fixture.production.gateway.mux"), socks = EchoSink()
@@ -117,6 +118,22 @@ application.send(prefix, isComplete: false) { require($0 == nil, "prefix not acc
 awaitUntil("prefix crossed both multiplexers with exact bytes", { receipt.state.0.count >= prefix.count })
 require(receipt.state.0 == prefix && phone.socks.admissions == 1, "first transfer/handler mismatch")
 
+// Current control proof disappears while the existing path remains in grace. Existing
+// application bytes may still flow. A new ordinary application arriving now gets an
+// explicit stream failure, not a new handler and not an indefinite wait.
+phone.controlConnected = false
+let duringGrace = mac.open(port: MuxSession.socksPort), denied = Receipt()
+denied.scan(duringGrace)
+duringGrace.send(Data([1]), isComplete: true) { _ in }
+awaitUntil("new open in grace neither responded nor failed", { denied.state.1 })
+require(denied.state.2 && denied.state.0.isEmpty && phone.socks.admissions == 1,
+        "new handler opened during control-loss grace")
+let inGrace = counterData(107, offset: prefix.count)
+application.send(inGrace, isComplete: false) { require($0 == nil, "existing stream closed during grace") }
+awaitUntil("existing transfer stalled in grace", { receipt.state.0.count >= prefix.count + inGrace.count })
+require(receipt.state.0 == prefix + inGrace, "existing stream corrupted during grace")
+phone.controlConnected = true
+
 // Both ends lose their old synthetic link. A multi-window write and FIN queued in the
 // outage must reach the original open handler, once, through the new record transport.
 phone.drop(.peerWiFi); first.0.terminate(DataLinkClosed())
@@ -135,9 +152,17 @@ phone.install(.bluetooth, next.1) { positions in
 }
 awaitUntil("handoff did not deliver exact EOF", { receipt.state.1 })
 let result = receipt.state
-require(!result.2 && result.0 == prefix + suffix, "handoff lost or duplicated bytes")
+require(!result.2 && result.0 == prefix + inGrace + suffix, "handoff lost or duplicated bytes")
 require(phone.socks.admissions == 1 && phone.resumes == [1] && phone.failures.isEmpty,
         "handoff reopened handler, lost its one stream or reported failure")
+
+// A genuinely new open may be admitted once the current control is proven again.
+let afterProof = mac.open(port: MuxSession.socksPort), proofReceipt = Receipt()
+proofReceipt.scan(afterProof)
+afterProof.send(Data([9, 8, 7]), isComplete: true) { require($0 == nil, "open after authentication failed") }
+awaitUntil("new open after proof did not return", { proofReceipt.state.1 })
+require(!proofReceipt.state.2 && proofReceipt.state.0 == Data([9, 8, 7]) && phone.socks.admissions == 2,
+        "reauthentication did not restore admission")
 
 // Queue a legitimate OPEN on the retiring mux while main is busy. Real mux queue work is
 // held across endMux; handling those queued bytes must not create an orphan handler.
@@ -151,6 +176,6 @@ ending.queue.sync {}
 var drained = false
 DispatchQueue.main.async { drained = true }
 awaitUntil("deferred closure drain", { drained })
-require(phone.socks.admissions == 1 && phone.mux == nil, "terminal OPEN dispatched after stop")
+require(phone.socks.admissions == 2 && phone.mux == nil, "terminal OPEN dispatched after stop")
 mac.close()
-print("PASS: production gateway admits exactly one handler; 339802 exact bytes with EOF across a suspended two-mux handoff; retired OPEN refused")
+print("PASS: production gateway preserves existing stream in grace, rejects new admission until proof; 339909 exact bytes with EOF through two real muxes; retired OPEN refused")
