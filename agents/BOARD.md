@@ -1,4 +1,8 @@
-# Topspot · work board · 2026-12-19
+# Topspot · work board · 2026-12-20
+
+**Second review**
+- `Q1.6 | Dot integrator | feature/topspot-overnight-reliability | relay, gateway, transport, packaging, route safeguards, Activity and W1 checklist | 115b4fe published; Linux tests and confined relay passed | integrate reproducible corrections and rerun unsigned builds before owner-run W1 | physical testing reserved for the owner`
+
 
 **Active overnight claims (feature/topspot-overnight-reliability; isolated checks only):**
 - `W1.1 | Mac relay | feature/topspot-overnight-reliability | Verify the actual SOCKS CONNECT parser and byte pumps against one owned loopback origin. | Linux fixture used real TCP client and owned origin sockets, actual production parser and in-process muxes. Exact bidirectional echo, half-close, bounded refusal, and teardown passed. | Run the native confined Mac fixture and then one separately authorized paired controlled request. Revert this fixture to roll back. | The fixture substitutes an allowlisted IPv4 adapter for Apple Network.framework. No claim for DNS/UDP, cellular or system routing.`

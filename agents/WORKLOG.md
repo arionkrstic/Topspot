@@ -1025,3 +1025,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Linux fixture used real TCP client and owned origin sockets, actual production parser and in-process muxes. Exact bidirectional echo, half-close, bounded refusal, and teardown passed.
 - Blockers: The fixture substitutes an allowlisted IPv4 adapter for Apple Network.framework. No claim for DNS/UDP, cellular or system routing.
 - Next: Run the native confined Mac fixture and then one separately authorized paired controlled request. Revert this fixture to roll back.
+
+## 2026-12-20 · Q1.6 · Dot integrator · feature/topspot-overnight-reliability · active
+- Work: Opened a second review of the overnight relay, gateway, transport, build, routing and Activity changes. Separate review checkouts preserve the published baseline.
+- Evidence: Starting at 115b4fe; the overnight engineering guard, Linux package suite and confined loopback evidence stand.
+- Blockers: Native integrated revision and physical egress are not yet verified.
+- Next: Verify fixes at each entry point and leave an exact owner-run device checklist.
