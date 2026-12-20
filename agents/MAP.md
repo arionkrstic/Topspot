@@ -2,6 +2,7 @@
 
 | Location | Responsibility |
 |---|---|
+| `Topspot/RoutingHelper`, `Topspot/RoutingIPC`, `Topspot/macOS/RouteTrial.swift` | D32 off-by-default Mac helper, IPC and trial. `swift test --package-path Packages/TopspotCore --filter RoutingSafetyTests` tests policy, not Darwin cleanup. |
 | [Homepage](../README.md) · [Plan](../ROADMAP.md) | Live states, checks and history · dependencies and stop rules. |
 | [Board](BOARD.md) · [Rules](../AGENTS.md) · [Work log](WORKLOG.md) · [Claude entry point](../CLAUDE.md) | Ownership, permissions and handoff; append-only handoffs; required reading for coding agents. This page indexes paths. |
 | [Design](../docs/DESIGN.md) · [Architecture](../docs/ARCHITECTURE.md) | D01–D29 decisions (append-only; D23 lists corrections) · one-page overview of the code. |

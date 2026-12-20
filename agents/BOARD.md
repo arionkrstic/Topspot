@@ -1,5 +1,16 @@
 # Topspot · work board · 2026-12-19
 
+**Active overnight claims (feature/topspot-overnight-reliability; isolated checks only):**
+- W1.1 Mac relay: SOCKS greeting, forwarding and recovery.
+- I1.1 iPhone gateway: egress and lifecycle.
+- W1.2 peer Wi-Fi: path classification and recovery.
+- B2.1 transport: BLE fallback and continuity.
+- R1.1 routing: inert helper and cleanup audit.
+- I1.2 activity: truthful presentation and session actions.
+- Coordinator: integration, Apple build checks, and publication.
+
+- `R1.1 | Miško | feature/topspot-safe-routing | Mac helper and lease | 751 Linux tests pass; routing disabled | signed inert Xcode build, verify proxy off | Mac offline, no activation approved`
+
 **Active:** Continuation from `7e29f63` on `feature/topspot-continuation`. No changes to main, baseline, or upstream. Apple build and physical device gates are open.
 - `N1.1 | Apple packaging | feature/topspot-continuation | Apple project and smoke fixtures | all three unsigned builds passed on Xcode 27.2; package checks passed | owner-authorized signing and physical install | no physical relay`
 - `W1.1 | Mac client | feature/topspot-continuation | Mac discovery and pairing removal | final unsigned Mac compiled; callback and store tests passed | signed fresh pairing and removal check | owner authorization needed`

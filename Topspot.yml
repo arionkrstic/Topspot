@@ -40,12 +40,36 @@ packages:
 targets:
   # Menu bar only (MenuBarExtra, no window or Dock icon): the BLE central and the
   # peer Wi-Fi listener, the local SOCKS5 proxy on 127.0.0.1 and the optional USB path.
+  TopspotRouting:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Topspot/RoutingHelper/main.swift
+      - path: Topspot/RoutingHelper/Tunnel.swift
+      - path: Topspot/RoutingIPC
+      - path: Packages/TopspotCore/Sources/TopspotCore/RoutingLease.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).routing
+        PRODUCT_NAME: TopspotRouting
+        SKIP_INSTALL: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Vendor/HevSocks5Tunnel/include
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/Vendor/HevSocks5Tunnel/lib
+        OTHER_LDFLAGS: ["-lhev-socks5-tunnel", "-lresolv"]
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        INFOPLIST_FILE: Topspot/RoutingHelper/Info.plist
+        ARCHS: arm64
   TopspotMac:
     type: application
     platform: macOS
     deploymentTarget: "14.5"
     sources:
       - path: Topspot/macOS
+      - path: Topspot/RoutingIPC
+      - path: Vendor/HevSocks5Tunnel/LICENSES.md
+        buildPhase: resources
       # Preserve Passthrough's original, unmodified legal files in the app.
       # THIRD_PARTY_NOTICES.md inventories the inherited repository, not the linked product graph.
       - path: LICENSE
@@ -62,7 +86,21 @@ targets:
       - path: Topspot/Shared
       # Only usbmuxd's client from PhoneTransport (D10: no hotspot or Android code linked).
       - path: Packages/PassthroughCore/Sources/PhoneTransport/USBMuxClient.swift
+    postCompileScripts:
+      - name: Embed inert routing service definition
+        inputFiles: [$(SRCROOT)/Topspot/RoutingHelper/Daemon.plist]
+        outputFiles: [$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchDaemons/TopspotRouting.plist]
+        script: |
+          set -eu
+          mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
+          /usr/bin/sed "s/\$(TOPSPOT_ID)/$TOPSPOT_ID/g" "$SCRIPT_INPUT_FILE_0" > "$SCRIPT_OUTPUT_FILE_0"
     dependencies:
+      - target: TopspotRouting
+        embed: true
+        link: false
+        codeSign: true
+        copy:
+          destination: executables
       - package: PassthroughCore
         product: PassthroughCore
       - package: TopspotCore
@@ -99,6 +137,8 @@ targets:
         com.apple.security.network.client: true
         # Incoming: the peer Wi-Fi listener (_topspot._tcp) and LocalProxy on 127.0.0.1.
         com.apple.security.network.server: true
+        com.apple.security.temporary-exception.mach-lookup.global-name:
+          - $(TOPSPOT_ID).routing
         # KeychainDeviceStore uses the data protection keychain, which on macOS needs an
         # access-group entitlement authorized by a provisioning profile (TN3137). This is
         # the app's own group only; nothing is shared with another app.

@@ -793,3 +793,19 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Eleven synthetic production-adapter cases passed. The exact integrated Linux core suite passed 745 tests with zero failures. Xcode 27.2 compiled final macOS, Simulator and generic iPhoneOS unsigned; all three packaged bundles passed product checks and loopback fixture passed again. No radio trial.
 - Blockers: Physical W1 and R10 timing are open. Signed-device installation and test settings need the owner.
 - Next: Resume from the checked continuation tip: follow evidence/W1-first-demo-procedure.md after signing and permission, record independently matched peer route and carrier egress, then measure R10. Revert this transport commit to roll back.
+## 2026-12-19 · R1.1 · Miško · feature/topspot-safe-routing · active
+- Work: Start an off-by-default Mac routing helper; no Wi-Fi proxy writes.
+- Evidence: Two explicit proxy transfers succeeded before a service proxy change disrupted normal browsing. Owner reports removal. No root service registered.
+- Blockers: Mac disconnected. Owner approval for code only, not a live routing test.
+- Next: Reproduce misleading status; verify lease termination without network mutations.
+## 2026-12-19 · R1.1 · Miško · feature/topspot-safe-routing · blocked
+- Work: Add a gated Mac routing trial and relay-only status; leave registration and activation disabled.
+- Evidence: Failing baseline: one status test, three assertions. Swift 6.4.3 Linux full suite 224 + 525 + 2 = 751 passing including six routing checks. Swift frontend parse and 12 Apple smoke-tool fixtures pass; not Xcode or live traffic.
+- Blockers: No Mac execution connection. XPC, signing, DNS, lease cleanup, real routing and recovery unverified. No live activation approved.
+- Next: Regenerate Topspot.yml on a connected Mac and compile the disabled target. Review ROUTING.md gates; revert this commit to drop the trial.
+
+## 2026-12-19 · R1.1 · Topspot integration · feature/topspot-overnight-reliability · active
+- Work: Import the off-by-default routing seed and claim isolated work for proxy, gateway, peer Wi-Fi, BLE, routing safety and Live Activity.
+- Evidence: The complete seed index tree matches the handoff. The pre-seed revision matches the existing fork branch. No new product checks are claimed at intake.
+- Blockers: Signed installation, actual route change and physical testing are excluded overnight.
+- Next: Reproduce failing stages locally, review independent patches and rebuild unsigned on Apple SDKs. Revert this commit to remove the routing seed.

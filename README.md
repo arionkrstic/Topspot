@@ -116,6 +116,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ### R1 · System routing and safety
 
+**Do not set a persistent Wi-Fi SOCKS proxy.** A working relay is not a system route. The experimental Mac routing helper is disabled in normal builds. See [trial gates](docs/ROUTING.md).
+
 - [ ] **R1.1** Review helper privileges; exclude discovery and relay traffic. Verify DNS, IPv4, IPv6, QUIC, captive networks, VPN conflicts and fail-closed choice.
 - [ ] **R1.2** Exercise crash, sleep, wake, stale routes and user changes. Restore only owned state. Test separate closed-lid opt-in, warning, battery and thermal release.
 
@@ -140,6 +142,12 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-19 · R1.1 — Start isolated overnight relay, recovery, and activity verification; routing stays disabled.
+
+- 2026-12-19 · R1.1 — Add a gated Mac routing trial and relay-only status; leave registration and activation disabled.
+
+- 2026-12-19 · R1.1 — Start an off-by-default Mac routing helper; no Wi-Fi proxy writes.
 
 - 2026-12-19 · B2.1 — Close a peer Wi-Fi connection when its active route becomes unacceptable, without flushing held records onto that route.
 

@@ -32,7 +32,7 @@ public struct StatusPresentation: Equatable, Sendable {
         case .establishingData(let kind):
             title = "Connecting"; detail = "Starting \(Self.name(kind))"; tone = .working
         case .online(let kind):
-            title = "Connected"; detail = "Using \(Self.name(kind))"; tone = .good
+            title = "Relay connected"; detail = "Using \(Self.name(kind))"; tone = .good
         case .controlRecovering(let flowing, _):
             title = "Reconnecting Bluetooth"
             detail = flowing.map { "Still using \(Self.name($0)) for now" } ?? "No Internet while reconnecting"

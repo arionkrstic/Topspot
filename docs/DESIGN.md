@@ -196,3 +196,6 @@ With the defaults an idle session sends nothing over BLE control after setup in 
 ## D31 · A new control link while one is up ends the old one · 2026-12-19
 
 If the iPhone reports a new BLE control connection while the machine still counts the old one as up (the central it holds subscribing again before its loss is reported), `GatewayMachine` now handles it as the old link's loss first, exactly like `controlLost`: a pairing hold ends, an armed path that is not the active one closes, live data keeps only the D19 grace window from that moment, and a later report of the old loss neither restarts nor extends it. Before, the reconnect cleared authentication but started no grace window, so data could run without authenticated control for the 10 s authentication deadline plus the 30 s grace, or without bound under a pairing hold (SECURITY.md gap 12). Whether iOS ever delivers this order is a device check.
+## D32 · Bounded routing experiment · 2026-12-19
+
+Owner authorized development only. Separate relay readiness from OS routing. Never write service proxy preferences. The opt-in test uses exclusively temporary resources and a single process lease instead of rolling back persistent settings. No fail-closed or reject routes. No helper activation, live network mutation or longer rollout without review and consent. See ROUTING.md.
