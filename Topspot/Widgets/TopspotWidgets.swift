@@ -123,12 +123,11 @@ private struct RelayHeadline: View {
 /// Mirrored relay: two arms with a single transfer point. Interrupted states also change
 /// shape (not just tint) so the mark remains meaningful in monochrome and Always On.
 private struct RelayMark: View {
-    enum Shape { case arc, chevron }
     let phase: GatewayActivityReadout.Phase
-    var shape: Shape = .arc
+    var shape: RelayGlyphGeometry.Direction = .arc
     var body: some View {
         Canvas { context, size in
-            let r = CGRect(origin: .zero, size: size)
+            let g = RelayGlyphGeometry(width: size.width, height: size.height, direction: shape)
             let color: Color
             switch phase {
             case .relay: color = .cyan
@@ -136,26 +135,24 @@ private struct RelayMark: View {
             default: color = .gray
             }
             let ink = GraphicsContext.Shading.color(color)
-            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.width * x, y: r.height * y) }
             for mirror in [false, true] {
-                func q(_ x: CGFloat, _ y: CGFloat) -> CGPoint { p(mirror ? 1-x : x, y) }
+                func q(_ x: CGFloat, _ y: CGFloat) -> CGPoint { g.p(x, y, mirrored: mirror) }
                 var arm = Path()
                 arm.move(to: q(0.1,0.12))
                 switch shape {
                 case .arc:
-                    arm.addQuadCurve(to: q(0.35,0.5), control: q(0.28,0.14))
-                    arm.addQuadCurve(to: q(0.1,0.88), control: q(0.28,0.86))
+                    arm.addQuadCurve(to: q(g.nose,0.5), control: q(0.24,0.14))
+                    arm.addQuadCurve(to: q(0.1,0.88), control: q(0.24,0.86))
                 case .chevron:
-                    arm.addLine(to: q(0.38,0.5)); arm.addLine(to: q(0.1,0.88))
+                    arm.addLine(to: q(g.nose,0.5)); arm.addLine(to: q(0.1,0.88))
                 }
-                context.stroke(arm, with: ink, style: StrokeStyle(lineWidth: max(1.5, r.height*0.11), lineCap: .round))
+                context.stroke(arm, with: ink, style: StrokeStyle(lineWidth: g.armStroke, lineCap: .round))
             }
             if phase == .relay {
-                let d = r.height*0.26
-                context.fill(Path(ellipseIn: CGRect(x: r.midX-d/2,y: r.midY-d/2,width: d,height: d)), with: ink)
+                context.fill(Path(ellipseIn: g.dot), with: ink)
             } else if phase == .recovering || phase == .unavailable {
-                var slash = Path(); slash.move(to: p(0.43,0.73)); slash.addLine(to: p(0.57,0.27))
-                context.stroke(slash, with: ink, lineWidth: max(1.6, r.height*0.095))
+                var slash = Path(); slash.move(to: g.p(0.43,0.73)); slash.addLine(to: g.p(0.57,0.27))
+                context.stroke(slash, with: ink, lineWidth: g.slashStroke)
             }
         }
     }

@@ -911,3 +911,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: 192 deterministic runs found four seeds exceeding per-target budget before the fix. All 32 scoped candidate tests and five callback replay cases passed after.
 - Blockers: No physical peer stability or discovery cause claimed.
 - Next: Start with one controlled matched HTTPS transfer before running the graded peer matrix; revert this patch to roll back.
+
+## 2026-12-19 · I1.2 · Live Activity · feature/topspot-overnight-reliability · active
+- Work: Keep the original relay mark readable across compact and minimal widths.
+- Evidence: Actual-size vector comparison selected the curved mark; six glyph sizes pass the clearance fixture.
+- Blockers: Vector design artifact, not an ActivityKit screenshot or device animation.
+- Next: Inspect real Lock Screen and Dynamic Island layouts with one live refresh when authorized; revert this patch to roll back.

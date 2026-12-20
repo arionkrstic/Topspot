@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1.2 — Keep the original relay mark readable across compact and minimal widths.
+
 - 2026-12-19 · W1.2 — Retain bounded retry history across peer discovery withdrawal and reappearance.
 
 - 2026-12-19 · I1.1 — Record resume only after a live gateway mux accepts the work on its own queue.
