@@ -1235,3 +1235,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Fresh unsigned Apple target builds and actual generated/linked helper membership; 809 Swift package tests; real embedded child on a private socketpair; compared actual loopback DNS forwarding on original/candidate (8 each), 23 stage tests, 66 coexistence assertions, 12 local SOCKS admissions and checked teardown/handoff fixtures. See evidence/PASSTHROUGH-RESTORE-HANDOFF.md for what each did and did not exercise.
 - Blockers: No approved signed install/activation on this candidate, no real system DNS + unproxied known-body HTTPS and independently corroborated phone cellular egress, and no observed live cleanup. Generic iOS SDK compile is not a simulator or device execution.
 - Next: With separate owner authorization for the exact build, meet the physical gates in the handoff and retain stage-level evidence rather than relaxing checks. Code rollback is a reviewed revert of restore changes; no installed product or system state changed during this run.
+
+## 2026-12-20 · R1.1 · DNS coordination · main · active
+- Work: Investigate selected-resolver readiness on restored routing at a445a34.
+- Evidence: Confirmed one UDP SOA request per resolver. Parallel scopes: helper probe, parser fixtures, phone forwarding, activation deadlines and local UDP harness.
+- Blockers: Earlier device timeout not diagnosed.
+- Next: Exercise the unchanged and revised gate against local responders.

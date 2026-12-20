@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · R1.1 — Investigate selected-resolver readiness on restored routing at a445a34.
+
 - 2026-12-20 · R1.1 — Integrated and tested the original routing engine and both Apple build profiles. [Read the restore report and shortest attended test](evidence/PASSTHROUGH-RESTORE-HANDOFF.md); real system DNS, HTTPS and phone egress remain open.
 
 - 2026-12-20 · R1.1 — Report the actual DNS/coexistence, staging, child or interface failure without exposing commands or paths; refreshed the app removal fixture.
