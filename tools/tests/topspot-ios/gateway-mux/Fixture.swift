@@ -37,6 +37,11 @@ final class Gateway {
     var controlProven = false
     final class Peripheral { var prefersLowLatency = false }
     let peripheral = Peripheral()
+    final class Activity {
+        var states: [Bool] = []
+        func observeControl(peer: Int?, authenticated: Bool) { states.append(authenticated) }
+    }
+    let activity = Activity()
     func assignIfChanged<T: Equatable>(_ key: ReferenceWritableKeyPath<Gateway, T>, _ value: T) {
         if self[keyPath: key] != value { self[keyPath: key] = value }
     }
@@ -71,6 +76,7 @@ expect(!c.controlConnected, "unproven control claimed connected")
 c.controlProven = true
 c.refresh()
 expect(c.controlConnected, "authenticated control not shown connected")
+expect(c.activity.states == [false, true], "activity did not observe the exact visible proof transitions")
 c.bind(old)
 let oldEvent = c.dataLinks[.peerWiFi]!.onEvent!, oldMux = c.mux!
 let valid = Channel(), wrong = Channel(), queued = Channel(), retired = Channel()

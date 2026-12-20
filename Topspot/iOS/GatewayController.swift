@@ -147,6 +147,10 @@ final class GatewayController: ObservableObject {
         recordStatusIfChanged()
         // A fresh process is never serving, so a Live Activity left by an earlier run is stale.
         activity.endAll()
+        activity.currentSummary = { [weak self] in
+            guard let self, self.running else { return nil }
+            return self.summary()
+        }
         wirePeripheral()
         cellularMonitor.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
@@ -595,6 +599,7 @@ final class GatewayController: ObservableObject {
         // P2.4 (docs/RADIO.md): low connection latency while the link is being set up or BLE
         // carries data, power-saving latency when BLE only carries control.
         peripheral.prefersLowLatency = !controlProven || gateway.armed == .bluetooth || gateway.active == .bluetooth
+        activity.observeControl(peer: activeClient, authenticated: controlConnected)
     }
 
     var readout: GatewayReadout { GatewayReadout(gateway.status, cellularAvailable: cellularAvailable) }

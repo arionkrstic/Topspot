@@ -2,17 +2,25 @@ import XCTest
 import TopspotCore
 
 final class StatusPresentationTests: XCTestCase {
-    func testOnlyDataReadyStatesClaimInternet() {
+    func testOnlyDataReadyStatesReportRelayReadiness() {
         let all: [SessionStatus] = [
             .stopped, .bluetoothUnavailable(.poweredOff), .permissionDenied, .authenticationRequired,
             .connectingControl, .authenticating, .controlConnected, .establishingData(.peerWiFi),
             .online(.peerWiFi), .controlRecovering(dataStillFlowing: .bluetooth, attempt: 1),
             .controlRecovering(dataStillFlowing: nil, attempt: 2), .offline(.noCellular),
         ]
-        let claiming = all.filter { StatusPresentation($0).hasInternet }
+        let claiming = all.filter { StatusPresentation($0).relayLinkReady }
         XCTAssertEqual(claiming, [.online(.peerWiFi), .controlRecovering(dataStillFlowing: .bluetooth, attempt: 1)])
-        XCTAssertEqual(StatusPresentation(.controlConnected).detail, "No Internet yet")
-        XCTAssertEqual(StatusPresentation(.online(.peerWiFi)).tone, .good)
+        XCTAssertEqual(StatusPresentation(.controlConnected).detail, "No data link yet")
+        for kind in TransportKind.allCases {
+            let ready = StatusPresentation(.online(kind))
+            XCTAssertEqual(ready.tone, .good)
+            XCTAssertEqual(ready.title, "Relay ready")
+            XCTAssertEqual(ready.detail, "Using " + StatusPresentation.name(kind) + " · Internet not verified")
+            let recovering = StatusPresentation(.controlRecovering(dataStillFlowing: kind, attempt: 1))
+            XCTAssertEqual(recovering.tone, .warning)
+            XCTAssertTrue(recovering.detail?.contains("Internet not verified") == true)
+        }
     }
 
     func testEveryOfflineReasonIsExplained() {

@@ -7,13 +7,13 @@ for transport in TransportKind.allCases {
     let noCell = GatewayReadout(link, cellularAvailable: false)
     precondition(noCell.title == "Offline: no cellular data" && noCell.health == .offline)
     let restored = GatewayReadout(link, cellularAvailable: true)
-    precondition(restored.title == "Sharing over " + StatusPresentation.name(transport) && restored.health == .serving)
+    precondition(restored.title == "Relay ready · " + StatusPresentation.name(transport) && restored.health == .serving)
 }
 
 for status in [GatewaySessionStatus.waitingForClient, .authenticating, .clientConnected(mac)] {
     for available in [false, true] {
         let waiting = GatewayReadout(status, cellularAvailable: available)
-        precondition(waiting.health == .waiting && !waiting.title.contains("Sharing"))
+        precondition(waiting.health == .waiting && !waiting.title.contains("Relay ready"))
     }
 }
 

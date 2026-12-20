@@ -875,3 +875,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Three pre-fix assertions reproduced; 530 Foundation cases and dedicated adapter simulation passed after.
 - Blockers: Phone UI receiving real control proof remains a device test.
 - Next: Run a controlled reconnect and compare handset and Mac status; revert this commit to roll back.
+
+## 2026-12-19 · I1.2 · Live Activity · feature/topspot-overnight-reliability · active
+- Work: Add a read-only Live Activity refresh, scoped session links and consistent truthful status.
+- Evidence: Portable command, stale-state, bounded publisher, gateway and menu fixtures passed. All modified Swift parsed.
+- Blockers: No Apple build, rendered preview or lock-screen intent behavior verified for this change.
+- Next: Compile iPhone and widget with the matching SDK, then test one authenticated refresh and one expired tap; revert this commit to roll back.

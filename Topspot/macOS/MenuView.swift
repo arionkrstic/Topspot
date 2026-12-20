@@ -5,7 +5,6 @@ import TopspotCore
 /// The menu bar panel. Status comes only from the session state; traffic figures come from
 /// the controller's demand samples (1 s, 4 s while idle). Only `TrafficView` observes them
 /// (P2.5), so a sample never re-renders the rest of the menu or the menu bar label.
-/// Status: not yet compiled on an Apple SDK.
 struct MenuView: View {
     @ObservedObject var client: ClientController
     /// The paired iPhone whose removal is waiting for confirmation (N1.5).
@@ -15,7 +14,7 @@ struct MenuView: View {
         let presentation = StatusPresentation(client.status)
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                if client.status.hasInternet && !client.proxyIsUsable {
+                if presentation.relayLinkReady && !client.proxyIsUsable {
                     Text("Local proxy not ready").font(.headline)
                     Text(proxyDetail).font(.subheadline).foregroundStyle(.secondary)
                     if client.proxyAvailability.canRetry {
@@ -29,7 +28,7 @@ struct MenuView: View {
                 }
             }
 
-            if client.status != .stopped && (!client.status.hasInternet || client.proxyIsUsable) {
+            if client.status != .stopped && (!presentation.relayLinkReady || client.proxyIsUsable) {
                 TrafficView(traffic: client.traffic)
             }
 
@@ -47,15 +46,6 @@ struct MenuView: View {
                 Button("Cancel pairing") { client.cancelPairing() }
             }
 
-            Picker("Data", selection: Binding(get: { client.mode }, set: { client.select($0) })) {
-                ForEach(DataMode.allCases, id: \.self) { mode in
-                    Text(StatusPresentation.modeName(mode)).tag(mode)
-                }
-            }
-            if let note = client.usbNote {
-                Text(note).font(.footnote).foregroundStyle(.secondary)
-            }
-
             if client.pairedPhones.isEmpty {
                 Button("Pair an iPhone…") { client.startPairing() }
             } else {
@@ -66,27 +56,8 @@ struct MenuView: View {
                         }
                     }
                 }
-                ForEach(client.pairedPhones, id: \.self) { phone in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(Self.phoneName(phone)).font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            if client.pendingRemovals.contains(phone) {
-                                Button("Retry removal") { client.revoke(phone) }.controlSize(.small)
-                            } else {
-                                Button("Remove…") { phoneToRemove = phone }
-                                    .controlSize(.small)
-                                    .accessibilityLabel("Remove " + Self.phoneName(phone))
-                            }
-                        }
-                        if client.pendingRemovals.contains(phone) {
-                            Text("Blocked until Topspot quits. Keychain removal failed; unlock your Mac and retry.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
                 HStack {
-                    if client.status == .stopped || StatusPresentation(client.status).tone == .problem {
+                    if client.status == .stopped || presentation.tone == .problem {
                         Button("Connect") { client.connect() }.keyboardShortcut(.defaultAction)
                             .disabled(client.selectedPhone == nil)
                     } else {
@@ -97,23 +68,14 @@ struct MenuView: View {
             }
 
             RouteControls(trial: client.routing, available: client.proxyIsUsable)
-            Toggle("Keep Mac awake while connected", isOn: $client.keepAwakeEnabled)
-            if let note = client.keepAwakeNote {
-                Text(note).font(.footnote).foregroundStyle(.secondary)
+            DisclosureGroup("Advanced") {
+                VStack(alignment: .leading, spacing: 9) {
+                    modeControls
+                    pairedDevices
+                    advancedTools
+                }.padding(.top, 5)
             }
-            Text("Doesn't keep the Mac running with the lid closed. Never run a Mac in a closed bag.")
-                .font(.caption).foregroundStyle(.secondary)
-
             Divider()
-            // N1.5: what the export holds and where the clipboard may take it, shown before
-            // the user copies (matches the iPhone's Share diagnostics note).
-            Text("Copies this Mac's connection timeline, with no websites, addresses or device identifiers; Universal Clipboard may pass it to your other Apple devices.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Copy diagnostics") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(client.exportTrace(), forType: .string)
-            }
             Button("Quit Topspot") {
                 client.disconnect()
                 NSApplication.shared.terminate(nil)
@@ -135,6 +97,63 @@ struct MenuView: View {
         }
     }
 
+    private var modeControls: some View {
+        VStack(alignment: .leading) {
+            Picker("Preferred link", selection: Binding(get: { client.mode }, set: { client.select($0) })) {
+                ForEach(DataMode.allCases, id: \.self) { mode in
+                    Text(StatusPresentation.modeName(mode)).tag(mode)
+                }
+            }
+            if let note = client.usbNote {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var pairedDevices: some View {
+        ForEach(client.pairedPhones, id: \.self) { phone in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(Self.phoneName(phone)).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if client.pendingRemovals.contains(phone) {
+                        Button("Retry removal") { client.revoke(phone) }.controlSize(.small)
+                    } else {
+                        Button("Remove…") { phoneToRemove = phone }
+                            .controlSize(.small)
+                            .accessibilityLabel("Remove " + Self.phoneName(phone))
+                    }
+                }
+                if client.pendingRemovals.contains(phone) {
+                    Text("Blocked until Topspot quits. Keychain removal failed; unlock your Mac and retry.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var advancedTools: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Keep Mac awake while connected", isOn: $client.keepAwakeEnabled)
+            if let note = client.keepAwakeNote {
+                Text(note).font(.footnote).foregroundStyle(.secondary)
+            }
+            Text("Doesn't keep the Mac running with the lid closed. Never run a Mac in a closed bag.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            Divider()
+            // N1.5: what the export holds and where the clipboard may take it, shown before
+            // the user copies (matches the iPhone's Share diagnostics note).
+            Text("Copies this Mac's connection timeline, with no websites, addresses or device identifiers; Universal Clipboard may pass it to your other Apple devices.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Copy diagnostics") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(client.exportTrace(), forType: .string)
+            }
+        }
+    }
+
     private var proxyDetail: String {
         switch client.proxyAvailability {
         case .portInUse: return "Port \(LocalProxy.defaultPort) is in use. Close the other listener, then retry."
@@ -152,7 +171,7 @@ struct MenuView: View {
 }
 
 /// Upload and download rates (bytes applications offered per second), bytes this session and
-/// how long it has had Internet. Status: not yet compiled on an Apple SDK.
+/// how long the local relay has been connected (not proof of Internet access).
 struct TrafficView: View {
     @ObservedObject var traffic: LiveValue<TrafficSummary>
 

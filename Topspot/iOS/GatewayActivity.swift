@@ -11,15 +11,16 @@ import TopspotCore
 /// Wording: health is Serving only while a data link is bound and cellular is available;
 /// a Bluetooth control link alone reads Waiting, with no transport, and nothing here ever
 /// says Internet or Online (`StatusPresentation`).
-/// Status: not yet compiled on an Apple SDK.
 final class GatewayActivity {
     private var activity: Activity<GatewayActivityAttributes>?
     private var throttle = ActivityThrottle()
+    private var gate = GatewayRefreshGate()
+    private var control = GatewayControlEpoch<PeerID>()
+    /// Main-queue reader; no transport, routing, trust, or power side effects.
+    var currentSummary: (() -> GatewaySummary?)?
     /// When content was last pushed (uptime).
     private var lastPushAt: TimeInterval = -.infinity
-    /// The last update handed to ActivityKit. Updates and the end run in this order, so a
-    /// late update can never land after the end.
-    private var pending: Task<Void, Never>?
+    private var publisher: GatewayLatestDelivery<ActivityContent<GatewayActivityAttributes.ContentState>>?
 
     func start() {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, activity == nil else { return }
@@ -29,9 +30,37 @@ final class GatewayActivity {
         // P2.5: the throttle counts the requested content as pushed, so the first update with
         // the same state (the effects pass right after Start) is not sent to ActivityKit again.
         _ = throttle.shouldPush(initial, now: lastPushAt)
-        let state = Self.content(initial)
-        activity = try? Activity.request(attributes: GatewayActivityAttributes(startedAt: Date()),
+        let id = UUID()
+        control = GatewayControlEpoch()
+        gate.start(id)
+        let state = content(initial, at: lastPushAt)
+        activity = try? Activity.request(attributes: GatewayActivityAttributes(startedAt: Date(), session: id),
                                          content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(throttle.staleAfter)))
+        guard let created = activity else { gate.end(); return }
+        publisher = GatewayLatestDelivery { content, finish in
+            Task { @MainActor in
+                await created.update(content)
+                finish()
+            }
+        }
+        register(id)
+    }
+
+    /// Called on the same main queue as the controller's published state. Peer identity
+    /// is solely a local boundary detector and never appears in WidgetKit or a URL.
+    func observeControl(peer: PeerID?, authenticated: Bool) {
+        guard activity != nil, control.changed(peer: peer, authenticated: authenticated) else { return }
+        let id = UUID()
+        gate.start(id)
+        register(id)
+        // A replacement peer can have identical coarse labels. Do not throttle its fresh generation.
+        throttle = ActivityThrottle()
+    }
+
+    private func register(_ id: UUID) {
+        GatewayRefreshRegistry.shared.install(id) { [weak self] id, ticket, receipt in
+            self?.refresh(session: id, ticket: ticket, receipt: receipt) ?? false
+        }
     }
 
     func update(_ summary: GatewaySummary) {
@@ -43,30 +72,46 @@ final class GatewayActivity {
         // really stopped (the process is suspended or gone).
         let changed = throttle.shouldPush(summary, now: now)
         guard changed || now - lastPushAt >= throttle.staleAfter / 2 else { return }
-        lastPushAt = now
-        let content = ActivityContent(state: Self.content(summary), staleDate: Date().addingTimeInterval(throttle.staleAfter))
-        let previous = pending
-        pending = Task {
-            await previous?.value
-            await activity.update(content)
+        push(summary, into: activity, now: now)
+    }
+
+    private func refresh(session: UUID, ticket: UUID, receipt: @escaping (Bool) -> Void) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let activity, activity.activityState == .active,
+              gate.take(session: session, ticket: ticket, now: now),
+              let summary = currentSummary?() else { return false }
+        _ = throttle.shouldPush(summary, now: now)
+        push(summary, into: activity, now: now) { [weak self] delivered in
+            receipt(delivered && self?.gate.session == session && activity.activityState == .active)
         }
+        return true
+    }
+
+    private func push(_ summary: GatewaySummary, into activity: Activity<GatewayActivityAttributes>,
+                      now: TimeInterval, receipt: GatewayLatestDelivery<ActivityContent<GatewayActivityAttributes.ContentState>>.Receipt? = nil) {
+        guard let publisher, activity.activityState != .dismissed, activity.activityState != .ended else {
+            receipt?(false); return
+        }
+        lastPushAt = now
+        let content = ActivityContent(state: content(summary, at: now), staleDate: Date().addingTimeInterval(throttle.staleAfter))
+        publisher.offer(content, receipt: receipt)
     }
 
     func end() {
+        GatewayRefreshRegistry.shared.remove(gate.session)
+        gate.end()
         guard let activity else { return }
         self.activity = nil
-        let previous = pending
-        pending = nil
-        Task {
-            await previous?.value
-            await activity.end(nil, dismissalPolicy: .immediate)
-        }
+        publisher?.retire(); publisher = nil
+        Task { await activity.end(nil, dismissalPolicy: .immediate) }
     }
 
     /// Ends this app's every gateway activity, including ones from an earlier process.
     func endAll() {
+        GatewayRefreshRegistry.shared.remove(gate.session)
+        gate.end()
         activity = nil
-        pending = nil
+        publisher?.retire(); publisher = nil
         let existing = Activity<GatewayActivityAttributes>.activities
         guard !existing.isEmpty else { return }
         Task {
@@ -80,8 +125,8 @@ final class GatewayActivity {
         return name.prefix(1).uppercased() + name.dropFirst()
     }
 
-    private static func content(_ summary: GatewaySummary) -> GatewayActivityAttributes.ContentState {
-        let transport = summary.transport.map(title) ?? "None"
+    private func content(_ summary: GatewaySummary, at now: TimeInterval) -> GatewayActivityAttributes.ContentState {
+        let transport = summary.transport.map(Self.title) ?? "None"
         let health: String
         switch summary.health {
         case .serving: health = "Serving"
@@ -90,6 +135,9 @@ final class GatewayActivity {
         case .offline: health = "Offline"
         }
         return .init(clients: summary.clients, transport: transport, health: health,
-                     throughput: summary.throughputBucket, sessionBytes: summary.sessionBytes)
+                     throughput: summary.throughputBucket, sessionBytes: summary.sessionBytes,
+                     rateBytesPerSecond: summary.health == .serving && summary.bytesPerSecond.isFinite && summary.bytesPerSecond >= 0 && summary.bytesPerSecond < 1e18 ? Int64(summary.bytesPerSecond) : nil,
+                     refreshTicket: currentSummary == nil ? nil : gate.issue(now: now, span: throttle.staleAfter),
+                     controlGeneration: gate.session)
     }
 }

@@ -1,29 +1,76 @@
-// The widget's visible state. Expired content cannot present live traffic, a running
-// duration or a serving badge; expiry is not proof of a disconnect, either.
-struct GatewayActivityReadout {
-    struct Metrics {
-        let clients: String
-        let transport: String
-        let throughput: String
-    }
+import Foundation
 
+/// The widget presents the gateway's last observation, not Internet, routing, or Mac reachability.
+struct GatewayActivityReadout {
+    enum Phase: Equatable { case relay, waiting, recovering, unavailable, stale, unknown }
+    let phase: Phase
     let status: String
     let compact: String
     let symbol: String
-    let metrics: Metrics?
+    let clients: String?
+    let path: String?
+    let rate: String?
+    let total: String?
+    var canRefresh: Bool { phase != .stale && phase != .unknown }
+    /// The minimal mark has no room for text; assistive users still get meaningful
+    /// status, path and measured rate. A stale/malformed payload never speaks old metrics.
+    var spokenStatus: String {
+        ["Topspot: " + status, path, clients, rate.map { "Sampled transfer rate: " + $0 }]
+            .compactMap { $0 }.joined(separator: ". ")
+    }
+    var hasMetrics: Bool { phase == .relay }
 
-    init(stale: Bool, health: String, clients: Int, transport: String, throughput: String) {
-        if stale {
-            status = "Status out of date"
-            compact = "Stale"
-            symbol = "clock"
-            metrics = nil
-        } else {
-            status = health
-            compact = health == "Serving" ? throughput : health
-            symbol = health == "Serving" ? "antenna.radiowaves.left.and.right" : "exclamationmark.triangle"
-            metrics = .init(clients: "\(clients) Mac\(clients == 1 ? "" : "s")",
-                            transport: transport, throughput: throughput)
+    init(stale: Bool, health: String, clients: Int, transport: String,
+         rateBytesPerSecond: Int64?, sessionBytes: Int64) {
+        let name: String?
+        switch transport {
+        case "Peer-to-peer Wi-Fi": name = "Peer Wi-Fi"
+        case "Bluetooth": name = "Bluetooth"
+        case "USB": name = "USB"
+        default: name = nil
         }
+        let phase: Phase
+        if stale { phase = .stale }
+        else if clients < 0 { phase = .unknown }
+        else {
+            switch health {
+            case "Serving" where clients > 0 && name != nil: phase = .relay
+            case "Waiting": phase = .waiting
+            case "Reconnecting": phase = .recovering
+            case "Offline": phase = .unavailable
+            default: phase = .unknown
+            }
+        }
+        self.phase = phase
+        let fresh = phase != .stale && phase != .unknown
+        self.clients = fresh ? "\(clients) Mac\(clients == 1 ? "" : "s")" : nil
+        // Do not present the previous transport or an old transfer rate in a recovery state.
+        self.path = phase == .relay ? name : nil
+        self.rate = phase == .relay ? rateBytesPerSecond.flatMap(Self.rateText) : nil
+        self.total = fresh && sessionBytes >= 0 ? Self.amount(sessionBytes) : nil
+        switch phase {
+        case .relay: (status, compact, symbol) = ("Relay ready", rate ?? "Ready", "arrow.left.arrow.right")
+        case .waiting: (status, compact, symbol) = ("Waiting for a link", "Wait", "hourglass")
+        case .recovering: (status, compact, symbol) = ("Reconnecting", "Retry", "arrow.triangle.2.circlepath")
+        case .unavailable: (status, compact, symbol) = ("Relay offline", "Offline", "antenna.radiowaves.left.and.right.slash")
+        case .stale: (status, compact, symbol) = ("Status out of date", "Stale", "clock")
+        case .unknown: (status, compact, symbol) = ("Status unavailable", "—", "questionmark")
+        }
+    }
+
+    /// Decimal units, stable length; never substitute zero for an absent or invalid sample.
+    static func amount(_ n: Int64) -> String {
+        guard n >= 1_000 else { return "\(n) B" }
+        let scales: [(Int64, String)] = [(1_000_000_000_000_000_000,"EB"),(1_000_000_000_000_000,"PB"),
+            (1_000_000_000_000,"TB"),(1_000_000_000,"GB"),(1_000_000,"MB"),(1_000,"kB")]
+        let scale = scales.first { n >= $0.0 }!
+        let whole = n / scale.0
+        let tenth = n % scale.0 / (scale.0 / 10)
+        return whole < 10 && tenth > 0 ? "\(whole).\(tenth) \(scale.1)" : "\(whole) \(scale.1)"
+    }
+
+    private static func rateText(_ n: Int64) -> String? {
+        guard n >= 0 && n < 1_000_000_000_000_000_000 else { return nil }
+        return amount(n) + "/s"
     }
 }

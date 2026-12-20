@@ -4,7 +4,9 @@ import XCTest
 final class RoutingSafetyTests: XCTestCase {
     func testOnlineDoesNotPromiseMacRouting() {
         for transport in [TransportKind.bluetooth, .peerWiFi, .usb] {
-            XCTAssertEqual(StatusPresentation(.online(transport)).title, "Relay connected")
+            let presentation = StatusPresentation(.online(transport))
+            XCTAssertEqual(presentation.title, "Relay ready")
+            XCTAssertTrue((presentation.detail ?? "").contains("Internet not verified"))
         }
     }
     func testNoImplicitStartAndNoAutomaticRearm() {

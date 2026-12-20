@@ -15,9 +15,9 @@ struct GatewayReadout {
         case .authenticating:
             title = "Verifying a Mac"; health = .waiting
         case .clientConnected:
-            title = "Connected, no data yet"; health = .waiting
+            title = "Bluetooth connected, no data link"; health = .waiting
         case .serving(_, let transport):
-            title = cellularAvailable ? "Sharing over " + StatusPresentation.name(transport) : "Offline: no cellular data"
+            title = cellularAvailable ? "Relay ready · " + StatusPresentation.name(transport) : "Offline: no cellular data"
             health = cellularAvailable ? .serving : .offline
         case .controlRecovering:
             title = cellularAvailable ? "Reconnecting Bluetooth" : "Offline: no cellular data"

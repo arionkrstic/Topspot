@@ -14,6 +14,9 @@ struct GatewayView: View {
     @State private var showIntro = false
     @State private var showPocketWarning = false
     @State private var pocketMode = false
+    private struct SessionRequest: Identifiable { let id: UUID }
+    @State private var requestedSession: SessionRequest?
+    @State private var confirmStop = false
     @State private var pendingRemoval: PeerID? = nil
 
     var body: some View {
@@ -47,6 +50,30 @@ struct GatewayView: View {
                 Text("It is disconnected now and must pair again before it can use this iPhone.")
             }
         }
+        .onOpenURL { url in
+            guard let id = GatewaySessionLink.id(url) else { return }
+            requestedSession = SessionRequest(id: id)
+        }
+        .sheet(item: $requestedSession) { request in
+            NavigationStack {
+                List {
+                    if gateway.running && GatewayRefreshRegistry.shared.matches(request.id) {
+                        Section("This iPhone") {
+                            LabeledContent("Gateway", value: gateway.readout.title)
+                            LabeledContent("Bluetooth control", value: bluetoothText)
+                            LabeledContent("Data link", value: gateway.activeTransport.map(GatewayActivity.title) ?? "None")
+                            LabeledContent("Cellular", value: gateway.cellularAvailable ? "Available" : "Unavailable")
+                            Text("This iPhone does not verify Mac system routing or end-to-end Internet access.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Label("This session is no longer current.", systemImage: "clock")
+                    }
+                }
+                .navigationTitle("Session details")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { requestedSession = nil } } }
+            }
+        }
         .sheet(isPresented: $showPocketWarning) {
             PocketModeWarning(onContinue: { showPocketWarning = false; pocketMode = true },
                               onCancel: { showPocketWarning = false })
@@ -74,7 +101,11 @@ struct GatewayView: View {
             LabeledContent("Bluetooth control", value: bluetoothText)
             LabeledContent("Cellular", value: gateway.cellularAvailable ? "Available" : "Unavailable")
             if gateway.running {
-                Button("Stop", role: .destructive) { gateway.stop() }
+                Button("Stop gateway…", role: .destructive) { confirmStop = true }
+                    .confirmationDialog("Disconnect every Mac and end this session?", isPresented: $confirmStop, titleVisibility: .visible) {
+                        Button("Stop gateway", role: .destructive) { gateway.stop() }
+                        Button("Cancel", role: .cancel) {}
+                    }
             } else {
                 Button("Start") { gateway.start() }
             }

@@ -205,6 +205,9 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Read by inherited PassthroughCore (queue labels, log subsystem); it stops the app if missing.
         PassthroughID: $(TOPSPOT_ID)
+        CFBundleURLTypes:
+          - CFBundleURLName: $(TOPSPOT_ID).session
+            CFBundleURLSchemes: [topspot]
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

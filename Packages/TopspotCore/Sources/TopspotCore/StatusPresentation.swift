@@ -8,10 +8,13 @@ public struct StatusPresentation: Equatable, Sendable {
     public let title: String
     public let detail: String?
     public let tone: Tone
-    public let hasInternet: Bool
+    /// Data-path readiness, not an independently verified Internet transaction.
+    public let relayLinkReady: Bool
+    @available(*, deprecated, renamed: "relayLinkReady")
+    public var hasInternet: Bool { relayLinkReady }
 
     public init(_ status: SessionStatus) {
-        hasInternet = status.hasInternet
+        relayLinkReady = status.hasInternet
         switch status {
         case .stopped:
             title = "Not connected"; detail = nil; tone = .neutral
@@ -28,14 +31,14 @@ public struct StatusPresentation: Equatable, Sendable {
         case .authenticating:
             title = "Verifying your iPhone"; detail = nil; tone = .working
         case .controlConnected:
-            title = "Bluetooth connected"; detail = "No Internet yet"; tone = .working
+            title = "Bluetooth connected"; detail = "No data link yet"; tone = .working
         case .establishingData(let kind):
             title = "Connecting"; detail = "Starting \(Self.name(kind))"; tone = .working
         case .online(let kind):
-            title = "Relay connected"; detail = "Using \(Self.name(kind))"; tone = .good
+            title = "Relay ready"; detail = "Using \(Self.name(kind)) · Internet not verified"; tone = .good
         case .controlRecovering(let flowing, _):
             title = "Reconnecting Bluetooth"
-            detail = flowing.map { "Still using \(Self.name($0)) for now" } ?? "No Internet while reconnecting"
+            detail = flowing.map { "Data link: \(Self.name($0)) · Internet not verified" } ?? "No data link while reconnecting"
             tone = .warning
         case .offline(let reason):
             title = "Offline"; detail = Self.explain(reason); tone = .problem
