@@ -43,7 +43,7 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// The Mac's demand meter, fed by `record(_:)` and by gateway reports and pongs.
     public private(set) var meter = DemandMeter()
     public private(set) var probe = ControlLatencyProbe()
-    /// The latest BLE control round-trip time measured, whatever carried data at the time.
+    /// Latest BLE control round-trip observation on the current authenticated control link.
     public private(set) var lastControlRoundTrip: TimeInterval?
     /// What the policy said about the most recent sample, whether or not it was forwarded.
     public private(set) var lastRecommendation: PolicyRecommendation = .stay
@@ -101,7 +101,11 @@ public struct TransportCoordinator<Random: RandomSource> {
             }
         }
         let effects = apply(event, now: now)
-        if !machine.peerMessagesAccepted { meter.forgetGatewayReports(); probe.reset() }
+        if !machine.peerMessagesAccepted {
+            meter.forgetControlMeasurements()
+            probe.reset()
+            lastControlRoundTrip = nil
+        }
         return effects
     }
 

@@ -965,3 +965,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Production two-mux regression shows one existing echo continues, new OPEN fails without payload during control loss, and new authenticated OPEN succeeds after recovery.
 - Blockers: Test uses controlled in-process transport; no Apple lifecycle or carrier claim.
 - Next: Verify exactly one fresh request after a real authorized same-device control reconnect; revert this fix to roll back.
+
+## 2026-12-19 · B2.1 · BLE policy · feature/topspot-overnight-reliability · active
+- Work: Drop prior control generation latency on loss without dropping local demand counters.
+- Evidence: Two failing measurements reproduced obsolete pong influence. All 65 scoped control and demand policy tests pass after reset.
+- Blockers: No claim of a radio latency improvement or strict mode transition change.
+- Next: Keep BLE-first opt-in disabled pending end-to-end measurement; revert this metric reset to roll back.

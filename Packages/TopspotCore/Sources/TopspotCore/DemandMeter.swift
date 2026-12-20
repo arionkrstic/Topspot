@@ -198,6 +198,13 @@ public struct DemandMeter: Sendable {
         gatewayDownlinkRate = nil
     }
 
+    /// The authenticated control generation ended. Drop its pending delay and remote
+    /// observations, but retain local application counters and the sampling window.
+    mutating func forgetControlMeasurements() {
+        windowLatency = nil
+        forgetGatewayReports()
+    }
+
     /// A measured round trip of an interactive exchange. The window keeps its largest.
     public mutating func noteInteractiveLatency(_ latency: TimeInterval) {
         guard latency.isFinite, latency >= 0 else { return }
