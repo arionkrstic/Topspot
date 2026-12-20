@@ -780,6 +780,12 @@ public final class PeerWiFiDialer {
             guard let self else { return }
             switch end {
             case .ready:
+                // The queue may deliver ready before an already-due timer. PendingLinks
+                // released this socket on ready, so close it explicitly if time ran out.
+                guard self.candidates?.succeeded(target, now: self.clock()) == true else {
+                    link.cancel()
+                    return self.evaluate()
+                }
                 // `stop()` cancels every other attempt and the browser before the hand-over.
                 let report = self.onBound
                 self.stop()

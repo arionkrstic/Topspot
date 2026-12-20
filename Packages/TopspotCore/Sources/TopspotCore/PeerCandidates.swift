@@ -249,6 +249,7 @@ public struct PeerCandidates<ID: Hashable> {
 
     /// A candidate completed the bound handshake. Returns the other attempts still in
     /// flight, which the adapter cancels. Ignored unless that candidate is in flight.
+    /// For an asynchronous ready callback, use the clock-aware overload below.
     @discardableResult
     public mutating func succeeded(_ id: ID) -> [ID] {
         guard outcome == nil, entries[id]?.inFlightSince != nil else { return [] }
@@ -257,6 +258,16 @@ public struct PeerCandidates<ID: Hashable> {
         for other in others { entries[other]?.inFlightSince = nil }
         entries[id]?.inFlightSince = nil
         return others
+    }
+
+    /// At adapter handoff, the callback's observed time wins over the order in which
+    /// the queue delivered ready and the scheduled wake. If false, retire this socket
+    /// and call `next(now:)` for the existing timeout/retry/exhaustion decisions.
+    public mutating func succeeded(_ id: ID, now: TimeInterval) -> Bool {
+        guard outcome == nil, let since = entries[id]?.inFlightSince,
+              now < deadlineTime, now < since + configuration.attemptTimeout else { return false }
+        succeeded(id)
+        return true
     }
 
     private mutating func finish(_ decision: PeerCandidateDecision<ID>) -> PeerCandidateDecision<ID> {

@@ -827,3 +827,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Scoped Linux lease tests and static disabled-build gates pass; Swift helper sources parse.
 - Blockers: Crash cleanup, signing, actual routes, DNS, UDP, and restoration remain unverified; activation prohibited.
 - Next: Verify the inert Apple build only, then design attended rollback checks. Revert this commit to roll back.
+
+## 2026-12-19 · W1.2 · Peer Wi-Fi · feature/topspot-overnight-reliability · active
+- Work: Reject late peer readiness against the current candidate and setup deadlines.
+- Evidence: 28 scoped Linux candidate and path tests passed after a reproduced late-ready ordering failure.
+- Blockers: Apple event ordering and actual peer traffic remain untested.
+- Next: Compare a timely versus delayed ready in an attended transport recovery trial. Revert this commit to roll back.
