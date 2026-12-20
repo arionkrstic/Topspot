@@ -971,3 +971,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Two failing measurements reproduced obsolete pong influence. All 65 scoped control and demand policy tests pass after reset.
 - Blockers: No claim of a radio latency improvement or strict mode transition change.
 - Next: Keep BLE-first opt-in disabled pending end-to-end measurement; revert this metric reset to roll back.
+
+## 2026-12-19 · I1.2 · Live Activity · feature/topspot-overnight-reliability · active
+- Work: Make gateway lifetime totals explicit and consolidate portable presentation checks.
+- Evidence: All seven standalone actual-source Activity fixtures passed with no Apple APIs, network or account changes.
+- Blockers: No physical visual render or actual widget dispatch claim.
+- Next: Use the fixture then build against the iPhone SDK; revert this presentation refinement to roll back.

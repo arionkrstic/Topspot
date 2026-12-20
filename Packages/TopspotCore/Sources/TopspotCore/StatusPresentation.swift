@@ -45,6 +45,21 @@ public struct StatusPresentation: Equatable, Sendable {
         }
     }
 
+    /// A missing rate is not proof of idle; an observed numeric zero is. Bound before
+    /// conversion so an invalid source never traps or presents a fabricated measurement.
+    public static func measuredBytesPerSecond(_ value: Double) -> Int64? {
+        guard value.isFinite, value >= 0, value < 1e18 else { return nil }
+        return Int64(value)
+    }
+
+    public static func elapsed(_ seconds: TimeInterval) -> String? {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return nil }
+        let total = Int(seconds)
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        let pad = { (n: Int) in n < 10 ? "0" + String(n) : String(n) }
+        return h > 0 ? "\(h):" + pad(m) + ":" + pad(s) : "\(m):" + pad(s)
+    }
+
     public static func name(_ kind: TransportKind) -> String {
         switch kind {
         case .bluetooth: return "Bluetooth"

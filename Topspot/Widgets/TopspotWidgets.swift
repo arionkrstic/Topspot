@@ -25,7 +25,10 @@ struct GatewayLiveActivity: Widget {
                     RelayMark(phase: m.phase).frame(width: 26, height: 20).accessibilityHidden(true)
                     Text("Topspot").font(.headline)
                     Spacer()
-                    if let total = m.total { Text(total + " total").font(.caption).monospacedDigit() }
+                    if let total = m.total {
+                        Text("\(total) since start").font(.caption).monospacedDigit()
+                            .accessibilityLabel("Transferred since gateway start: " + total)
+                    }
                 }
                 RelayHeadline(m: m, showDirections: true)
                 ViewThatFits(in: .horizontal) {
@@ -48,7 +51,10 @@ struct GatewayLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if let total = m.total {
-                        Text(total + " total").font(.caption).monospacedDigit()
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("Gateway total").font(.caption2)
+                            Text(total).font(.caption).monospacedDigit()
+                        }.accessibilityElement(children: .combine)
                     }
                 }
                 DynamicIslandExpandedRegion(.center) { RelayHeadline(m: m) }
@@ -79,8 +85,11 @@ struct GatewayLiveActivity: Widget {
         if let clients = m.clients {
             VStack(alignment: .leading, spacing: 1) {
                 Text([m.path, clients].compactMap { $0 }.joined(separator: " · "))
-                Text(c.attributes.startedAt, style: .timer).monospacedDigit()
-                    .accessibilityLabel("Session elapsed")
+                HStack(spacing: 3) {
+                    Text("Uptime")
+                    Text(c.attributes.startedAt, style: .timer).monospacedDigit()
+                }.accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Gateway uptime")
                     .accessibilityValue(Text(c.attributes.startedAt, style: .timer))
             }.font(.caption).accessibilityElement(children: .combine)
         } else {

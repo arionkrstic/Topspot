@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1.2 — Make gateway lifetime totals explicit and consolidate portable presentation checks.
+
 - 2026-12-19 · B2.1 — Drop prior control generation latency on loss without dropping local demand counters.
 
 - 2026-12-19 · I1.1 — Keep existing streams during authenticated recovery grace but refuse new OPEN until current control proof returns.

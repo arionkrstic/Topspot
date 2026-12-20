@@ -190,7 +190,7 @@ struct TrafficView: View {
     private var sessionLine: String {
         var parts = ["This session: " + Self.bytes(traffic.value.sessionBytesUp) + " up, "
                      + Self.bytes(traffic.value.sessionBytesDown) + " down"]
-        if let duration = traffic.value.connectedFor { parts.append("connected " + Self.duration(duration)) }
+        if let duration = traffic.value.connectedFor, let elapsed = StatusPresentation.elapsed(duration) { parts.append("relay connected " + elapsed) }
         return parts.joined(separator: " · ")
     }
 
@@ -199,14 +199,7 @@ struct TrafficView: View {
     }
 
     static func rate(_ bytesPerSecond: Double) -> String {
-        guard bytesPerSecond.isFinite, bytesPerSecond > 0, bytesPerSecond < 1e18 else { return "0 B/s" }
-        return bytes(UInt64(bytesPerSecond.rounded())) + "/s"
-    }
-
-    /// h:mm:ss, or m:ss under an hour.
-    static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(max(0, seconds.isFinite ? seconds : 0))
-        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+        guard let rate = StatusPresentation.measuredBytesPerSecond(bytesPerSecond) else { return "Not measured" }
+        return rate == 0 ? "0 B/s" : bytes(UInt64(rate)) + "/s"
     }
 }

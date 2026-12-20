@@ -100,6 +100,9 @@ struct GatewayView: View {
             LabeledContent("Data link", value: gateway.activeTransport.map(GatewayActivity.title) ?? "None")
             LabeledContent("Bluetooth control", value: bluetoothText)
             LabeledContent("Cellular", value: gateway.cellularAvailable ? "Available" : "Unavailable")
+            if gateway.running && gateway.readout.health == .serving {
+                LabeledContent("Internet access", value: "Not verified by this iPhone")
+            }
             if gateway.running {
                 Button("Stop gateway…", role: .destructive) { confirmStop = true }
                     .confirmationDialog("Disconnect every Mac and end this session?", isPresented: $confirmStop, titleVisibility: .visible) {
@@ -238,8 +241,8 @@ struct GatewayView: View {
     }
 
     static func rate(_ bytesPerSecond: Double) -> String {
-        // Non-finite or absurd rates read as zero instead of trapping in `Int64(_:)`, as on the Mac.
-        bytes(bytesPerSecond.isFinite && bytesPerSecond > 0 && bytesPerSecond < 1e18 ? Int64(bytesPerSecond) : 0) + "/s"
+        guard let rate = StatusPresentation.measuredBytesPerSecond(bytesPerSecond) else { return "Not measured" }
+        return rate == 0 ? "0 B/s" : bytes(rate) + "/s"
     }
 
     static func bytes(_ count: Int64) -> String {
@@ -255,7 +258,7 @@ struct TrafficRows: View {
     var body: some View {
         LabeledContent("Download", value: GatewayView.rate(traffic.value.downloadRate))
         LabeledContent("Upload", value: GatewayView.rate(traffic.value.uploadRate))
-        LabeledContent("This session", value: "↓ " + GatewayView.bytes(traffic.value.downloaded)
+        LabeledContent("Since gateway start", value: "↓ " + GatewayView.bytes(traffic.value.downloaded)
                        + "  ↑ " + GatewayView.bytes(traffic.value.uploaded))
     }
 }
