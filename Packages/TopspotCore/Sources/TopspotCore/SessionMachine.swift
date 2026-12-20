@@ -406,7 +406,13 @@ public struct SessionMachine<Random: RandomSource> {
         case .localTransportsChanged(let transports):
             localTransports = transports
             return []
-        case .dataReady(let kind): return dataReady(kind)
+        case .dataReady(let kind):
+            // A busy serial queue can deliver readiness before a due wake. Do not
+            // retire the working path for a candidate whose own window already ended.
+            if candidate == kind, let deadline = candidateDeadline, now >= deadline {
+                return expireCandidate(now: now)
+            }
+            return dataReady(kind)
         case .dataFailed(let kind): return dataFailed(kind, now: now)
         case .usbAttachment(let attached):
             usbAttached = attached

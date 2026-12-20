@@ -228,6 +228,9 @@ public struct GatewayMachine: Sendable {
             return [.send(.gatewayStatus(GatewayStatus(cellularAvailable: available)))]
         case .dataLinkBound(let kind):
             guard controlUp, authenticated, client != nil, armed == kind else { return [.closeData(kind)] }
+            // An already-due wake need not have run yet. Use the same arm expiry
+            // as tick, including retaining an incumbent rather than promoting late.
+            if let deadline = armedDeadline, now >= deadline { return expireArm(now: now) }
             var effects: [GatewayEffect] = []
             if let old = active, old != kind { effects.append(.closeData(old)) }
             active = kind

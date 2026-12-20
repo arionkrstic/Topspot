@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · W1.2 — Reject a replacement link at its actual setup deadline while preserving the working path.
+
 - 2026-12-20 · N1.1 — Add an unsigned native routing build profile with matching helper and Mac compiler checks.
 
 - 2026-12-20 · N1.1 — Match checked-in app and widget metadata to XcodeGen and restore the iPhone session URL scheme.

@@ -1109,3 +1109,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: All 19 tooling fixtures passed, covering both profiles and denying the obsolete trial flag. XcodeGen 2.49.1 on Apple generated the three expected package types and the iPhone session URL.
 - Blockers: The native helper profile must still compile and the app must not claim runtime proof based on it.
 - Next: Build the candidate using python3 tools/apple-smoke.py --device-sdk --native-routing; keep the default inert until implementation is verified.
+
+## 2026-12-20 · W1.2 · Transport review · main · done
+- Work: Reject a replacement link at its actual setup deadline while preserving the working path.
+- Evidence: Both shipping drivers passed exactly-before, due, and after-deadline cases, independently rerun in integration; no physical timer cause established.
+- Blockers: The observed ten-second peer drop remains unproven on hardware; no permission change for unknown interfaces.
+- Next: Re-run a real same-build relay test before measuring peer-to-BLE transition latency.
