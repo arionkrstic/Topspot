@@ -1211,3 +1211,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Confirmed Mac checkout and Xcode 27.2; existing direct app is separate.
 - Blockers: Authorization for provider not yet established.
 - Next: Build in private derived data, no installation.
+
+## 2026-12-20 · R1.1 · Local signing · probe/ethernet-signing · blocked
+- Work: Personal Team provisioning denied for both Ethernet targets; unsigned control passed.
+- Evidence: macOS 27.0.1, Xcode 27.2, b95f063: disposable XcodeGen project, packet-tunnel-provider development entitlement on both targets, Apple Development automatic provisioning. Host refused Network Extensions and System Extension; provider refused Network Extensions. Unmodified sh Spikes/EthernetProvider/check.sh passed embedding, five denied starts and five stops. No activation or route writes.
+- Blockers: No eligible profile; intended use and real frame I/O remain unverified.
+- Next: Confirm supported use and eligible team before retry; no live rollback needed.

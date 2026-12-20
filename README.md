@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · R1.1 — Personal Team provisioning denied for both Ethernet targets; unsigned control passed.
+
 - 2026-12-20 · R1.1 — Check isolated Ethernet host and extension development signing at b95f063.
 - 2026-12-20 · R1.1 — [Read the corrected Mac-local Ethernet handoff](evidence/MAC-LOCAL-ETHERNET-HANDOFF.md): real unsigned Mac and iPhone builds, fixed IPv4 TCP/UDP and DNS fixtures, unchanged iPhone protocol, no deployable Ethernet service.
 - 2026-12-20 · R1.1 — Add a complete controlled IPv4 TCP handshake and byte round trip through existing SOCKS CONNECT, still entirely offline and without a new iPhone protocol.
