@@ -1031,3 +1031,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Starting at 115b4fe; the overnight engineering guard, Linux package suite and confined loopback evidence stand.
 - Blockers: Native integrated revision and physical egress are not yet verified.
 - Next: Verify fixes at each entry point and leave an exact owner-run device checklist.
+
+## 2026-12-20 · N1.1 · Build review · feature/topspot-overnight-reliability · done
+- Work: Reject global Xcode overrides before any smoke build and report malformed product plists per target.
+- Evidence: 17 packaging and six inert-helper fixtures passed; previous behavior could run later SDKs after a global preflight failure.
+- Blockers: Physical and native Apple verification are separate.
+- Next: Run the unsigned three-SDK smoke; revert this commit to undo the tooling and documentation change.

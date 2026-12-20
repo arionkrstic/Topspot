@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from routing_bundle import RoutingBundleError, check_routing_bundle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,7 +51,7 @@ def plist(path):
     try:
         with path.open("rb") as stream:
             return plistlib.load(stream)
-    except (OSError, ValueError, plistlib.InvalidFileException) as exc:
+    except (OSError, ValueError, ExpatError) as exc:
         raise CheckFailed("missing or unreadable " + path.name) from exc
 
 
@@ -241,8 +242,6 @@ def check_inert_settings(raw, target):
 
 
 def verify_mac_inert(cmd, source):
-    check(not os.environ.get("XCODE_XCCONFIG_FILE"),
-          "unset XCODE_XCCONFIG_FILE before the isolated unsigned smoke")
     for target in ("TopspotMac", "TopspotRouting"):
         settings = cmd[:-1] + ["-showBuildSettings", "-json"]
         settings[settings.index("-scheme") + 1] = target
@@ -255,7 +254,14 @@ def verify_mac_inert(cmd, source):
     print("Mac app and helper: resolved unsigned compiler settings omit the routing trial flag.", flush=True)
 
 
+def check_build_environment():
+    # This override applies to every Xcode scheme, not just the macOS helper.
+    check(not os.environ.get("XCODE_XCCONFIG_FILE"),
+          "unset XCODE_XCCONFIG_FILE before the isolated unsigned smoke")
+
+
 def run_builds(work, source, *, include_device_sdk=False):
+    check_build_environment()
     failed = []
     targets = [(scheme, scheme, destination, products, platform, "iPhoneSimulator")
                for scheme, (destination, products, platform) in TARGETS.items()]
@@ -299,6 +305,7 @@ def main():
                         help="also build the generic iPhoneOS target; never installs or requires an attached phone")
     args = parser.parse_args()
     check(sys.platform == "darwin", "requires macOS with Xcode and an iOS Simulator SDK")
+    check_build_environment()
     for name in ("git", "tar", "xcodegen", "xcodebuild", "xcrun"):
         check(shutil.which(name), "missing required tool: " + name)
     def git(*args):

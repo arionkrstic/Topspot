@@ -105,12 +105,12 @@ Adjust the last paragraph to what the shipped UI actually does (routing ownershi
 
 Record each result in the README gate and, for device runs, a sanitized `evidence/` summary (no device names, identifiers, destinations or personal paths).
 
-1. Install XcodeGen (for example `brew install xcodegen`) and a current Xcode with the iOS and macOS SDKs.
+1. With XcodeGen, full Xcode, and the macOS, iOS Simulator, and iPhoneOS SDKs installed, run `python3 tools/apple-smoke.py --device-sdk` from a clean checkout of the revision to test. This unsigned gate checks all three products and does **not** install or launch anything; stop if it fails. If your development shell sets a global Xcode config, use `env -u XCODE_XCCONFIG_FILE python3 tools/apple-smoke.py --device-sdk` to omit it just for this process.
 2. `cp Config/TopspotSigning.xcconfig.example Config/TopspotSigning.xcconfig`, then set your own `TOPSPOT_ID` and `DEVELOPMENT_TEAM`. Never commit it.
 3. `xcodegen generate --spec Topspot.yml`
 4. `git status --short Topspot/` and `git diff Topspot/`: the regenerated Info.plist and entitlements files must have the same keys and values as the committed copies (formatting-only differences are acceptable; any key difference is a bug to fix in `Topspot.yml`). `plutil -lint Topspot/*/Info.plist Topspot/*/*.entitlements Topspot/*/PrivacyInfo.xcprivacy`.
-5. Compile without signing: `xcodebuild -project Topspot.xcodeproj -scheme TopspotMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build` and `xcodebuild -project Topspot.xcodeproj -scheme TopspotPhone -destination 'generic/platform=iOS Simulator' build`. Expect Swift fixes: none of the app code has been compiled on an Apple SDK yet.
-6. Check the products: `Topspot.app/PlugIns/TopspotWidgets.appex` exists in the iPhone app; `PrivacyInfo.xcprivacy` is in each target's Copy Bundle Resources, once; the Mac app has `LSUIElement` and no Dock icon.
+5. Use the step 1 smoke result for the tested commit as the unsigned compile result. The clean smoke uses a temporary project and does not use the personal signing override in step 2; keep the generated project for your separate attended run.
+6. The smoke checks the embedded widget, privacy manifests and menu-bar declaration. The absence of a Dock icon at runtime still requires launching the Mac app.
 7. Signed builds: run both schemes on devices with automatic signing. Confirm the Mac's profile carries `keychain-access-groups` (`codesign -d --entitlements - <path to Topspot.app>`), and note whether a free Personal Team accepts it.
 8. On devices: each permission prompt appears with the strings above; deny Bluetooth (no mode starts, clear message), deny Local Network (peer Wi-Fi unavailable, BLE still works), turn off cellular data for Topspot (sharing fails, no Wi-Fi fallback), disable Live Activities (no functional change). Pair, confirm, Start, pass traffic in the foreground.
 9. Sandbox and usbmuxd: with one iPhone on the cable, choose USB only and record what `USBLink` reports (see the open decision above).

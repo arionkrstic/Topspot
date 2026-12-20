@@ -1,6 +1,7 @@
 # Topspot · work board · 2026-12-20
 
 **Second review**
+- `N1.1 | Build review | feature/topspot-overnight-reliability | Reject global Xcode overrides before any smoke build and report malformed product plists per target. | 17 packaging and six inert-helper fixtures passed; previous behavior could run later SDKs after a global preflight failure. | Run the unsigned three-SDK smoke; revert this commit to undo the tooling and documentation change. | Physical and native Apple verification are separate.`
 - `Q1.6 | Dot integrator | feature/topspot-overnight-reliability | relay, gateway, transport, packaging, route safeguards, Activity and W1 checklist | 115b4fe published; Linux tests and confined relay passed | integrate reproducible corrections and rerun unsigned builds before owner-run W1 | physical testing reserved for the owner`
 
 

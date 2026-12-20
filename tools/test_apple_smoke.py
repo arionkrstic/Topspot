@@ -234,6 +234,28 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(product.call_args_list[-1].args[0].parent.name, "Debug-iphoneos")
         self.assertNotEqual(compile.call_args_list[-1].args[0], compile.call_args_list[-2].args[0])
 
+    def test_truncated_product_plist_reports_target_and_attempts_next_sdk(self):
+        apps = self.products()
+        (apps["macOS"] / "Contents" / "Info.plist").write_bytes(b'<?xml version="1.0"?><plist><dict>')
+        errors = io.StringIO()
+        with patch.dict(smoke.os.environ, {"XCODE_XCCONFIG_FILE": ""}), \
+                patch.object(smoke.subprocess, "run"), patch.object(smoke, "verify_mac_inert"), \
+                patch.object(smoke, "compile_command") as compile, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+            self.assertEqual(smoke.run_builds(self.work, self.source.parent), ["TopspotMac"])
+        self.assertIn("TopspotMac: missing or unreadable Info.plist", errors.getvalue())
+        self.assertEqual(compile.call_count, 2)
+
+    def test_global_xcconfig_stops_all_targets_before_sdk_or_build_commands(self):
+        with patch.dict(smoke.os.environ, {"XCODE_XCCONFIG_FILE": "/global/user.xcconfig"}), \
+                patch.object(smoke.subprocess, "run") as sdk_or_xcode, \
+                patch.object(smoke, "compile_command") as compile, \
+                patch.object(smoke, "check_product"):
+            with self.assertRaisesRegex(smoke.CheckFailed, "unset XCODE_XCCONFIG_FILE"):
+                smoke.run_builds(self.work, self.source.parent, include_device_sdk=True)
+            sdk_or_xcode.assert_not_called()
+            compile.assert_not_called()
+
     def test_inert_check_fails_if_resolved_build_enables_trial_or_signing(self):
         def raw(settings, target="TopspotRouting"):
             return json.dumps([{"target": target, "buildSettings": settings}])
