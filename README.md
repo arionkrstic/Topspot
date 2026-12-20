@@ -4,7 +4,7 @@
 
 [Current work](agents/BOARD.md) · [Engineering log](agents/WORKLOG.md) · [Mandatory recording rules](AGENTS.md)
 
-**An explicit relay transfer worked in an owner-run device test; system-wide routing is not yet verified.** A SOCKS handshake and separate HTTPS requests succeeded on the test pair, but ordinary traffic still used the Mac’s normal route during the reported test. That does not establish standalone radio reliability or cellular egress. Use the current revision’s [native Mac checks](docs/NATIVE-MAC-CHECK.md) and do not infer a device result from an unsigned build. The inherited Passthrough installer is not Topspot.
+**An explicit relay transfer worked in an owner-run device test; system-wide routing is not yet verified.** A SOCKS handshake and separate HTTPS requests succeeded on the test pair, but ordinary traffic still used the Mac’s normal route during the reported test. That does not establish standalone radio reliability or cellular egress. Use the current revision’s [native Mac checks](docs/NATIVE-MAC-CHECK.md) and do not infer a device result from an unsigned build. The [direct-distribution candidate](evidence/PASSTHROUGH-RESTORE-HANDOFF.md) now uses the original Passthrough engine; the standard sandboxed build deliberately stays relay-only. Neither the upstream installer nor a successful build proves system-wide access.
 
 [Execution plan](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Design](docs/DESIGN.md) · [Upstream audit](docs/UPSTREAM.md) · [Test plan](evidence/README.md) · [Board](agents/BOARD.md) · [Map](agents/MAP.md) · [Contributor rules](AGENTS.md)
 
@@ -142,6 +142,32 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-20 · R1.1 — Integrated and tested the original routing engine and both Apple build profiles. [Read the restore report and shortest attended test](evidence/PASSTHROUGH-RESTORE-HANDOFF.md); real system DNS, HTTPS and phone egress remain open.
+
+- 2026-12-20 · R1.1 — Report the actual DNS/coexistence, staging, child or interface failure without exposing commands or paths; refreshed the app removal fixture.
+- 2026-12-20 · R1.1 — Required both original-child election and a response from the selected resolver before returning a successful start; fixed the handoff fixture’s Mac deployment target.
+- 2026-12-20 · R1.1 — Connected both generated Mac helper targets to the single-sourced restored engine. The direct product enables native Connect; standard sandboxed builds remain relay-only.
+- 2026-12-20 · R1.1 — Added a separate direct-distribution Xcode project. Verified the generated entitlement path is different from the sandboxed build; no registration or installation was performed.
+- 2026-12-20 · R1.1 — Began the Passthrough restoration from main. The upstream engine exists at the baseline digest, but the Mac target still dispatches the custom tunnel at this checkpoint.
+
+- 2026-12-20 · R1.1 — Reject unexpected staging files and directories instead of removing them during a helper launch.
+
+- 2026-12-20 · R1.1 — Compare original and candidate DNS over real local SOCKS and add a bounded, opt-in [resolver diagnostic](evidence/PASSTHROUGH-RESTORE-DNS.md). Physical DNS remains unverified.
+- 2026-12-20 · R1.1 — Start an isolated comparison of Passthrough and Topspot DNS framing and resolver policy.
+
+- 2026-12-20 · R1.1 — Reuse original utun/Hev engine; verify real unprivileged Hev child startup twice without changing system networking.
+- 2026-12-20 · R1.1 — Trace the original Passthrough engine before restoring its isolated helper target.
+
+- 2026-12-20 · W1.2 — Invalidate connectivity proof when the mux changes links, retain a verified route owner during a bounded handoff, and distinguish DNS configuration from observed DNS success. [Local transport checks](evidence/RESTORE-PASSTHROUGH-TRANSPORT.md).
+- 2026-12-20 · W1.2 — Checking SOCKS compatibility and whether completed link changes invalidate the previous route proof.
+
+- 2026-12-20 · W1.1 — The attended system probe now refuses active PAC, scoped proxies and policy changes; the helper checker also rejects the old engine’s linked symbols.
+- 2026-12-20 · W1.1 — Added [direct system acceptance](evidence/RESTORE-SYSTEM-ACCEPTANCE.md); 19 offline checks distinguish ordinary routed traffic from a SOCKS-only transfer.
+- 2026-12-20 · W1.1 — Claimed an independent Passthrough restore comparison: preserved source alone is not active routing.
+
+- 2026-12-20 · R1.1 — Tested the versioned direct-helper boundary and bounded shutdown offline; signed service activation remains unverified.
+- 2026-12-20 · R1.1 — Claimed Passthrough helper ownership, signed-host gating and offline recovery checks.
 
 - 2026-12-20 · W1.2 — Add backward-compatible peer-loss signaling and exact-byte handoff regressions.
 
@@ -524,4 +550,3 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 ## Origin and licensing
 
 Topspot is an independent fork of [Passthrough by Dweej Patel](https://github.com/Dweej-Patel/passthrough). This README replaces the upstream project overview for Topspot. See the [original guide](https://github.com/Dweej-Patel/passthrough/blob/c5096aef10e6503a26e3ed9f977a47b51f412022/README.md), [Apache-2.0 license](LICENSE), [NOTICE](NOTICE) and [third-party terms](THIRD_PARTY_NOTICES.md). Inherited documentation, support channels and release instructions describe upstream, not a Topspot release.
-- 2026-12-20 · R1.1 — Began the Passthrough restoration from main. The upstream engine exists at the baseline digest, but the Mac target still dispatches the custom tunnel at this checkpoint.

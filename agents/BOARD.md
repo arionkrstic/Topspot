@@ -145,3 +145,26 @@
 Claim format: `ID | owner | branch | paths | last verified | next check | blocker`. Leave precise resume instructions on interruption.
 
 - R1.1 | Passthrough integration | main | Active: restore the original child-backed tunnel to normal Connect in the direct-distribution build. Integration owns build graph, records and device handoff; engine, helper, DNS, transport and independent acceptance have separate owners. Baseline 8237b9d. Next: build the exact direct helper and verify disabled sandboxed defaults.
+- R1.1 | Passthrough integration | main | Direct project generation now selects a distinct host entitlement file with only its own Keychain group. Initial additive override failed (inherited entitlements took precedence); replacement verified. Next: effective configuration and integrated builds.
+
+- R1.1 | Helper owner | main restore | RoutingHelper/main.swift, RoutingIPC, RoutingHelperClient | offline helper entry, direct registration gates and concurrent/stalled cleanup verified | signed attended hardware check | no live service authorization.
+
+- W1.1 | Independent acceptance | main | tools and evidence | baseline runs TrialTunnel, not upstream | instrument an ordinary, non-SOCKS workload | physical trial requires separate consent.
+- W1.1 | Independent acceptance | main | restore gates | 19 offline cases passed; previous helper rejected | check integrated product, then separately approve an attended trial | no physical test.
+- W1.1 | Independent acceptance | main | policy guards | 25 offline cases passed after review | run exact integrated product gate | no signed activation authorized.
+
+- W1.2 | Restore transport | main | Local SOCKS and route-proof handoff checks passed on the main-based candidate. Claim complete. Next: repeat on actual Mac and phone after separate approval; no ordinary system or carrier claim.
+
+- R1.1 | Engine restore | main | Original utun, Hev child and scoped teardown. Base 8237b9d, original engine source matches c5096ae. Next: compile original, wire adapter and verify child without modifying network settings.
+- R1.1 | Engine restore | main | Restored original engine source with isolated staging, teardown and service projection. Two Hev child tests and historical portable controls passed. Next: integrated build and attended known-object proof. No routes or signed helper activated.
+- R1.1 | Passthrough integration | main | Target build membership now selects original TunnelEngine and EngineProcess, scoped staging and local publication adapter. The older in-process engine source is not in either generated target. Awaiting clean compile, linked symbol and scoped exit verification.
+
+- R1.1 | DNS verification | main candidate | [restore DNS comparison](../evidence/PASSTHROUGH-RESTORE-DNS.md) | 8 original and 8 candidate local paths, 23 diagnostic checks passed | rerun on the integrated SHA and compare on an approved phone | ordinary DNS and cellular unverified.
+
+- R1.1 | Engine restore | main | Helper pair review closed: validate both private directories and reject unexpected staging collisions. Six synthetic metadata checks and real child fixture passed. Next: verified signed staging only with attended approval.
+
+- R1.1 | Integration review | main | Preserved the previous resolver gate after original-child startup; both rejection stages respect owned rollback. Final physical test still pending.
+
+- R1.1 | Integration | main | Fixed stage-specific errors after restore. Existing permission and readiness boundaries unchanged; signed trial still pending.
+
+- R1.1 / W1.1 | Restore integration and five reviewed lanes complete for offline development | main | [Verification and physical test handoff](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md) | awaiting specific owner-approved signed Mac + iPhone trial; no claim of normal Internet, carrier attribution or actual restoration.

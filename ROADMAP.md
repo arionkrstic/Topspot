@@ -1,5 +1,7 @@
 # Topspot · delivery plan
 
+**Current W1/R1 gate:** the direct Mac build compiles the original Passthrough utun/Hev child; the standard app is relay-only. Verify a normal fresh DNS lookup, HTTPS object, matching iPhone cellular egress and restoration on disconnect before marking either milestone done. [Test handoff](evidence/PASSTHROUGH-RESTORE-HANDOFF.md).
+
 The [homepage](README.md#roadmap) owns the live checklist. This document explains sequencing, dependencies and where to stop. The initial test pair is an iPhone 17 Pro Max and M2 MacBook Air; confirm actual hardware and OS builds before a run. iPad follows, not a prerequisite. New engineers start with the [architecture map](docs/ARCHITECTURE.md).
 
 ## 1 · Establish what we can ship — P0 → A1 and L1

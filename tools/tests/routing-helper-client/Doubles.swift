@@ -8,6 +8,7 @@ enum Bundle {
     }
 }
 enum RouteIdentity {
+    static var permitsDirectRegistration = true
     static func requirement(for bundle: String) -> String? {
         bundle == "org.fixture.routing" ? "fixture requirement, not a security boundary" : nil
     }
@@ -23,7 +24,7 @@ final class SMAppService {
     func unregister() async throws { removals += 1; status = .notRegistered }
 }
 protocol RouteIPC {
-    func identifyNativeSession(_ reply: @escaping (Bool,String) -> Void)
+    func identifyPassthroughSessionV1(_ reply: @escaping (Bool,String) -> Void)
     func startNativeSession(_ reply: @escaping (Bool,String) -> Void)
     func renewNativeSession(_ reply: @escaping (Bool,String) -> Void)
     func stopNativeSession()
@@ -47,7 +48,7 @@ final class NSXPCConnection {
     func remoteObjectProxyWithErrorHandler(_ handler: @escaping (Error) -> Void) -> Any { return self }
 }
 extension NSXPCConnection: RouteIPC {
-    func identifyNativeSession(_ reply: @escaping (Bool,String) -> Void) {
+    func identifyPassthroughSessionV1(_ reply: @escaping (Bool,String) -> Void) {
         reply(true, Self.mode == "badReceipt" ? "bad" : id.uuidString)
     }
     func startNativeSession(_ reply: @escaping (Bool,String) -> Void) {

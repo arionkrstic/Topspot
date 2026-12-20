@@ -1,3 +1,4 @@
+// Passthrough original, modified for Topspot (Apache-2.0): isolate diagnostics queue and child environment.
 import Foundation
 import HevSocks5Tunnel
 
@@ -102,7 +103,12 @@ final class EngineChild: @unchecked Sendable {
             [input[1], output[0], errors[0]].forEach { close($0) }
             throw error
         }
+        #if TOPSPOT_PASSTHROUGH_HELPER
+        let env: [UnsafeMutablePointer<CChar>?] = [nil]
+        let status = posix_spawn(&pid, executable.path, &actions, &attributes, argv, env)
+        #else
         let status = posix_spawn(&pid, executable.path, &actions, &attributes, argv, environ)
+        #endif
         guard status == 0 else {
             [input[1], output[0], errors[0]].forEach { close($0) }
             throw SpawnError.spawn(status)
@@ -117,31 +123,43 @@ final class EngineChild: @unchecked Sendable {
     }
 
     private func watch(output: Int32, errors: Int32) {
+        #if TOPSPOT_PASSTHROUGH_HELPER
+        let queue = DispatchQueue(label: "Topspot.routing.engine-child")
+        #else
         let queue = DispatchQueue(label: "\(HelperConstants.identifier).engine-child")
+        #endif
         readers = [
             lines(from: output, on: queue) { [weak self] line in self?.parseStats(line) },
             lines(from: errors, on: queue) { line in HelperLog.warn("engine: \(line)") },
         ]
         let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
-        source.setEventHandler { [weak self] in
-            guard let self else { return }
-            var status: Int32 = 0
-            if waitpid(self.pid, &status, 0) == self.pid { self.markExited(status) }
-        }
-        source.resume()
+        source.setEventHandler { [weak self] in self?.reapIfExited() }
         exitSource = source
-        // It may have exited before the source was armed, whose event then never comes.
-        var status: Int32 = 0
-        if waitpid(pid, &status, WNOHANG) == pid { markExited(status) }
+        source.resume()
+        // A child may exit before the source is armed. The same lock protects
+        // *all* reaping and signalling so a recycled pid is never signalled.
+        reapIfExited()
     }
 
-    /// Once, whichever of the exit event and the check above sees it first.
-    private func markExited(_ status: Int32) {
-        lock.lock(); let wasAlive = _alive; _alive = false; lock.unlock()
-        guard wasAlive else { return }
+    private func reapIfExited() {
+        lock.lock()
+        guard _alive else { lock.unlock(); return }
+        var status: Int32 = 0
+        var waited: pid_t
+        repeat { waited = waitpid(pid, &status, WNOHANG) } while waited < 0 && errno == EINTR
+        guard waited == pid || (waited < 0 && errno == ECHILD) else { lock.unlock(); return }
+        _alive = false
+        lock.unlock()
         HelperLog.info("engine exited (status \(status))")
         exitSource?.cancel()
         exited.signal()
+    }
+
+    private func signalOwnedChild(_ signo: Int32) {
+        lock.lock(); defer { lock.unlock() }
+        // Only this object reaps this exact child, under the same lock. Before
+        // reaping, even an exited child's PID cannot designate a new process.
+        if _alive { _ = Darwin.kill(pid, signo) }
     }
 
     private func lines(from fd: Int32, on queue: DispatchQueue, _ handle: @escaping (String) -> Void) -> DispatchSourceRead {
@@ -182,14 +200,14 @@ final class EngineChild: @unchecked Sendable {
     /// Ends the engine (SIGTERM exits it at once); true if it was gone within `timeout`.
     func stop(timeout: TimeInterval) -> Bool {
         guard isAlive else { return true }
-        Darwin.kill(pid, SIGTERM)
+        signalOwnedChild(SIGTERM)
         return waitForExit(timeout: timeout)
     }
 
     /// Ends it regardless; the kernel frees its sockets and its utun reference.
     func kill() {
         guard isAlive else { return }
-        Darwin.kill(pid, SIGKILL)
+        signalOwnedChild(SIGKILL)
         _ = waitForExit(timeout: 2)
     }
 

@@ -1,0 +1,21 @@
+# Direct (non-App-Store) Mac distribution only. The standard Topspot.yml still
+# generates the sandboxed application. Never sign or install from a test run.
+include:
+  - Topspot.yml
+name: TopspotDirect
+targets:
+  TopspotMac:
+    entitlements:REPLACE:
+      path: Config/PassthroughDirect.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(TOPSPOT_ID).mac
+    settings:
+      base:
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        TOPSPOT_ROUTING_PROFILE: TOPSPOT_NATIVE_ROUTING
+  TopspotRouting:
+    settings:
+      base:
+        TOPSPOT_ROUTING_PROFILE: TOPSPOT_NATIVE_ROUTING

@@ -1,6 +1,8 @@
 # Hardware validation · protocol, not results
 
-No Topspot device runs recorded. File sanitized summaries as `evidence/runs/YYYY-MM-DD-<id>.md` from [the templates](#how-to-file-evidence). Keep raw traces private. No device names, network identifiers, destinations, keys or personal paths.
+**Current status:** [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md). Prior owner-observed direct SOCKS/HTTPS through a phone is not a system-wide device run for this revision. No such run is claimed below.
+
+This protocol does not record a passing system-routing device trial. File sanitized summaries as `evidence/runs/YYYY-MM-DD-<id>.md` from [the templates](#how-to-file-evidence). Keep raw traces private. No device names, network identifiers, destinations, keys or personal paths.
 
 ## Control acceptance before proxy trials
 

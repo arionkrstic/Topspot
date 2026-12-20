@@ -8,7 +8,7 @@ Run `sh tools/tests/topspot-macos/native-menu/test.sh` in the checkout with Swif
 
 ## Current release gate
 
-The current checkout is **relay-only at runtime**. The native profile compiles unsigned, but the sandboxed Mac app is not permitted to register this unsandboxed helper on supported macOS versions. Do not try to activate this helper, alter App Sandbox, or edit the system proxy to work around that. The attended routing steps below apply only to a future compatible signed build. For today’s relay, use the [foreground W1 procedure](../evidence/W1-first-demo-procedure.md).
+The **standard sandboxed app** is relay-only. The separate **TopspotDirect** build wires Connect to the original Passthrough engine; no matching signed install, physical connectivity or system restoration has been verified in this run. Do not change the sandboxed profile or the system proxy as a workaround. Start with the [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md); the checks below require separate approval for installation and temporary networking. For today’s relay, use the [foreground W1 procedure](../evidence/W1-first-demo-procedure.md).
 
 ## Attended check on your own Mac and iPhone
 

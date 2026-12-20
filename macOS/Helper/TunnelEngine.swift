@@ -1,9 +1,14 @@
+// Passthrough original, modified for Topspot (Apache-2.0): scoped service publication and teardown.
 import Foundation
 import SystemConfiguration
 
 /// Owns the utun interface and the tun2socks engine process (`EngineChild`).
 final class TunnelEngine {
     struct Config {
+        #if TOPSPOT_PASSTHROUGH_HELPER
+        // Inject only publication; interface, child, MTU and split-route ordering remain upstream.
+        var publishOwnedService: ((String, Config) throws -> Void)?
+        #endif
         var socksPort: UInt16 = 17890
         var username = ""
         var password = ""
@@ -32,13 +37,17 @@ final class TunnelEngine {
         }
     }
 
+    #if !TOPSPOT_PASSTHROUGH_HELPER
     private static let serviceID = "\(HelperConstants.identifier).tunnel"
+    #endif
     private var fd: Int32 = -1
     private(set) var interfaceName: String?
     private var child: EngineChild?
     /// Kept for the tunnel's lifetime: values are published as *temporary* so
     /// configd drops them by itself if this process dies.
+    #if !TOPSPOT_PASSTHROUGH_HELPER
     private lazy var store: SCDynamicStore? = SCDynamicStoreCreate(nil, "Passthrough" as CFString, nil, nil)
+    #endif
     private var config: Config?
     private var startedAt: Date?
     private var storeKeys: [String] = []
@@ -49,6 +58,7 @@ final class TunnelEngine {
     private(set) var ipv6Blocked = false
     static let ipv6Halves = ["::/1", "8000::/1"]
     var ipv4Gateway: String? { config?.ipv4Gateway }
+    #if !TOPSPOT_PASSTHROUGH_HELPER
     /// DNS servers the VPN layer wants used instead of the configured ones.
     private var dnsOverride: [String]?
     /// "First" normally; "Last" while the VPN layer is primary on top of us.
@@ -75,6 +85,8 @@ final class TunnelEngine {
         }
     }
 
+    #endif
+
     // MARK: Start / stop
 
     func start(_ config: Config) throws {
@@ -93,7 +105,9 @@ final class TunnelEngine {
 
         let child = try EngineChild.spawn(executable: try Self.engineExecutable(), config: Self.yaml(for: config), tunFD: fd)
         self.child = child
+        #if !TOPSPOT_PASSTHROUGH_HELPER
         EnginePIDs.record(child.pid, for: Self.pidName)
+        #endif
         if child.waitForExit(timeout: 0.6) {
             self.child = nil
             throw EngineError.engineExited
@@ -106,12 +120,18 @@ final class TunnelEngine {
             try run("/sbin/route", ["-q", "-n", "add", "-inet6", "8000::/1", "-interface", name])
         }
         ipv6Blocked = false
+        #if TOPSPOT_PASSTHROUGH_HELPER
+        guard let publish = config.publishOwnedService else { throw EngineError.command("service publication", -1) }
+        try publish(name, config)
+        #else
         publishNetworkService(name: name, config: config)
         createKeepaliveInterface()
+        #endif
         startedAt = Date()
         HelperLog.info("tunnel up on \(name) → 127.0.0.1:\(config.socksPort)")
     }
 
+    #if !TOPSPOT_PASSTHROUGH_HELPER
     /// Follows the phone's network: without IPv6 there, the tunnel's IPv6
     /// routes become reject routes, so apps fall back to IPv4 at once instead of
     /// hanging on connections tun2socks accepts but the phone can never make.
@@ -131,9 +151,14 @@ final class TunnelEngine {
                                  : "phone's network has no IPv6; rejecting IPv6 so apps use IPv4 at once")
     }
 
+    #endif
+
     func stop() {
         guard fd >= 0 || isRunning else { return }
         HelperLog.info("stopping tunnel")
+        // Topspot: our sole-owned utun's routes vanish with its final descriptor;
+        // never delete a prefix which another VPN may have replaced.
+        #if !TOPSPOT_PASSTHROUGH_HELPER
         retractNetworkService()
         destroyKeepaliveInterface()
         if let name = interfaceName {
@@ -148,14 +173,19 @@ final class TunnelEngine {
                 _ = try? run("/sbin/route", ["-q", "-n", "delete", "-inet6", "8000::/1", "-interface", name])
             }
         }
+        #endif
         if let child {
             if !child.stop(timeout: 2) {
                 HelperLog.error("engine did not stop within 2 s; killing it")
+                #if !TOPSPOT_PASSTHROUGH_HELPER
                 Self.recordStuckEngine(pid: child.pid)
+                #endif
                 child.kill()
             }
             self.child = nil
+            #if !TOPSPOT_PASSTHROUGH_HELPER
             EnginePIDs.clear(Self.pidName)
+            #endif
         }
         // The utun goes away once no process holds it: ours here, the
         // engine's when it exited.
@@ -166,6 +196,7 @@ final class TunnelEngine {
         config = nil
     }
 
+    #if !TOPSPOT_PASSTHROUGH_HELPER
     func status() -> [String: Any] {
         let stats = isRunning ? child?.stats ?? EngineChild.Stats() : EngineChild.Stats()
         var dict: [String: Any] = [
@@ -179,6 +210,8 @@ final class TunnelEngine {
         if let startedAt { dict[TunnelStatusKey.since] = startedAt.timeIntervalSince1970 }
         return dict
     }
+
+    #endif
 
     // MARK: utun
 
@@ -227,11 +260,18 @@ final class TunnelEngine {
     private static func engineExecutable() throws -> URL {
         if let engineCopy, BundledEngines.isIntactCopy(engineCopy) { return engineCopy }
         guard let helper = Bundle.main.executableURL else { throw EngineError.engineExited }
+        #if TOPSPOT_PASSTHROUGH_HELPER
+        guard let base = Bundle.main.object(forInfoDictionaryKey: "TopspotBase") as? String,
+              Bundle.main.bundleIdentifier == base + ".routing" else { throw EngineError.engineExited }
+        let copy = try BundledEngines.stagedEngine(helper, identifier: base + ".routing")
+        #else
         let copy = try BundledEngines.stagedEngine(helper, identifier: Bundle.main.bundleIdentifier ?? "\(HelperConstants.identifier).helper")
+        #endif
         engineCopy = copy
         return copy
     }
 
+    #if !TOPSPOT_PASSTHROUGH_HELPER
     /// Samples the engine process before it is killed and logs its engine
     /// thread's stack, so the report shows what it was stuck on.
     private static func recordStuckEngine(pid: pid_t) {
@@ -266,9 +306,11 @@ final class TunnelEngine {
         if !piece.isEmpty { HelperLog.error("stuck engine stack:\n\(piece)") }
     }
 
+    #endif
+
     // MARK: Engine config
 
-    private static func yaml(for c: Config) -> String {
+    static func yaml(for c: Config) -> String {
         var lines = [
             "tunnel:",
             "  name: \(c.ipv4Address)",
@@ -304,6 +346,7 @@ final class TunnelEngine {
 
     // MARK: Routing helpers
 
+    #if !TOPSPOT_PASSTHROUGH_HELPER
     /// Runs a command and returns its trimmed stdout.
     private func runCapture(_ path: String, _ arguments: [String]) throws -> String {
         let process = Process()
@@ -342,6 +385,8 @@ final class TunnelEngine {
         keepaliveIf = nil
     }
 
+    #endif
+
     @discardableResult
     private func run(_ path: String, _ arguments: [String]) throws -> Int32 {
         let process = Process()
@@ -359,6 +404,7 @@ final class TunnelEngine {
 
     /// Registers the utun as a first-ranked network service so macOS treats the
     /// Mac as online, elects it primary, and hands mDNSResponder our DNS servers.
+    #if !TOPSPOT_PASSTHROUGH_HELPER
     private func publishNetworkService(name: String, config: Config) {
         guard let store else {
             HelperLog.warn("SCDynamicStoreCreate failed; DNS may not resolve")
@@ -406,4 +452,5 @@ final class TunnelEngine {
         for key in storeKeys { SCDynamicStoreRemoveValue(store, key as CFString) }
         storeKeys = []
     }
+    #endif
 }

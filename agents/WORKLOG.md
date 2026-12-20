@@ -1133,3 +1133,105 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Source SHA-256 for the original TunnelEngine matches the fork baseline; Topspot.yml and RouteService on current main select the custom TrialTunnel. No runtime activation.
 - Blockers: Signed, owner-approved physical connectivity and independent rollback evidence are outstanding.
 - Next: Wire one engine owner, distinguish sandboxed and direct distribution, verify owner-scoped teardown, then compile all Apple application targets.
+
+## 2026-12-20 · R1.1 · Passthrough integration · main · active
+- Work: Add a small direct-distribution XcodeGen spec inheriting the original targets, plus a read-only effective-settings gate. Keep the normal project sandboxed and the direct host hardened with its original application Keychain group.
+- Evidence: Generated the combined project twice. An initial plain build-setting override still selected the sandboxed entitlements. Replaced the entitlement specification and verified that the generated host now selects only the direct entitlement path and correct Keychain group. No sign, install, registration or live changes.
+- Blockers: Needs restored source membership, integrated product checks and separate approved physical proof.
+- Next: Check resolved host and helper settings in both projects and the compiled helper's nonmutating engine marker.
+
+## 2026-12-20 · R1.1 · Helper owner · main · active
+- Work: Connect the existing signed, single-owner helper boundary to Passthrough and implement bounded, owned teardown.
+- Evidence: Compared the original helper and engine at the pinned baseline with the current route service. The old immediate process exit does not ask a separate engine child to stop.
+- Blockers: No live install or privileged registration is authorized. Signed or physical success is not inferred.
+- Next: Exercise failure and ownership paths offline and integrate with the direct-profile owner.
+
+## 2026-12-20 · R1.1 · Helper owner · main · paused
+- Work: Version the signed direct-helper identify handshake, reject sandboxed hosts before registration, drop forwarding-child privileges and funnel all owner losses through one bounded stop.
+- Evidence: Two app-client build modes passed with OS doubles, four static guards passed, and the actual signing gate typechecked on the Apple SDK. Four dummy-engine entry modes and concurrent/stalled cleanup passed. See evidence/PASSTHROUGH-HELPER-OWNERSHIP.md.
+- Blockers: No signed install, on-device helper registration, real Hev activation or physical recovery was performed. No user network or VPN was changed.
+- Next: Independently compile the integrated source with the real adapter. Before any hardware run, obtain permission and follow the evidence handoff; Disconnect applies only to the owned session.
+
+## 2026-12-20 · W1.1 · Independent acceptance · main · active
+- Work: Claim a separate clean checkout for reproducing baseline target selection and checking the integrated source and safe test entry point.
+- Evidence: At 8237b9d, the upstream TunnelEngine matches c5096ae, but TopspotRouting includes the custom source and RouteService starts TrialTunnel.
+- Blockers: No signed, attended system-wide test is authorized.
+- Next: Add a bounded, explicitly unproxied system test that attributes the actual transfer to the reported interface; verify the integrated helper membership separately.
+
+## 2026-12-20 · W1.1 · Independent acceptance · main · active
+- Work: Added direct system DNS/HTTPS diagnostic, generated helper membership/link checker, and bounded physical verification procedure.
+- Evidence: Fourteen offline system-probe cases plus five membership cases pass. Previous compiled helper was correctly rejected for missing upstream sources. No real network call or helper execution.
+- Blockers: Integrated product evidence pending. Signed physical Connect, ordinary Internet and complete Disconnect remain unverified.
+- Next: Re-run membership on a fresh unstripped Debug product for the integrated revision. The separate attended test uses a unique controlled TLS endpoint with normal OS DNS and independent phone evidence. Revert the diagnostic commit to roll back.
+
+## 2026-12-20 · W1.1 · Independent acceptance · main · active
+- Work: Address reviewer feedback: reject active/unreadable global and scoped proxy/PAC settings before lookup and recheck after transfer. Use no proxy override options. Look for the old linked engine as well as generated input membership.
+- Evidence: Eighteen inert route-probe cases and seven build-membership cases passed; they include enabled PAC, scoped proxy, missing settings, late changes and residual old symbols.
+- Blockers: Real Mac networking, the carrier path and live rollback remain untested.
+- Next: Run the nonexecuting product checks on the integrated Debug helper. Roll back by reverting this diagnostic-only change.
+
+## 2026-12-20 · W1.2 · Restore transport · main · active
+- Work: Trace relay entry, selected transport and route evidence in the Passthrough restore.
+- Evidence: Confirmed source at 8237b9d binds the IPv4 loopback listener and attaches the authenticated mux. A ready-to-ready resume can occur without any change to coarse relay state.
+- Blockers: Current active route, underlay binding and carrier reachability cannot be inferred from the source.
+- Next: Reproduce stale route proof in the isolated Mac fixture; verify the guard after a same-kind resume.
+
+## 2026-12-20 · W1.2 · Restore transport · main · done
+- Work: Gate local listener readiness on a live attached mux; invalidate old HTTPS evidence on every authorized replacement, including same-kind resumes. Retain an already-owned interface during the bounded verification handoff; do not re-register the helper. Separate the menu's DNS and Internet evidence.
+- Evidence: A new offline assertion failed before the fix and passed after, with stale and current callbacks distinguished. Apple listener and 12 production-path SOCKS admissions to one controlled origin passed. See evidence/RESTORE-PASSTHROUGH-TRANSPORT.md.
+- Blockers: Ordinary macOS DNS, IPv6, carrier egress, physical handoffs, live interface installation and rollback were not exercised by these checks.
+- Next: Repeat the same isolated scripts on the integrated revision, then run the attended acceptance protocol only with permission. Revert this lane's changes alone to roll back.
+
+## 2026-12-20 · R1.1 · Engine restore · main · active
+- Work: Claim the original helper engine, child, staging and Mac adapter in an isolated worktree.
+- Evidence: Baseline and main TunnelEngine.swift share Git blob 1b8bbe542185d56b349e442f2913d36055cd5697; the current Topspot helper calls TrialTunnel.
+- Blockers: No signed device or live routing approval.
+- Next: Verify upstream compilation before changing target membership; leave system network untouched.
+
+## 2026-12-20 · R1.1 · Engine restore · main · done
+- Work: Reuse original TunnelEngine and EngineProcess, preserving child and route ordering; isolate executable staging and scoped service ownership, remove in-process production rewrite.
+- Evidence: Original complete helper compiled arm64; direct engine adapter typecheck passed; actual Hev socketpair child started, returned stats and terminated twice. Portable historical controls passed. See evidence/PASSTHROUGH-ENGINE-RESTORE.md.
+- Blockers: Unsigned/offline work does not establish signed helper activation, real internet or route restoration.
+- Next: Run python3 tools/tests/passthrough-child/run.py at the integrated revision; arrange attended physical acceptance before calling routing proven. Revert adapter with target membership to roll back.
+
+## 2026-12-20 · R1.1 · Passthrough integration · main · active
+- Work: Integrate the reviewed helper, engine, transport and verifier; select original engine sources through the helper target, with separate direct activation and sandboxed default.
+- Evidence: Engine and helper interfaces agree on a versioned identify selector, start, maintain and owned stop. Independent local child and registration fixtures complete; no runtime route mutation.
+- Blockers: Exact integrated compile, evidence reconciliation and physical path verification outstanding.
+- Next: Generate both projects, check actual Swift target inputs and named compiled engine, build the phone SDKs, and rerun the probe matrix.
+
+## 2026-12-20 · R1.1 · DNS verification · main · active
+- Work: Compare the original client resolver defaults and Topspot phone egress under an isolated fixture, before any resolver change.
+- Evidence: Verified base 8237b9d, original app callers use persisted resolver preferences and the custom verifier probes only a root SOA over numeric UDP.
+- Blockers: No approved live route or phone-side carrier observation.
+- Next: Exercise the production relay parser with identical root SOA and A questions, distinct no-target/timeout results, and wire-level UDP and TCP controls.
+
+## 2026-12-20 · R1.1 · DNS verification · main · done
+- Work: Build a pinned upstream/candidate Apple SOCKS fixture and bounded public-question, no-fallback attended diagnostic; retain stock phone egress and resolver privacy.
+- Evidence: tools/tests/restore-dns/run.py passed the same 8 cases on both versions, including 2 transports and silence versus explicit refusal. test_attended.py passed 23 socketpair/classification checks. Corrected a fixture-only Python timeout portability mismatch and an incorrect initializer call before reruns. See evidence/PASSTHROUGH-RESTORE-DNS.md.
+- Blockers: The first unresolved physical DNS boundary is a reply from the chosen resolver after relay admission. No carrier DNS server, interface or system resolver was observed; no DoH substitution or physical connectivity claim.
+- Next: Repeat the offline commands on the integrated revision. With approval, run the phone-role diagnostic, independently test system resolution, controlled HTTPS and phone cellular counters, disconnect and compare prior state. Offline rollback is to revert these fixture and documentation changes.
+
+## 2026-12-20 · R1.1 · Engine restore · main · done
+- Work: Tighten the existing staging path after helper-owner review. Require both directories to be owner-only root directories and never recursively remove a collision in the Topspot build.
+- Evidence: Six synthetic file metadata assertions passed; the two real unprivileged child cycles passed again. The original Passthrough target rebuilt arm64 after factoring its shared staging source.
+- Blockers: This is not an actual privileged install, staging or connection result.
+- Next: Repeat the packaged-helper tests on the integrated source. Revert the engine with its associated target wiring to roll back.
+
+## 2026-12-20 · R1.1 · Passthrough integration · main · active
+- Work: Restored the bounded response check against the selected resolver after the real child starts and macOS elects its service. Previous intermediate wiring checked election only. An exception still unwinds the owned engine. Corrected the handoff test’s synthetic manifest to the package’s actual macOS 14 deployment floor.
+- Evidence: Code inspection showed the previous helper called verifyResolverResponse, while the initial restore did not. The new injected three-outcome harness checks order, early stop and propagation. The old handoff test previously targeted macOS 12 and failed compilation against Duration, unlike the actual app.
+- Blockers: A returned root-SOA packet is not proof of ordinary name resolution. No real selected-resolver answer or physical system-wide request has been observed.
+- Next: Repeat the engine child and mux fixtures, clean-build the direct app, and do not authorize installation or routing from these fixtures.
+
+## 2026-12-20 · R1.1 · Passthrough integration · main · active
+- Work: Preserve known route inventory and selected-DNS failures as fixed labels rather than collapsing everything to an unidentified error. New stage labels never forward command text, paths or arbitrary NSError details. Updated stale recording doubles in the Mac removal fixture; a rejected peer must make zero route requests.
+- Evidence: The previous helper converted every start error to the same generic message and the previous removal harness failed to compile after native Connect was added. Tested fixed stage mapping with sensitive synthetic strings; exercised real child startup in a socketpair, fake helper cleanup and unavailable/available peer paths.
+- Blockers: Runtime failures on a real signed installation remain to be measured.
+- Next: Compile these reviewed labels into both Mac products and publish the final build and physical verification matrix. If needed revert this diagnostic-only change without removing the previous DNS gating fix.
+
+## 2026-12-20 · R1.1 · Passthrough integration · main · blocked
+- Work: Consolidated all six restore lanes, preserved the original app's selected-resolver readiness gate, corrected stale handoff/removal test fixtures, documented modified upstream components and separated the tested direct and standard Mac profiles. Updated the homepage, roadmap, design, operator guide, evidence map and handoff.
+- Evidence: Fresh unsigned Apple target builds and actual generated/linked helper membership; 809 Swift package tests; real embedded child on a private socketpair; compared actual loopback DNS forwarding on original/candidate (8 each), 23 stage tests, 66 coexistence assertions, 12 local SOCKS admissions and checked teardown/handoff fixtures. See evidence/PASSTHROUGH-RESTORE-HANDOFF.md for what each did and did not exercise.
+- Blockers: No approved signed install/activation on this candidate, no real system DNS + unproxied known-body HTTPS and independently corroborated phone cellular egress, and no observed live cleanup. Generic iOS SDK compile is not a simulator or device execution.
+- Next: With separate owner authorization for the exact build, meet the physical gates in the handoff and retain stage-level evidence rather than relaxing checks. Code rollback is a reviewed revert of restore changes; no installed product or system state changed during this run.

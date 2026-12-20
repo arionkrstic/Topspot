@@ -1,5 +1,5 @@
-// Portable tests for the production activation transaction and HEV worker gate.
-// Compile with -D TOPSPOT_ENGINE_FIXTURE and Topspot/RoutingHelper/Tunnel.swift. No system networking.
+// Historical rewrite policy/ownership controls, not evidence of the current engine.
+// Compile with Tunnel.swift and PassthroughDNSPublication.swift. No system networking.
 import Foundation
 private enum FixtureFailure: Error { case injected }
 @main enum TunnelEngineFixture {

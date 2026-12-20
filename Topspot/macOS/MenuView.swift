@@ -46,6 +46,9 @@ struct MenuView: View {
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Internet access", value: route.internet)
                 LabeledContent("Mac networking", value: route.networking)
+                // An HTTPS transaction can reuse a cached address. It is not an
+                // independent proof of an ordinary, fresh DNS lookup.
+                LabeledContent("System DNS", value: "Not separately tested")
                 // Preserving a route plan is not a successful private Tailscale transaction.
                 LabeledContent("Tailscale", value: "Not tested")
             }.font(.callout)

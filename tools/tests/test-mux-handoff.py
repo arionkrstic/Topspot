@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PASSTHROUGH = ROOT / "Packages/PassthroughCore/Sources/PassthroughCore"
 MANIFEST = """// swift-tools-version:5.9
 import PackageDescription
-let package = Package(name: "PortableResumeCheck", targets: [
+let package = Package(name: "PortableResumeCheck", platforms: [.macOS(.v14)], targets: [
     .target(name: "PassthroughCore"), .target(name: "TopspotCore"),
     .testTarget(name: "ResumeIntegrationTests", dependencies: ["PassthroughCore", "TopspotCore"])
 ])

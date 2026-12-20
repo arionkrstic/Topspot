@@ -9,6 +9,14 @@ import Foundation
         precondition(NSXPCConnection.latest == nil && svc.registrations == 0)
         print("PASS: candidate-disabled build cannot start or register.")
         #else
+        RouteIdentity.permitsDirectRegistration = false
+        do { _ = try app.prepare(); fatalError("sandboxed host registered") } catch {}
+        do { try await app.remove(); fatalError("sandboxed host unregistered") } catch {}
+        svc.status = .enabled
+        do { _ = try await app.begin(); fatalError("sandboxed host opened XPC") } catch {}
+        precondition(svc.registrations == 0 && svc.removals == 0 && NSXPCConnection.latest == nil)
+        svc.status = .notRegistered
+        RouteIdentity.permitsDirectRegistration = true
         let pending = try app.prepare()
         precondition(svc.registrations == 1 && pending == .awaitingApproval)
         do { _ = try await app.begin(); fatalError("unapproved begin") } catch {}

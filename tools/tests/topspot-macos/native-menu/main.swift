@@ -118,7 +118,8 @@ let second = attempts[1]
 first.registration?(.installed) // original auth reply must not reopen an old generation
 precondition(first.interface == nil)
 second.greeting?(.success(())); second.registration?(.installed); second.interface?("utun42")
-precondition(screen().internet == "Checking…" && !screen().verified)
+precondition(screen().internet == "Checking…" && !screen().verified &&
+             screen().networking == "Interface active; Internet not verified")
 second.verification?(.failure(.dns))
 precondition(!screen().verified && !screen().mayStart && machine.detail.contains("resolve"))
 machine.observedRestoration(of: "different"); precondition(machine.cleanupUnverified)
@@ -135,7 +136,7 @@ let expire = third.delays.first { $0.0 == 300 }!
 expire.1()
 let expired = NativeMenuPresentation(phase: machine.phase, session: radio, proxyReady: listener,
                                      cleanupUnverified: machine.cleanupUnverified, awaitingRecheck: true)
-precondition(!expired.verified && expired.internet == "Check expired" && expired.icon == "clock")
+precondition(!expired.verified && expired.internet == "Check needed" && expired.icon == "clock")
 machine.retry()
 originalVerification?(.success(())); precondition(!screen().verified)
 third.verification?(.success(())); precondition(screen().verified)
@@ -147,3 +148,28 @@ for (_, stale) in third.delays { stale() }
 third.verification?(.success(()))
 precondition(third.ended == 1 && !screen().verified && attempts.count == 3)
 print("Connection-to-menu rehearsal: consent, stale approval, unattributed/unfinished route, broken DNS, observed restoration, retry, verification, path display and disconnect.")
+
+// A resumed mux can remain ready from the listener's point of view, even when the
+// replacement has the same transport kind. In-flight HTTPS belongs to the old path.
+var swaps = [InertIO]()
+let resumed = NativeRouteSession(enabled: true) { let io=InertIO(); swaps.append(io); return io }
+resumed.connect(); resumed.update(.ready)
+let owner = swaps[0]
+owner.greeting?(.success(())); owner.registration?(.installed); owner.interface?("utun42")
+let oldHTTPS = owner.verification
+resumed.update(.switchingPath); resumed.update(.ready)
+precondition(swaps.count == 1 && owner.ended == 0 && resumed.canRecheckInternet,
+             "A completed brief handoff during verification must not create another route or reuse old proof")
+oldHTTPS?(.success(()))
+precondition(resumed.phase == .verifyingRoute && resumed.canRecheckInternet)
+resumed.retry()
+let replacement = owner.verification
+oldHTTPS?(.success(()))
+precondition(resumed.phase == .verifyingRoute)
+replacement?(.success(()))
+precondition(resumed.phase == .connected)
+resumed.update(.switchingPath); resumed.update(.ready)
+precondition(resumed.canRecheckInternet && swaps.count == 1 && owner.ended == 0)
+resumed.disconnect()
+precondition(owner.ended == 1)
+print("Resumed mux: stale HTTPS discarded, replacement needs fresh proof, route owner retained once.")

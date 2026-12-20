@@ -108,3 +108,10 @@ Test-only tool outside the repository: Python `noiseprotocol` 0.3.1 (MIT) genera
 | `Packages/PassthroughCore/Sources/PassthroughCore/DNSRedirect.swift` | Added `deviceServer(from:)` (the phone's resolver or nil) and `refusal(for:)` (a DNS REFUSED answer). `server(from:)` result unchanged. Marked in the file header. | 2026-12-19 |
 
 - Topspot changes to inherited `Packages/PassthroughCore/Sources/PassthroughCore/Mux.swift`: invalidate queued read callbacks when their transport is detached, and allow opt-in in-memory stream correlation in controlled fixtures. No wire-format or cryptographic changes.
+
+## R1.1 restore: modified upstream files (2026-12-20)
+
+- `macOS/Helper/TunnelEngine.swift`: same upstream source selected by both projects; compile-time scoped integration for Topspot's owned service, staging, interface and cleanup. Not byte-identical to the original.
+- `macOS/Helper/EngineProcess.swift`: original Hev child protocol, additional Topspot lifecycle and child-environment restrictions.
+- `macOS/Helper/Shell.swift` → `macOS/Helper/StagedEngines.swift`: shared signed-executable staging extracted; the direct build uses its own checked directory and does not link the upstream command/recovery service.
+- `Vendor/HevSocks5Tunnel` remains unchanged; see its included licenses and the existing NOTICE / third-party notices. No Ethernet code or substitute network stack imported. [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md).

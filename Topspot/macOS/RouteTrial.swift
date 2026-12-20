@@ -143,9 +143,9 @@ private final class MacRouteEffects: NativeRouteEffects {
                     if index != 0 { self.receipt((name, index, id.uuidString)) }
                 }
                 self.mark(.helperConnected); self.mark(.interfaceCreated)
-                // By contract begin verifies the installed split routes and resolver path;
-                // it does not alone prove general packet forwarding or carrier attribution.
-                self.mark(.routesInstalled); self.mark(.dnsInitialized)
+                // Begin acknowledges a helper-owned interface and routes; even publishing
+                // DNS settings does not establish that an ordinary, fresh name resolved.
+                self.mark(.routesInstalled)
                 completion(name)
             } catch {
                 guard !self.retired else { return }

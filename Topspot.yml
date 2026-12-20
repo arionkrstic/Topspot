@@ -42,13 +42,20 @@ targets:
   # peer Wi-Fi listener, the local SOCKS5 proxy on 127.0.0.1 and the optional USB path.
   # Runtime activation is intentionally not enabled by the default build.
   # macOS 14.2+ does not let this sandboxed app register an unsandboxed job.
-  # TOPSPOT_ROUTING_PROFILE is set only by the unsigned candidate compile check.
+  # The separate direct-distribution spec enables the original Passthrough
+  # engine. The standard sandboxed app keeps relay-only Connect.
   TopspotRouting:
     type: tool
     platform: macOS
     sources:
       - path: Topspot/RoutingHelper/main.swift
-      - path: Topspot/RoutingHelper/Tunnel.swift
+      # The same original engine sources used by the fork. No custom/in-process
+      # tunnel, generic VPN engine, shell, feth or hotspot controller is linked.
+      - path: macOS/Helper/TunnelEngine.swift
+      - path: macOS/Helper/EngineProcess.swift
+      - path: macOS/Helper/StagedEngines.swift
+      - path: Topspot/RoutingHelper/PassthroughRouteEngineAdapter.swift
+      - path: Topspot/RoutingHelper/PassthroughDNSPublication.swift
       - path: Topspot/RoutingIPC
       - path: Packages/TopspotCore/Sources/TopspotCore/RoutingLease.swift
       - path: Topspot/RoutingHelper/NativeRouteCoexistence.swift
@@ -58,7 +65,7 @@ targets:
       - path: Packages/TopspotCore/Sources/TopspotCore/RoutingHelperPolicy.swift
     settings:
       base:
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(TOPSPOT_ROUTING_PROFILE)
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) TOPSPOT_PASSTHROUGH_HELPER $(TOPSPOT_ROUTING_PROFILE)
         PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).routing
         PRODUCT_NAME: TopspotRouting
         SKIP_INSTALL: YES

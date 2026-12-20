@@ -1,0 +1,14 @@
+# Restored Passthrough: relay boundary
+Starting revision: `8237b9d2cb1429047cb87af52d341bc33b19d182`. These are local tests on an Apple silicon Mac, not a system-wide Internet test. No helper was registered and no interface or system resolver was changed by these tests.
+
+| Boundary | Evidence | What it does not prove |
+|---|---|---|
+| Listener ownership | `sh tools/test-local-proxy.sh` used the Apple listener with an occupied IPv4 loopback port, explicit retry, a real accept, post-stop refusal, and discarded late notifications. | No data path or public Internet. |
+| Full local SOCKS/TCP | `python3 tools/tests/proxy-roundtrip/run.py`: 12 matched Mac admissions and downstream reads/writes; nine HTTP downloads of 524,296 bytes each; three 768 KiB bidirectional echoes; known digest, half-close and EOF. The test only permitted one test-owned local origin; a second origin was refused. Suspended, partial and stalled greetings failed closed. | A controlled localhost origin with a fixture-only destination exception, not a phone, authenticated radio, DNS result, or cellular connection. |
+| Route state after a link change | `sh tools/tests/topspot-macos/native-menu/test.sh`: Python is not needed. The Swift runner checked 484 rollout states plus simulated connect/retry/stop. A new check failed at baseline: a brief replacement during pending HTTPS destroyed the old owner. Now old callbacks cannot restore an Internet badge, the retained interface is not registered twice, the replacement needs independent evidence, and stop releases the owner once. | No active system route, UI screenshot, carrier, or physical switching. |
+
+The inherited Hev child must connect to Topspot's IPv4-only loopback listener on port 17890 and use its native SOCKS5 TCP stream format (method 0 on the listener, CONNECT 1 or forward-UDP 5). This is not app-layer authentication at the port; phone admission relies on the pre-existing authenticated session and transport, and the phone SOCKS listener remains disabled. The listener's bind and a method reply are deliberately not evidence of Internet. Stock phone egress remains strict-cellular. IPv4 and IPv6 command formats, DNS, UDP and carrier egress are separate outcomes; the above successful Apple transfer fixture exercises IPv4 TCP only.
+
+Physical underlays are unchanged: BLE does not use an IP path; USB uses the local usbmuxd socket and phone loopback only; peer discovery/data excludes disallowed interfaces and rejects non-peer paths, with interface-level policy still requiring physical validation. No underlay exceptions, pairing downgrade, new credentials, or proxy settings were introduced by this change.
+
+For device acceptance, use the project’s separate, approved physical protocol. Successful system browsing requires origin evidence from a normal unproxied app and corresponding cellular-side accounting; a successful HTTPS check alone cannot certify that a fresh DNS lookup worked.

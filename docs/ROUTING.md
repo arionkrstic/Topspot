@@ -1,8 +1,12 @@
 # System routing and safety (R1.1)
 
+## D34 · Restored direct-distribution engine · 2026-12-20
+
+The default app remains sandboxed and relay-only. A separate hardened direct Mac build now wires Connect to the **original** Passthrough utun and Hev child. It refuses unexpected service identities, conflicting routes and resolver failures. Neither the sandboxed build nor manually toggling its old compile flag is an alternative. See [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md). D33 and earlier trial notes below describe the preceding candidate.
+
 ## D33 · Native Connect lifecycle · 2026-12-20
 
-**Current activation blocker:** [macOS 14.2 and later](https://developer.apple.com/documentation/macos-release-notes/macos-14_2-release-notes) do not allow a sandboxed app to register an unsandboxed job through SMAppService. Topspot’s current Mac app is sandboxed and the candidate helper is not. Normal builds remain relay-only; no entitlement or operating-system approval is bypassed. The unsigned `--native-routing` profile only verifies compilation. Do not sign and run that profile as a workaround. Revisit activation with a documented supported deployment architecture and an attended restoration test.
+**D33 activation blocker (historical sandboxed candidate):** [macOS 14.2 and later](https://developer.apple.com/documentation/macos-release-notes/macos-14_2-release-notes) do not allow a sandboxed app to register an unsandboxed job through SMAppService. Topspot’s current Mac app is sandboxed and the candidate helper is not. Normal builds remain relay-only; no entitlement or operating-system approval is bypassed. The unsigned `--native-routing` profile only verifies compilation. Do not sign and run that profile as a workaround. Revisit activation with a documented supported deployment architecture and an attended restoration test.
 
 The product goal supersedes the earlier 60-second experiment below. Native Connect prepares the authenticated relay, uses macOS approval for the embedded service, establishes an owned virtual interface, and observes route and DNS state before claiming routing is active. A verified routed HTTPS response is separate evidence. Registration may persist; active routes and DNS are held only during an authorized, healthy connection. A renewable watchdog addresses loss of the app, helper, relay or expected route, not the length of a healthy session.
 

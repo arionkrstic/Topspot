@@ -1,7 +1,21 @@
-// The service has a single lifetime: one signed, foreground-console owner and
-// one process-owned tunnel. Every exit releases the descriptor and configd session.
+// Topspot's narrow, signed XPC service. Passthrough originally owns one utun
+// and an EngineChild; no unrelated VPN operations or startup sweeps are exposed.
 import Foundation
 import Darwin
+
+#if TOPSPOT_NATIVE_ROUTING && TOPSPOT_PASSTHROUGH_HELPER
+// The original child uses its inherited tun fd and ordinary outbound sockets;
+// never give the forwarding process the routing daemon's root credentials.
+private func prepareChildIdentity() -> Bool {
+    if getuid() != 0 || geteuid() != 0 {
+        return getuid() == geteuid() && getgid() == getegid() && getgid() != 0
+    }
+    guard let nobody = getpwnam("nobody") else { return false }
+    let uid = nobody.pointee.pw_uid, gid = nobody.pointee.pw_gid
+    return uid != 0 && gid != 0 && uid != uid_t.max && gid != gid_t.max
+        && setgroups(0, nil) == 0 && setgid(gid) == 0 && setuid(uid) == 0
+        && getuid() == uid && geteuid() == uid && getgid() == gid && getegid() == gid
+}
 
 final class RouteService: NSObject, RouteIPC, NSXPCListenerDelegate {
     private let queue = DispatchQueue(label: "Topspot.routing.owner")
@@ -10,26 +24,27 @@ final class RouteService: NSObject, RouteIPC, NSXPCListenerDelegate {
     private var handshake = RoutingLaunchHandshake()
     private var lease = RoutingOwnerLease()
     private let origin = ContinuousClock.now
+    private let endLock = NSLock()
+    private var ending = false
+    private var retired: Bool { endLock.lock(); defer { endLock.unlock() }; return ending }
     private var now: TimeInterval {
         let d = origin.duration(to: .now).components
         return Double(d.seconds) + Double(d.attoseconds) * 1e-18
     }
-
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection c: NSXPCConnection) -> Bool {
         guard let base = Bundle.main.object(forInfoDictionaryKey: "TopspotBase") as? String,
               Bundle.main.bundleIdentifier == base + ".routing",
               let requirement = RouteIdentity.requirement(for: base + ".mac"),
               c.effectiveUserIdentifier != 0, c.effectiveUserIdentifier == Self.consoleUID() else { return false }
-        // The requirement is enforced by Foundation before each incoming message.
-        do { try c.setCodeSigningRequirement(requirement) } catch { return false }
+        c.setCodeSigningRequirement(requirement)
         guard queue.sync(execute: {
-            guard owner == nil else { return false }
+            guard !retired, owner == nil else { return false }
             owner = c; ownerUID = c.effectiveUserIdentifier; return true
         }) else { return false }
         c.exportedInterface = NSXPCInterface(with: RouteIPC.self)
         c.exportedObject = self
-        c.interruptionHandler = { _exit(0) }
-        c.invalidationHandler = { _exit(0) }
+        c.interruptionHandler = { [weak self] in self?.requestEnd() }
+        c.invalidationHandler = { [weak self] in self?.requestEnd() }
         c.resume()
         return true
     }
@@ -37,77 +52,102 @@ final class RouteService: NSObject, RouteIPC, NSXPCListenerDelegate {
         var info = stat()
         return stat("/dev/console", &info) == 0 ? info.st_uid : 0
     }
-    private func fail(_ detail: String, _ reply: @escaping (Bool, String) -> Void) {
-        handshake.end(); lease.end()
-        // Give XPC a brief chance to deliver the stage result; cleanup never
-        // depends on the client receiving it. A failure is terminal for this PID.
-        alarm(1)
-        reply(false, detail)
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { _exit(1) }
-    }
-    // No route mutation: hand the owner a random service identity *before*
-    // begin, so it can observe exactly its own configd keys after a lost reply.
-    func identifyNativeSession(_ reply: @escaping (Bool, String) -> Void) {
+    // Retire exactly once. Queue teardown serially after any partial setup;
+    // independently bound the wait even if an external OS command is stuck.
+    // Forced death relies on the original child's parent pipe and fd lifetime,
+    // not on process-name or route-prefix sweeps. Never assert restored here.
+    func requestEnd() {
+        endLock.lock()
+        guard !ending else { endLock.unlock(); return }
+        ending = true
+        endLock.unlock()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6) { _exit(1) }
         queue.async { [self] in
-            guard ownerUID != 0, ownerUID == Self.consoleUID(), handshake.identify() else {
+            handshake.end(); lease.end()
+            PassthroughRouteEngineAdapter.stop()
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { _exit(0) }
+        }
+    }
+    private func fail(_ detail: String, _ reply: @escaping (Bool, String) -> Void) {
+        requestEnd()
+        reply(false, detail)
+    }
+    func identifyPassthroughSessionV1(_ reply: @escaping (Bool, String) -> Void) {
+        queue.async { [self] in
+            guard !retired, ownerUID != 0, ownerUID == Self.consoleUID(), handshake.identify() else {
                 fail("Helper session unavailable.", reply); return
             }
-            reply(true, TrialTunnel.serviceID.uuidString)
+            reply(true, PassthroughRouteEngineAdapter.serviceID.uuidString)
         }
     }
     func startNativeSession(_ reply: @escaping (Bool, String) -> Void) {
         queue.async { [self] in
-            guard ownerUID != 0, ownerUID == Self.consoleUID(), handshake.claimStart() else {
+            guard !retired, ownerUID != 0, ownerUID == Self.consoleUID(), handshake.claimStart() else {
                 fail("Helper session unavailable.", reply); return
             }
-            alarm(25)  // independent startup watchdog, including a blocked engine queue
+            alarm(25)
             do {
-                let iface = try TrialTunnel.start()
-                guard ownerUID == Self.consoleUID(), lease.begin(at: now) else {
-                    fail("Console session changed during setup.", reply); return
+                let iface = try PassthroughRouteEngineAdapter.start()
+                guard !retired, ownerUID == Self.consoleUID(), lease.begin(at: now) else {
+                    fail("Routing owner changed during setup.", reply); return
                 }
                 alarm(RoutingOwnerLease.timeout)
                 reply(true, iface)
                 tick()
             } catch {
-                fail((error as? LocalizedError)?.errorDescription ?? "System networking setup failed.", reply)
+                // A command-line error can contain device or network details.
+                fail(PassthroughRouteEngineAdapter.failureLabel(error), reply)
             }
         }
     }
     private func tick() {
         queue.asyncAfter(deadline: .now() + 1) { [self] in
-            guard ownerUID == Self.consoleUID(), lease.alive(at: now) else { _exit(0) }
+            guard !retired, ownerUID == Self.consoleUID(), lease.alive(at: now) else { requestEnd(); return }
             tick()
         }
     }
     func renewNativeSession(_ reply: @escaping (Bool, String) -> Void) {
         queue.async { [self] in
-            guard ownerUID == Self.consoleUID(), lease.alive(at: now) else {
+            guard !retired, ownerUID == Self.consoleUID(), lease.alive(at: now) else {
                 fail("The routing owner or its heartbeat expired.", reply); return
             }
-            do { try TrialTunnel.checkCoexistence() }
+            do { try PassthroughRouteEngineAdapter.checkCoexistence() }
             catch {
-                fail((error as? LocalizedError)?.errorDescription ?? "The network configuration changed.", reply)
-                return
+                fail(PassthroughRouteEngineAdapter.failureLabel(error), reply); return
             }
-            guard lease.alive(at: now, renew: true) else {
+            guard !retired, lease.alive(at: now, renew: true) else {
                 fail("The routing heartbeat expired.", reply); return
             }
             alarm(RoutingOwnerLease.timeout)
             reply(true, "")
         }
     }
-    // XPC peer loss is also a stop request, even during blocked activation.
-    func stopNativeSession() { _exit(0) }
+    func stopNativeSession() { requestEnd() }
 }
+#endif
 
-#if TOPSPOT_NATIVE_ROUTING
-guard getuid() == 0, let service = Bundle.main.bundleIdentifier, service.hasSuffix(".routing") else { exit(1) }
-signal(SIGALRM, SIG_DFL)
-var signals = sigset_t(); sigemptyset(&signals); sigaddset(&signals, SIGALRM)
-pthread_sigmask(SIG_UNBLOCK, &signals, nil)
-alarm(20)  // an unused Mach connection does not leave a privileged daemon behind
+#if TOPSPOT_NATIVE_ROUTING && TOPSPOT_PASSTHROUGH_HELPER
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--topspot-engine-identity" {
+    print(PassthroughRouteEngineAdapter.sourceMarker); exit(0)
+}
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == EngineProcess.flag {
+    guard prepareChildIdentity() else { exit(1) }
+    EngineProcess.run()
+}
+guard CommandLine.arguments.count == 1, getuid() == 0, geteuid() == 0,
+      let service = Bundle.main.bundleIdentifier, service.hasSuffix(".routing") else { exit(1) }
+// Honor launchd termination and watchdogs on an independent queue, rather than
+// defaulting to an immediate exit that skips orderly stop of the engine child.
 let delegate = RouteService()
+var sources: [DispatchSourceSignal] = []
+for signo in [SIGTERM, SIGINT, SIGALRM] {
+    signal(signo, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: signo, queue: .global())
+    source.setEventHandler { delegate.requestEnd() }
+    source.resume()
+    sources.append(source)
+}
+alarm(20)
 let listener = NSXPCListener(machServiceName: service)
 listener.delegate = delegate
 listener.resume()

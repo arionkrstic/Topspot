@@ -43,7 +43,14 @@ struct Link {
     var peer: PeerID
     mutating func replaceAllowedKeys(_ keys: [Data]) {}
 }
+final class RoutingRecorder {
+    private(set) var requests = 0
+    func connect() { requests += 1 }
+}
 final class Client {
+    let routing = RoutingRecorder()
+    private(set) var readinessUpdates = 0
+    func updateRoutingReadiness() { readinessUpdates += 1 }
     var pairedPhones = ["A", "B", "C"], pendingRemovals: Set<PeerID> = []
     var lastAuthenticated: [PeerID: Int] = [:], confirmingPhone: PeerID?, secure: Link?
     var sessionPhone: PeerID?, selectedPhone: PeerID?, knownGateway: Int?, pairingMode=false
@@ -71,8 +78,8 @@ checks = r"""
         c.revoke("A")
         precondition(c.pairedPhones.contains("A") && c.store.keys.contains("A") && !c.availablePhones.contains("A"))
         precondition(c.selectedPhone == "B" && c.logs.isEmpty)
-        c.selectedPhone = "A"; c.connect(); precondition(c.driver.dialled.isEmpty)
-        c.selectedPhone = "B"; c.connect(); precondition(c.driver.dialled == ["B"])
+        c.selectedPhone = "A"; c.connect(); precondition(c.driver.dialled.isEmpty && c.routing.requests == 0 && c.readinessUpdates == 0)
+        c.selectedPhone = "B"; c.connect(); precondition(c.driver.dialled == ["B"] && c.routing.requests == 1 && c.readinessUpdates == 1)
         c.driver.machine.target = "B"; c.secure = Link(peer:"B")
         // Removing another phone must not disrupt the working one, even with a locked store.
         c.store.onDelete = nil; c.revoke("C")

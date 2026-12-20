@@ -1,5 +1,7 @@
 # Topspot · architecture map
 
+**Mac system routing (D34):** [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md). The standard app is relay-only; the new direct build uses the original Passthrough backend. The iPhone remains an authenticated socket relay. A working normal Mac internet path has not been certified.
+
 One-page orientation, as the code stands on 2026-12-19. **No Topspot app has been compiled on an Apple SDK or run on a device**; only the platform-independent packages build and test, on Linux CI. Status: [README](../README.md#roadmap). Decisions: [DESIGN.md](DESIGN.md) D01–D29 (D23 lists corrections to earlier entries). Claims: [board](../agents/BOARD.md). Paths: [map](../agents/MAP.md).
 
 ## What it does

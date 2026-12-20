@@ -199,3 +199,7 @@ If the iPhone reports a new BLE control connection while the machine still count
 ## D32 · Bounded routing experiment · 2026-12-19
 
 Owner authorized development only. Separate relay readiness from OS routing. Never write service proxy preferences. The opt-in test uses exclusively temporary resources and a single process lease instead of rolling back persistent settings. No fail-closed or reject routes. No helper activation, live network mutation or longer rollout without review and consent. See ROUTING.md.
+
+## D34 · Restore the original Passthrough Mac routing backend · 2026-12-20
+
+For native Mac Connect, select the original engine, child and Hev archive rather than a local in-process reinterpretation. No Ethernet is exchanged. Keep the reduced same-team XPC surface, selected-resolver test, owned temporary service and original authenticated phone transport. Use a separate direct-distribution Mac project and leave the standard release sandboxed and relay-only. A passing build, direct SOCKS or one root-SOA response cannot substitute for independent normal DNS/HTTPS, actual phone egress and restoration. See [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md).

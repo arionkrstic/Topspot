@@ -126,9 +126,10 @@ public final class NativeRouteSession {
     public func update(_ next: NativeRelayState) {
         guard next != relay else { return }; relay = next
         guard wantsRoute, !sleeping else { return }
-        // Only a previously verified, still-owned route can survive a short authenticated
-        // make-before-break handoff. A real relay failure or timer expiry tears it down.
-        if next == .switchingPath, phase == .connected, let io = effects {
+        // Hold only an already-installed, owned interface through a brief handoff.
+        // Even if an HTTPS check is still pending, invalidate its old path immediately.
+        if next == .switchingPath, interface != nil,
+           phase == .connected || phase == .verifyingRoute, let io = effects {
             holdingSwitch = true; handoff &+= 1; let candidate = handoff
             proofGeneration &+= 1; verifyBusy = false
             publish(.recovering, "Switching the phone connection; waiting for the new path.")

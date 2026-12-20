@@ -130,7 +130,7 @@ public struct NativeMenuPresentation: Equatable, Sendable {
         relay = relayReady ? path.map { StatusPresentation.name($0) } : nil
         verified = phase == .connected && relayReady && !cleanupUnverified
         if verified { internet = "Verified" }
-        else if phase == .verifyingRoute && !cleanupUnverified { internet = awaitingRecheck ? "Check expired" : "Checking…" }
+        else if phase == .verifyingRoute && !cleanupUnverified { internet = awaitingRecheck ? "Check needed" : "Checking…" }
         else { internet = "Not verified" }
         needsApproval = phase == .awaitingAuthorization && !cleanupUnverified
         mayStart = phase == .disconnected && !cleanupUnverified
@@ -156,8 +156,8 @@ public struct NativeMenuPresentation: Equatable, Sendable {
         case .activatingInterface:
             title = "Activating Mac networking"; networking = "Activating"; icon = "ellipsis.circle"
         case .verifyingRoute:
-            title = awaitingRecheck ? "Internet check expired" : "Verifying the iPhone route"
-            networking = "Awaiting verification"; icon = awaitingRecheck ? "clock" : "ellipsis.circle"
+            title = awaitingRecheck ? "Check the iPhone route" : "Verifying the iPhone route"
+            networking = "Interface active; Internet not verified"; icon = awaitingRecheck ? "clock" : "ellipsis.circle"
         case .connected:
             title = verified ? "Connected to iPhone" : "iPhone link interrupted"
             networking = verified ? "Active" : "Not verified"

@@ -25,7 +25,7 @@ import TopspotCore
         var errorDescription: String? {
             switch self {
             case .unsupported: return "This build does not include native system networking."
-            case .identity: return "Use a signed Topspot app with its matching embedded helper."
+            case .identity: return "Use the signed direct-distribution Topspot app with its matching embedded helper. The sandboxed app cannot register it."
             case .registration: return "macOS could not register the helper. Move the signed Topspot app to Applications and check Login Items & Extensions."
             case .approval: return "Allow Topspot in System Settings → General → Login Items & Extensions."
             case .unreachable: return "The signed routing helper did not answer. Check that this copy of Topspot is in Applications and allowed in Login Items."
@@ -50,7 +50,7 @@ import TopspotCore
         #endif
     }
     private func identity() throws -> (String, String) {
-        guard let name = serviceName, let requirement = RouteIdentity.requirement(for: name) else {
+        guard RouteIdentity.permitsDirectRegistration, let name = serviceName, let requirement = RouteIdentity.requirement(for: name) else {
             throw Failure.identity
         }
         return (name, requirement)
@@ -126,7 +126,7 @@ import TopspotCore
                 else { finish(.failure(.stage(detail.isEmpty ? "System networking setup failed." : String(detail.prefix(160))))) }
             }
             switch request {
-            case .identify: p.identifyNativeSession(reply)
+            case .identify: p.identifyPassthroughSessionV1(reply)
             case .start: p.startNativeSession(reply)
             case .renew: p.renewNativeSession(reply)
             }
@@ -156,6 +156,8 @@ import TopspotCore
         p?.finish(.failure(Failure.cancelled))
     }
     func remove() async throws {
+        #if TOPSPOT_NATIVE_ROUTING
+        _ = try identity()
         guard !removing else { throw Failure.busy }
         removing = true; defer { removing = false }
         stop()
@@ -164,6 +166,9 @@ import TopspotCore
         guard service.status == .notRegistered || service.status == .notFound else {
             throw Failure.stage("macOS has not confirmed helper removal. Check Login Items & Extensions.")
         }
+        #else
+        throw Failure.unsupported
+        #endif
     }
     deinit { channel?.invalidate() }
 }
