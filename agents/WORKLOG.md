@@ -809,3 +809,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: The complete seed index tree matches the handoff. The pre-seed revision matches the existing fork branch. No new product checks are claimed at intake.
 - Blockers: Signed installation, actual route change and physical testing are excluded overnight.
 - Next: Reproduce failing stages locally, review independent patches and rebuild unsigned on Apple SDKs. Revert this commit to remove the routing seed.
+
+## 2026-12-19 · W1.2 · Peer Wi-Fi · feature/topspot-overnight-reliability · active
+- Work: Retry a fresh socket for unknown candidate paths and end dead discovery without discarding a healthy in-flight dial.
+- Evidence: 24 scoped Linux tests passed; prior candidate and browser cases failed before their fixes. Apple adapter syntax parsed.
+- Blockers: No Apple runtime or physical route measurement; the trace failure cause is still unknown.
+- Next: Compile the adapter and verify bounded rejection/recovery during a controlled session. Revert this commit to roll back.

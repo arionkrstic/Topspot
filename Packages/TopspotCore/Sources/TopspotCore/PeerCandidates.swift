@@ -39,16 +39,26 @@ public enum PeerCandidateFailure: String, CaseIterable, Sendable {
     /// The connection came up on a path that is not peer-to-peer. Permanent for this
     /// candidate.
     case wrongPath
+    /// The gate had no positive route evidence. The socket is rejected immediately;
+    /// a still-advertised candidate can use its existing bounded retry on a fresh socket.
+    case unverifiedPath
     /// The connection failed, was refused or was closed before the handshake ended.
     /// The real peer does this too (busy, link not up yet), so it may be retried.
     case connectionFailed
     /// No bound link within the attempt timeout. May be retried.
     case timedOut
 
+    /// Recovery decision for a connection the path gate has already closed.
+    public init(rejectedPath: ObservedPath) {
+        self = rejectedPath == .unknown ? .unverifiedPath : .wrongPath
+    }
+
     public var isPermanent: Bool { self == .handshakeFailed || self == .wrongPath }
 }
 
 public enum PeerCandidateExhaustion: String, Sendable {
+    /// The browser failed and no previously started connection remains.
+    case discoveryUnavailable
     case deadline
     case attempts
 }
@@ -109,8 +119,8 @@ public struct PeerCandidateConfiguration: Equatable, Sendable {
 /// Mac publishes it (it is derived from the control session hash), so a copy is seen
 /// no earlier than the original, except within one batch of results. Candidates on
 /// any other interface are never dialed. A candidate whose handshake failed or that
-/// came up on the wrong path is not dialed again; connection failures and timeouts are
-/// retried after `retryDelay`, up to `attemptsPerCandidate`. Everything is bounded:
+/// came up on a known wrong path is not dialed again; unverified paths, connection
+/// failures and timeouts are retried after `retryDelay`, up to `attemptsPerCandidate`. Everything is bounded:
 /// total attempts, attempts in flight, live and remembered candidates, and a deadline.
 ///
 /// Pure state. The adapter feeds advertisements and attempt outcomes and calls `next`
@@ -143,6 +153,17 @@ public struct PeerCandidates<ID: Hashable> {
         startedAt = now
     }
 
+    private var discoveryEnded = false
+
+    /// Terminal for this browser only. Connections already dialing still get their
+    /// normal handshake and timeout; no stale result may start a new connection.
+    public mutating func discoveryFailed() {
+        guard outcome == nil, !discoveryEnded else { return }
+        discoveryEnded = true
+        entries = entries.filter { $0.value.inFlightSince != nil }
+        for id in entries.keys { entries[id]?.advertised = false }
+    }
+
     public var deadlineTime: TimeInterval { startedAt + configuration.deadline }
 
     /// Attempts in flight, oldest dial first.
@@ -165,7 +186,7 @@ public struct PeerCandidates<ID: Hashable> {
     /// Targets on interfaces that must never carry the link are ignored. A target no
     /// longer advertised is dropped unless an attempt to it is in flight.
     public mutating func update(_ advertisements: [PeerAdvertisement<ID>], now: TimeInterval) {
-        guard outcome == nil else { return }
+        guard outcome == nil, !discoveryEnded else { return }
         var current: [ID: PeerCandidateScope] = [:]
         var arrival: [ID] = []
         for advertisement in advertisements {
@@ -202,7 +223,8 @@ public struct PeerCandidates<ID: Hashable> {
         }
         if now >= deadlineTime { return finish(.exhausted(.deadline)) }
         let flying = entries.values.lazy.filter { $0.inFlightSince != nil }.count
-        if flying < configuration.maximumConcurrent, attemptsMade < configuration.maximumAttempts,
+        if discoveryEnded, flying == 0 { return finish(.exhausted(.discoveryUnavailable)) }
+        if !discoveryEnded, flying < configuration.maximumConcurrent, attemptsMade < configuration.maximumAttempts,
            var pick = entries.values.filter({ isEligible($0, now: now) }).min(by: Self.precedes) {
             (pick.inFlightSince, pick.attempts, pick.retryAt) = (now, pick.attempts + 1, nil)
             entries[pick.id] = pick

@@ -421,7 +421,7 @@ final class PendingLinks<Key: Hashable> {
             let end: End
             switch event {
             case .ready: end = .ready
-            case .pathRejected(let observed): end = .failed(.wrongPath, observed)
+            case .pathRejected(let observed): end = .failed(PeerCandidateFailure(rejectedPath: observed), observed)
             case .closed(let error): end = .failed(PeerCandidateFailure(closedWith: error), nil)
             case .data: return // Not possible before the link is ready.
             }
@@ -707,22 +707,27 @@ public final class PeerWiFiDialer {
     private func browse(tag wanted: String, generation current: Int) {
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: TopspotBonjour.serviceType, domain: nil),
                                 using: TopspotBonjour.parameters(prohibiting: prohibited))
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            guard let self, self.generation == current else { return }
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+            guard let self, let browser, self.generation == current, self.browser === browser else { return }
             self.resultsChanged(results, tag: wanted)
         }
-        browser.stateUpdateHandler = { [weak self] state in
-            guard let self, self.generation == current, case .failed = state else { return }
-            // No new advertisements; attempts in flight continue and the deadline ends the search.
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
+            guard let self, let browser, self.generation == current, self.browser === browser,
+                  case .failed = state else { return }
+            self.candidates?.discoveryFailed()
             self.stopBrowsing()
+            self.evaluate()
         }
-        browser.start(queue: queue)
         self.browser = browser
+        browser.start(queue: queue)
     }
 
     private func stopBrowsing() {
-        browser?.cancel()
+        let retired = browser
         browser = nil
+        retired?.browseResultsChangedHandler = nil
+        retired?.stateUpdateHandler = nil
+        retired?.cancel()
     }
 
     private func resultsChanged(_ results: Set<NWBrowser.Result>, tag wanted: String) {

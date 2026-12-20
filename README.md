@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1.2 — Retry a fresh socket for unknown candidate paths and end dead discovery without discarding a healthy in-flight dial.
+
 - 2026-12-19 · R1.1 — Start isolated overnight relay, recovery, and activity verification; routing stays disabled.
 
 - 2026-12-19 · R1.1 — Add a gated Mac routing trial and relay-only status; leave registration and activation disabled.
