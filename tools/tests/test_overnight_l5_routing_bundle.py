@@ -11,7 +11,7 @@ sys.path.insert(0, str(TOOLS))
 from routing_bundle import RoutingBundleError, check_routing_bundle, embedded_info
 
 
-def mach_fixture(base, *, host_id=None, platform=1, sections=1):
+def mach_fixture(base, *, host_id=None, platform=1, sections=1, min_macos=0x0e0500):
     info = plistlib.dumps({"CFBundleIdentifier": host_id or base + ".routing",
                            "CFBundleName": "TopspotRouting", "TopspotBase": base})
     size = 72 + sections * 80
@@ -21,7 +21,7 @@ def mach_fixture(base, *, host_id=None, platform=1, sections=1):
                           0, offset+len(info), 5, 5, sections, 0)
     section = struct.pack("<16s16sQQ8I", b"__info_plist", b"__TEXT", offset, len(info), offset,
                           0, 0, 0, 0, 0, 0, 0)
-    build = struct.pack("<6I", 0x32, 24, platform, 0x0e0500, 0x1b0000, 0)
+    build = struct.pack("<6I", 0x32, 24, platform, min_macos, 0x1b0000, 0)
     return header + segment + section*sections + build + info
 
 
@@ -99,6 +99,17 @@ class RoutingBundleFixtures(unittest.TestCase):
         self.binary.rename(outsider)
         self.binary.symlink_to(outsider)
         with self.assertRaisesRegex(RoutingBundleError, "non-contained"): self.check()
+
+    def test_helper_deployment_floor_supports_the_mac_app_minimum(self):
+        for version in (0x0e0000, 0x0e0500):  # macOS 14.0 and 14.5
+            with self.subTest(version=version):
+                self.binary.write_bytes(mach_fixture(self.base, min_macos=version))
+                self.check()
+        for version in (0, 0x0e0501, 0x0f0000):  # unset, 14.5.1 and 15.0
+            with self.subTest(version=version):
+                self.binary.write_bytes(mach_fixture(self.base, min_macos=version))
+                with self.assertRaisesRegex(RoutingBundleError, "deployment minimum"):
+                    self.check()
 
     def test_wrong_binary_identity_platform_and_malformed_headers(self):
         self.binary.write_bytes(mach_fixture(self.base, host_id="dev.example.wrong"))

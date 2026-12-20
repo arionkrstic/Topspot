@@ -929,3 +929,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Fourteen Python smoke tests pass; the concatenated compiler definition variant was caught by a failing fixture before correction.
 - Blockers: Xcode resolved-setting invocation was not run while the Mac was disconnected.
 - Next: Verify both schemes with the real Xcode JSON before treating a package as an inert build.
+
+## 2026-12-19 · N1.1 · Apple packaging · feature/topspot-overnight-reliability · active
+- Work: Reject a bundled helper requiring a newer OS than Topspot supports.
+- Evidence: Three synthetic minimum-version cases failed before the validator change; fourteen smoke and six helper bundle tests now pass.
+- Blockers: Real arm64 helper deployment metadata awaits Apple inspection.
+- Next: Run the bundle validator on the actual unsigned helper; revert validation-only change if necessary.

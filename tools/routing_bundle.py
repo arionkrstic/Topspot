@@ -11,6 +11,11 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 
+# Topspot.yml promises the shipping Mac app can run on 14.5. The bundled tool
+# cannot require a newer OS, even if both still link on the build machine.
+_HOST_MACOS_MIN = (14 << 16) | (5 << 8)
+
+
 class RoutingBundleError(ValueError):
     pass
 
@@ -64,13 +69,15 @@ def embedded_info(data):
     require((magic, cpu, kind) == (0xfeedfacf, 0x0100000c, 2), "expected an arm64 Mach-O executable")
     pos, end = 32, 32 + cmdbytes
     require(end <= len(b), "truncated load commands")
-    found, mac = None, False
+    found, min_macos = None, None
     for _ in range(cmds):
         require(pos + 8 <= end, "truncated load command")
         cmd, size = struct.unpack_from("<II", b, pos)
         require(size >= 8 and pos + size <= end, "invalid load command size")
-        if cmd == 0x32 and size >= 24:  # LC_BUILD_VERSION, platform macOS
-            mac = struct.unpack_from("<I", b, pos + 8)[0] == 1
+        if cmd == 0x32:  # LC_BUILD_VERSION
+            require(size >= 24 and min_macos is None, "invalid helper build-version command")
+            platform, min_macos = struct.unpack_from("<II", b, pos + 8)
+            require(platform == 1, "expected macOS helper build platform")
         if cmd == 0x19:  # LC_SEGMENT_64
             require(size >= 72, "short segment command")
             nsects = struct.unpack_from("<I", b, pos + 64)[0]
@@ -84,7 +91,8 @@ def embedded_info(data):
                     raw = bytes(b[offset:offset + length])
                     found = plist(raw if raw.startswith(b"bplist") else raw.rstrip(b"\0"))
         pos += size
-    require(pos == end and mac and found is not None, "missing macOS helper build metadata")
+    require(pos == end and min_macos is not None and found is not None, "missing macOS helper build metadata")
+    require(0 < min_macos <= _HOST_MACOS_MIN, "helper deployment minimum must not exceed macOS 14.5")
     return found
 
 

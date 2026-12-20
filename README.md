@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · N1.1 — Reject a bundled helper requiring a newer OS than Topspot supports.
+
 - 2026-12-19 · N1.1 — Fail the unsigned Mac smoke if resolved app or helper compiler settings enable the trial.
 
 - 2026-12-19 · W1.1 — Align the first attended relay procedure with distinct relay and Internet states.
