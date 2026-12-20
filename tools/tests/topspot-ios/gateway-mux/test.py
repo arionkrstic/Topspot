@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory(prefix="topspot-gateway-mux-") as temp:
     main.write_text((here / "Fixture.swift").read_text()
                     .replace("// EXTRACT ADOPT", method("adopt(", "linkReady("))
                     .replace("// EXTRACT STARTMUX", method("startMux(", "resume("))
+                    .replace("// EXTRACT RESUME", method("resume(", "endMux("))
                     .replace("// EXTRACT REFRESH", source[source.index("    private func refreshPublished("):
                                                         source.index("    var readout: GatewayReadout")]))
     exe = Path(temp, "check")

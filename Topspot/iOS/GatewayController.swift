@@ -873,15 +873,25 @@ final class GatewayController: ObservableObject {
 
     private func resume(_ kind: TransportKind, with record: Data) {
         awaitingResume = nil
-        guard let mux, muxOwner == gateway.client, let stream = streams[kind],
+        guard let mux, !mux.isClosed, muxOwner == gateway.client, let stream = streams[kind],
               let positions = try? ResumeRecord.decode(record) else {
             // An impossible or malformed resume is a data-link protocol failure.
             endMux()
             return linkFailed(kind)
         }
-        mux.resume(on: stream, peerStreams: positions.map(\.muxState))
+        let count = positions.count
         muxTransport = kind
-        self.record(.resume(streams: positions.count))
+        // Mux validates that it is still live on its own queue. A queued resume
+        // request is not evidence that the mux accepted the handoff.
+        mux.resume(on: stream, peerStreams: positions.map(\.muxState))
+        mux.queue.async { [weak self, weak mux] in
+            guard let mux, !mux.isClosed, !mux.isSuspended else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !mux.isClosed, !mux.isSuspended, self.mux === mux,
+                      self.muxTransport == kind, self.streams[kind] === stream else { return }
+                self.record(.resume(streams: count))
+            }
+        }
     }
 
     private func endMux() {

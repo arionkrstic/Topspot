@@ -899,3 +899,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Loopback race reproduced on the stock path; patched admission refused before the broader greeting deadline. Production record-stream tests rejected send and receive after retirement and coalesced duplicate cancel.
 - Blockers: Not a physical trial or a guarantee against already queued transport writes.
 - Next: Run the local Mac fixture against the linked app protocols; revert this grouped fix to roll back.
+
+## 2026-12-19 · I1.1 · Gateway · feature/topspot-overnight-reliability · active
+- Work: Record resume only after a live gateway mux accepts the work on its own queue.
+- Evidence: Three baseline adapter assertions failed and then passed after gating on current live stream and mux.
+- Blockers: A resume trace does not prove remote application bytes, egress, or a physical uninterrupted connection.
+- Next: Verify numbered controlled data across an approved foreground handoff; revert this fix to roll back.

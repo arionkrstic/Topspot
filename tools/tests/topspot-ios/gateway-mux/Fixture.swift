@@ -13,21 +13,30 @@ final class SecureConnection {
     func send(_ bytes: Data) { sent += 1 }
 }
 final class RecordByteStream { init(link: SecureConnection) {} }
-struct StreamPosition { init(_ state: Int) {} }
-enum ResumeRecord { static func encode(_ positions: [StreamPosition]) throws -> Data { Data() } }
+struct StreamPosition { let muxState: Int; init(_ state: Int) { muxState = state } }
+enum ResumeRecord {
+    static func encode(_ positions: [StreamPosition]) throws -> Data { Data([1]) }
+    static func decode(_ bytes: Data) throws -> [StreamPosition] { [StreamPosition(1)] }
+}
 enum MuxSession { static let socksPort = UInt16(1); static func id(for hash: Int) -> String { "fixture" } }
 final class Channel { var cancelled = 0; func cancel() { cancelled += 1 } }
 final class Mux {
-    var isClosed = false
+    var isClosed = false, isSuspended = false
+    let queue: DispatchQueue
     var onOpen: ((UInt16, Channel) -> Void)?
     var onClose: ((Error?) -> Void)?
-    init(transport: RecordByteStream, isOpener: Bool, queue: DispatchQueue, sessionID: String, resumable: Bool) {}
+    init(transport: RecordByteStream, isOpener: Bool, queue: DispatchQueue, sessionID: String, resumable: Bool) { self.queue = queue }
     var pendingPositions: (([Int]) -> Void)?
     func streamStates(_ complete: @escaping ([Int]) -> Void) { pendingPositions = complete }
+    var resumeCalls = 0
+    func resume(on transport: RecordByteStream, peerStreams: [Int]) {
+        resumeCalls += 1
+        queue.async { [self] in if !isClosed { isSuspended = false } }
+    }
     func start() {}
 }
 final class Socks { var accepts = 0; func accept(_ stream: Channel) { accepts += 1 } }
-enum Trace { case pathObserved(Path, for: TransportKind) }
+enum Trace { case pathObserved(Path, for: TransportKind), resume(streams: Int) }
 
 final class Gateway {
     var running = true
@@ -56,7 +65,10 @@ final class Gateway {
     func deliver(_ bytes: Data, on kind: TransportKind) { records.append(bytes) }
     func detach(_ kind: TransportKind) {}
     func sendBluetoothData(_ data: Data) {}
-    func record(_ trace: Trace) {}
+    var resumeTraces: [Int] = []
+    func record(_ trace: Trace) { if case .resume(let count) = trace { resumeTraces.append(count) } }
+    func reply(_ kind: TransportKind) { resume(kind, with: Data([1])) }
+    // EXTRACT RESUME
     func linkFailed(_ kind: TransportKind) { losses.append(kind); streams[kind] = nil; dataLinks[kind] = nil }
     func waitForReply(_ kind: TransportKind) { startMux(on: kind) }
     func endMux() { mux = nil; muxOwner = nil; muxTransport = nil; awaitingResume = nil }
@@ -123,9 +135,29 @@ DispatchQueue.main.async {
             expect(fresh.sent == 0, "terminal mux sent a stale resume record")
             expect(c.mux == nil && c.awaitingResume == nil, "terminal mux left a pending resume")
             expect(c.losses == [.peerWiFi] && c.streams.isEmpty, "terminal candidate retired exactly once")
-            if !failures.isEmpty { for f in failures { print("FAIL: " + f) }; exit(1) }
-            print("PASS: gateway OPEN/data/close + terminal mux during resume")
-            exit(0)
+            let g = Gateway(), l = SecureConnection()
+            g.bind(l)
+            let m = g.mux!
+            g.waitForReply(.peerWiFi)
+            m.isSuspended = true
+            m.queue.suspend()
+            g.reply(.peerWiFi)
+            expect(g.mux === m && m.resumeCalls == 1, "valid resume should retain existing mux")
+            expect(g.resumeTraces.isEmpty, "resume reported before mux accepted the handoff")
+            m.queue.resume()
+            m.queue.async { DispatchQueue.main.async {
+                expect(g.resumeTraces == [1], "accepted handoff missing from trace")
+                // Queue a valid peer reply after terminal expiry but before its close notification.
+                g.waitForReply(.peerWiFi)
+                m.isClosed = true
+                g.reply(.peerWiFi)
+                expect(m.resumeCalls == 1 && g.losses == [.peerWiFi],
+                       "terminal mux was resumed or left a ready path")
+                expect(g.resumeTraces == [1], "closed mux reported a successful handoff")
+                if !failures.isEmpty { for f in failures { print("FAIL: " + f) }; exit(1) }
+                print("PASS: gateway OPEN/data/close and accepted vs retired resume")
+                exit(0)
+            } }
         }
     }
 }
