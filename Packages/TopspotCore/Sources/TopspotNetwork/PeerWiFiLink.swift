@@ -415,12 +415,22 @@ final class PendingLinks<Key: Hashable> {
     /// `onEvent` before returning.
     func start(_ link: SecureConnection, as key: Key, timeout: TimeInterval? = nil,
                ended: @escaping (SecureConnection, End) -> Void) {
+        let deadline = timeout.map { DispatchTime.now() + $0 }
         links[key] = link
         link.onEvent = { [weak self, weak link] event in
             guard let self, let link, self.links[key] === link else { return }
             let end: End
             switch event {
-            case .ready: end = .ready
+            case .ready:
+                // Ready may be delivered before a timer that is already due.
+                // Do not hand the app a socket after this slot's deadline.
+                if let deadline, DispatchTime.now() >= deadline {
+                    self.links[key] = nil
+                    link.cancel()
+                    ended(link, .failed(.timedOut, nil))
+                    return
+                }
+                end = .ready
             case .pathRejected(let observed): end = .failed(PeerCandidateFailure(rejectedPath: observed), observed)
             case .closed(let error): end = .failed(PeerCandidateFailure(closedWith: error), nil)
             case .data: return // Not possible before the link is ready.
@@ -430,8 +440,8 @@ final class PendingLinks<Key: Hashable> {
             ended(link, end)
         }
         link.start()
-        guard let timeout else { return }
-        queue.asyncAfter(deadline: .now() + timeout) { [weak self, weak link] in
+        guard let deadline else { return }
+        queue.asyncAfter(deadline: deadline) { [weak self, weak link] in
             guard let self, let link, self.links[key] === link else { return }
             self.links[key] = nil
             link.cancel()

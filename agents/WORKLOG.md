@@ -857,3 +857,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Fortified lifecycle seam reproducers and sixty focused Linux core cases passed.
 - Blockers: No physical egress or lock evidence.
 - Next: Repeat reconnect with control and cellular lost independently; revert this commit to roll back.
+
+## 2026-12-19 · W1.2 · Peer Wi-Fi · feature/topspot-overnight-reliability · active
+- Work: Reject expired incoming link readiness before adopting the socket.
+- Evidence: Five deterministic incoming callback fixtures pass against production queue logic with synthetic adapters.
+- Blockers: No claim that a rejected socket never exchanged handshake bytes or that a physical peer is stable.
+- Next: Use the controlled peer replay matrix after Apple eligibility; revert this commit to roll back.
