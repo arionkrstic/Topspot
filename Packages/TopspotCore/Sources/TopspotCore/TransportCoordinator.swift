@@ -122,7 +122,13 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// because a round trip is measured from a ping sent here to a pong handled there.
     public mutating func record(_ reading: DemandReading, bluetoothDataHealthy: Bool = true) -> DemandStep {
         if let waited = probe.expire(now: reading.time) { noteRoundTrip(waited) }
-        guard let measurement = meter.record(reading) else { return DemandStep(measurement: nil, effects: []) }
+        let priorGaps = meter.gaps
+        guard let measurement = meter.record(reading) else {
+            // Early readings still contribute to the same window. Only a discontinuity
+            // invalidates the policy's prior run of high/low measurements.
+            if meter.gaps != priorGaps { policy.resetDemandWindows() }
+            return DemandStep(measurement: nil, effects: [])
+        }
         var effects = observe(measurement.sample, bluetoothDataHealthy: bluetoothDataHealthy)
         if let ping = probe.pingIfDue(now: reading.time, eligible: probeEligible(measurement.sample)) {
             effects.append(.send(.ping(ping)))
@@ -131,7 +137,10 @@ public struct TransportCoordinator<Random: RandomSource> {
     }
 
     /// Forgets the meter's baseline and any gateway report, for example when sampling stops.
-    public mutating func resetDemand() { meter.reset() }
+    public mutating func resetDemand() {
+        meter.reset()
+        policy.resetDemandWindows()
+    }
 
     /// How long the adapter may wait before its next `record(_:)` (P2.2), asked right after a
     /// reading at `now`.

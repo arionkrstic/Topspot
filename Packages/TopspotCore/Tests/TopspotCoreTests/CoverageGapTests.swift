@@ -243,6 +243,27 @@ final class CoverageGapTests: XCTestCase {
         XCTAssertEqual(driver.status, .online(.bluetooth), "BLE carries data until peer Wi-Fi is ready")
     }
 
+    /// The Mac's sampler calls driver.record: after a long scheduling gap, the first
+    /// quiet sample is not proof that the unobserved minute was quiet.
+    func testStalledSamplerDoesNotSendAnImmediateIdleDemotion() {
+        let app = GapApp()
+        let driver = gapDriver(app)
+        gapScript(driver, app)
+        XCTAssertEqual(driver.status, .online(.peerWiFi))
+        let initialProposals = app.sent.filter { if case .proposeMode = $0 { return true }; return false }.count
+        func read(_ t: Int) {
+            now = Double(t)
+            _ = driver.record(DemandReading(time: now, bytesFromApps: 0, bytesForApps: 0))
+        }
+        [1, 2, 3, 100].forEach(read)
+        for t in 101...160 { read(t) }
+        let proposalsBeforeFreshMinute = app.sent.filter { if case .proposeMode = $0 { return true }; return false }.count
+        XCTAssertEqual(proposalsBeforeFreshMinute, initialProposals)
+        read(161)
+        XCTAssertEqual(driver.machine.pendingProposal?.transport, .bluetooth)
+        XCTAssertEqual(driver.status, .online(.peerWiFi), "a proposal alone does not switch links")
+    }
+
     /// `resetDemand` forgets the baseline: the next reading starts a new one, and the reading after
     /// it measures from there, not from before the reset.
     func testResetDemandStartsANewBaseline() throws {

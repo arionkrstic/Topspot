@@ -226,6 +226,38 @@ final class TransportCoordinatorTests: XCTestCase {
         XCTAssertEqual(recorded.lastRecommendation, .promote(.sustainedDemand))
     }
 
+    func testSamplingGapCannotStandInForSustainedDemand() {
+        var c = coordinatorOnBluetoothInAuto(gatewayFeatures: [])
+        for t in 0...2 { XCTAssertTrue(c.record(steady(Double(t), upPerSecond: 50_000)).effects.isEmpty) }
+        XCTAssertNil(c.record(steady(100, upPerSecond: 50_000)).measurement)
+        for t in 101...103 {
+            XCTAssertTrue(c.record(steady(Double(t), upPerSecond: 50_000)).effects.isEmpty, "t=\(t)")
+        }
+        XCTAssertEqual(proposals(c.record(steady(104, upPerSecond: 50_000)).effects).map(\.transport), [.peerWiFi])
+    }
+
+    func testSamplingGapRestartsLowDemandWindowWithoutResettingDwell() {
+        let rig = CoordinatorRig()
+        rig.start()
+        rig.advance(to: 1)
+        var c = rig.coordinator
+        for t in 1...3 { _ = c.record(steady(Double(t), upPerSecond: 0)) }
+        XCTAssertNotNil(c.policy.demotionDueAt)
+        XCTAssertNil(c.record(steady(100, upPerSecond: 0)).measurement)
+        XCTAssertNil(c.policy.demotionDueAt)
+        for t in 101...160 { XCTAssertTrue(c.record(steady(Double(t), upPerSecond: 0)).effects.isEmpty, "t=\(t)") }
+        XCTAssertEqual(proposals(c.record(steady(161, upPerSecond: 0)).effects).map(\.transport), [.bluetooth])
+    }
+
+    func testResetDemandDoesNotJoinWindowsFromSeparateSamplingRuns() {
+        var c = coordinatorOnBluetoothInAuto(gatewayFeatures: [])
+        for t in 0...2 { _ = c.record(steady(Double(t), upPerSecond: 50_000)) }
+        c.resetDemand()
+        XCTAssertNil(c.record(steady(3, upPerSecond: 50_000)).measurement)
+        for t in 4...6 { XCTAssertTrue(c.record(steady(Double(t), upPerSecond: 50_000)).effects.isEmpty) }
+        XCTAssertEqual(proposals(c.record(steady(7, upPerSecond: 50_000)).effects).map(\.transport), [.peerWiFi])
+    }
+
     func testPingsOnlyInAutoWhileBLECarriesFlowingDataToAGatewayThatAnswers() {
         // Probed: Auto on BLE, data flowing, the gateway answers pings. One every 5 s.
         var coordinator = coordinatorOnBluetoothInAuto()

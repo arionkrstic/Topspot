@@ -1049,3 +1049,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: All 17 packaging fixtures passed with a synthetic global override set in the caller; existing unreadable plist handling remains explicit.
 - Blockers: Native SDK compile not performed by this fixture.
 - Next: Run the unchanged unsigned smoke command from a clean device-test checkout.
+
+## 2026-12-20 · B2.1 · Auto review · feature/topspot-overnight-reliability · done
+- Work: Restart Auto demand windows when the sampler loses continuity.
+- Evidence: Four regression tests exercise the real driver and coordinator; the combined 793-test portable suite passed.
+- Blockers: No field power or handoff measurement; thresholds and retry budget are unchanged.
+- Next: Check a real wake only after W1, or revert this commit for previous behavior.

@@ -72,11 +72,17 @@ public struct TransportPolicy: Sendable {
                                              maxAttempts: configuration.promotionBackoffAttempts)
     }
 
+    /// A sampler restart or discontinuity breaks the evidence of *continuous* high or low load.
+    /// The working link, its dwell time and any failed-attempt budget are unaffected.
+    mutating func resetDemandWindows() {
+        highSince = nil
+        lowSince = nil
+    }
+
     /// Call when a transport becomes the active data path.
     public mutating func activated(_ transport: TransportKind, at time: TimeInterval) {
         if transport != activeTransport {
-            highSince = nil
-            lowSince = nil
+            resetDemandWindows()
         }
         activeTransport = transport
         activeSince = time
