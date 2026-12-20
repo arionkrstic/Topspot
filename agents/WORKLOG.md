@@ -881,3 +881,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Portable command, stale-state, bounded publisher, gateway and menu fixtures passed. All modified Swift parsed.
 - Blockers: No Apple build, rendered preview or lock-screen intent behavior verified for this change.
 - Next: Compile iPhone and widget with the matching SDK, then test one authenticated refresh and one expired tap; revert this commit to roll back.
+
+## 2026-12-19 · W1.1 · Mac relay · feature/topspot-overnight-reliability · active
+- Work: Ignore queued reads from the retired mux transport and correlate controlled proxy phases without persistent logs.
+- Evidence: Linux loopback regression showed two stale greeting bytes before the change and none after; resumed delivery and sixteen admission interleavings passed.
+- Blockers: No proof of the cause of the original incident; integrated Apple controlled path not run.
+- Next: Run the Mac SOCKS fixture with local controlled echo or HTTP; revert this commit to roll back.

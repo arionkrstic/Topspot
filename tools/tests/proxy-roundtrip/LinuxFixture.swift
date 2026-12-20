@@ -60,17 +60,18 @@ final class Peer: ByteStream, @unchecked Sendable {
     var reader: (@Sendable (Data?, Bool, Error?) -> Void)?
     var buffered = Data()
     var opened = 0
+    var lastID: UInt32?
     let mode: String
     let queue: DispatchQueue
     init(_ mode: String, queue: DispatchQueue) { self.mode = mode; self.queue = queue }
-    private func reply(_ data: Data, for id: UInt32) {
+    func reply(_ data: Data, for id: UInt32) {
         buffered.append(MuxFrame(.data, stream: id, payload: data).encoded)
         pump()
     }
     func send(_ data: Data?, isComplete: Bool, completion: @escaping @Sendable (Error?) -> Void) {
         var data = data ?? Data()
         for frame in (try? MuxFrame.parse(&data)) ?? [] {
-            if frame.kind == .open { opened += 1 }
+            if frame.kind == .open { opened += 1; lastID = frame.stream }
             if frame.kind == .data, mode.hasPrefix("delay:"),
                let ms = Int(mode.dropFirst(6)) {
                 if frame.payload == Data([0x3f]) { reply(Data([0x21]), for: frame.stream) }
@@ -118,18 +119,70 @@ if mode == "suspended" {
 #if FIXTURE_BASELINE
 let proxy = LocalProxy(port: 0)
 #else
-let proxy = LocalProxy(port: 0, greetingTimeout: .milliseconds(150))
+final class TraceCheck: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [LocalProxy.Phase] = []
+    func note(_ event: LocalProxy.Phase) { lock.withLock { events.append(event) } }
+    // No raw ID is printed. This fixture uses one originating Mac stream;
+    // compare privately to the mux ID observed by the synthetic peer.
+    func result(_ peerID: UInt32?) -> String {
+        let e = lock.withLock { events }
+        guard !e.isEmpty, e.first?.stage == .accepted,
+              Set(e.map(\.generation)).count == 1, Set(e.map(\.admission)).count == 1,
+              e.compactMap(\.stream) == (peerID.map { [$0] } ?? []),
+              zip(e, e.dropFirst()).allSatisfy({ $0.elapsedNanos <= $1.elapsedNanos })
+        else { return "INVALID" }
+        return e.map { $0.stage.rawValue }.joined(separator: " ")
+    }
+}
+let trace = TraceCheck()
+let proxy = LocalProxy(port: 0, greetingTimeout: .milliseconds(mode == "handoff" ? 1500 : 150), observe: { trace.note($0) })
 #endif
 proxy.mux = mux
 proxy.endpoint.onConnection?(client)
 print("READY"); fflush(stdout)
+var deferredRead: (@Sendable (Data?, Bool, Error?) -> Void)?
 while let command = readLine() {
+    if mode == "handoff" {
+        switch command {
+        case "DROP":
+            q.sync {
+                deferredRead = peer.reader
+                peer.onTerminated?(FixtureError.closed)
+            }
+            q.sync {}
+            print(mux.isSuspended && deferredRead != nil ? "SUSPENDED" : "INVALID"); fflush(stdout)
+        case "LATE":
+            q.sync {
+                // The transport callback was already enqueued before cancellation:
+                // simulate it arriving after its loss notification, during the gap.
+                let bytes = MuxFrame(.data, stream: peer.lastID!, payload: Data([5, 0])).encoded
+                deferredRead?(bytes, false, nil); deferredRead = nil
+            }
+            q.sync {}
+            print("DISPATCHED"); fflush(stdout)
+        case "RESUME":
+            let replacement = Peer("healthy", queue: q)
+            let id = q.sync { peer.lastID! }
+            mux.resume(on: replacement, peerStreams: [MuxStreamState(i: id, r: 3, f: false)])
+            q.sync { replacement.reply(Data([5, 0]), for: id) }
+            print("RESUMED"); fflush(stdout)
+        default: break
+        }
+    }
     if command == "STATS" {
         mux.streamStates { states in
             let c = proxy.counters
             print("STATS \(peer.opened) \(c.openConnections) \(c.bytesUp) \(c.bytesDown) \(client.cancelCount) \(states.count)")
             fflush(stdout)
         }
-    } else if command == "STOP" { proxy.stop() }
+    }
+    #if !FIXTURE_BASELINE
+    if command == "PHASE" {
+        let measured = q.sync { trace.result(peer.lastID) }
+        print(measured); fflush(stdout)
+    }
+    #endif
+    if command == "STOP" { proxy.stop() }
     else if command == "END" { exit(0) }
 }

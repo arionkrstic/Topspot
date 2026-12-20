@@ -13,7 +13,77 @@ enum Mode: String { case healthy, stalled, suspended, partial }
 #if FIXTURE_BASELINE
 let proxy = LocalProxy(port: port)
 #else
-let proxy = LocalProxy(port: port, greetingTimeout: .milliseconds(500))
+// Fixture-local only. Each set contains at most the bounded number of test clients.
+// Only the aggregate pass count crosses stdout; IDs and session material do not.
+final class BoundaryTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var mac: [UInt64: UInt32] = [:]
+    private var methods = Set<UInt64>(), admitted = Set<UInt32>()
+    private var read = Set<UInt32>(), sent = Set<UInt32>()
+    func local(_ event: LocalProxy.Phase) {
+        lock.withLock {
+            if let id = event.stream { mac[event.admission] = id }
+            if event.stage == .methodBytesRead { _ = methods.insert(event.admission) }
+        }
+    }
+    enum Boundary { case admitted, read, sent }
+    func note(_ id: UInt32, _ phase: Boundary) {
+        lock.withLock {
+            switch phase {
+            case .admitted: _ = admitted.insert(id)
+            case .read: _ = read.insert(id)
+            case .sent: _ = sent.insert(id)
+            }
+        }
+    }
+    var completed: Int { lock.withLock { methods.compactMap { mac[$0] }.filter {
+        admitted.contains($0) && read.contains($0) && sent.contains($0)
+    }.count } }
+}
+let trace = BoundaryTrace()
+let proxy = LocalProxy(port: port, greetingTimeout: .milliseconds(500), observe: trace.local)
+
+/// Transparent around the production gateway stream. Tracks the first nonempty
+/// read and first >=2-byte successful write (or split writes); never inspects payloads.
+final class ObservedPhoneStream: ByteStream, @unchecked Sendable {
+    let stream: MuxStream, id: UInt32, trace: BoundaryTrace
+    private let lock = NSLock()
+    private var read = false, sent = 0
+    init(_ stream: MuxStream, id: UInt32, trace: BoundaryTrace) {
+        self.stream = stream; self.id = id; self.trace = trace
+    }
+    var onTerminated: (@Sendable (Error?) -> Void)? {
+        get { stream.onTerminated } set { stream.onTerminated = newValue }
+    }
+    func receive(maximumLength: Int, completion: @escaping @Sendable (Data?, Bool, Error?) -> Void) {
+        stream.receive(maximumLength: maximumLength) { [self] data, end, error in
+            if data?.isEmpty == false {
+                let first = lock.withLock { let first = !read; read = true; return first }
+                if first { trace.note(id, .read) }
+            }
+            completion(data, end, error)
+        }
+    }
+    func send(_ data: Data?, isComplete: Bool, completion: @escaping @Sendable (Error?) -> Void) {
+        let count = data?.count ?? 0
+        stream.send(data, isComplete: isComplete) { [self] error in
+            if error == nil, count > 0 {
+                let first = lock.withLock {
+                    guard sent < 2 else { return false }
+                    sent += count; return sent >= 2
+                }
+                if first { trace.note(id, .sent) }
+            }
+            completion(error)
+        }
+    }
+    func cancel() { stream.cancel() }
+}
+DispatchQueue.global().async {
+    while let command = readLine() {
+        if command == "PHASES" { print("MATCHED \(trace.completed)"); fflush(stdout) }
+    }
+}
 #endif
 var config = SOCKS5Server.Configuration()
 config.listens = false
@@ -37,7 +107,15 @@ func activate() {
     phone.onOpen = { port, stream in
         guard port == MuxSession.socksPort else { return stream.cancel() }
         switch mode {
-        case .healthy: socks.accept(stream)
+        case .healthy:
+            #if FIXTURE_BASELINE
+            socks.accept(stream)
+            #else
+            stream.observeStreamID { id in
+                trace.note(id, .admitted)
+                socks.accept(ObservedPhoneStream(stream, id: id, trace: trace))
+            }
+            #endif
         case .partial: stream.send(Data([5]), isComplete: false) { _ in }
         case .stalled, .suspended: break
         }

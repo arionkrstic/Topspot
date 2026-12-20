@@ -65,7 +65,16 @@ def open_fixture(exe, mode):
             p.stdout.close()
 
 
-def check(exe, mode):
+def phases(p, mode, reply_won):
+    p.stdin.write('PHASE\n'); p.stdin.flush()
+    found = line(p).split()
+    expected = (['accepted', 'unavailable'] if mode == 'suspended' else
+                ['accepted', 'streamAllocated', 'firstClientBytesRead',
+                 'methodBytesRead' if reply_won else 'expired', 'closed'])
+    assert found[0] == 'accepted' and sorted(found) == sorted(expected), (mode, found)
+
+
+def check(exe, mode, observe):
     with open_fixture(exe, mode) as (p, client):
         observed = bytearray()
         try:
@@ -104,6 +113,8 @@ def check(exe, mode):
             time.sleep(.01)
         assert cancellations == '1', f'local socket cancelled {cancellations} times'
         assert int(opened) == (0 if mode == 'suspended' else 1)
+        if observe:
+            phases(p, mode, mode == 'healthy')
         print(f'PASS {mode}: {opened} mux opens, {active} active splices remain')
 
 
@@ -135,6 +146,7 @@ def raced(exe, delay_ms):
                 break
             assert time.monotonic() < until, 'stale local or remote admission'
             time.sleep(.01)
+        phases(p, 'race', response_won)
         return int(response_won)
 
 
@@ -148,14 +160,60 @@ def race_suite(exe):
           f'{len(delays)-won} deadlines won; all sockets cancelled exactly once and both sides drained')
 
 
+def handoff(exe):
+    with open_fixture(exe, 'handoff') as (p, client):
+        def command(msg):
+            p.stdin.write(msg + '\n'); p.stdin.flush()
+            return line(p)
+        client.sendall(bytes([5, 1, 0]))
+        deadline = time.monotonic() + .8
+        while True:
+            _, opened, active, up, *_ = command('STATS').split()
+            if (opened, active, up) == ('1', '1', '3'):
+                break
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+        assert command('DROP') == 'SUSPENDED'
+        assert command('LATE') == 'DISPATCHED'
+        client.settimeout(.06)
+        try:
+            data = client.recv(2)
+        except TimeoutError:
+            pass  # No reply from the retired transport is allowed in the gap.
+        else:
+            raise AssertionError(f'retired transport advanced greeting by {len(data)} bytes')
+        assert command('RESUME') == 'RESUMED'
+        client.settimeout(1)
+        reply = client.recv(2)
+        if len(reply) == 1:
+            reply += client.recv(1)
+        assert reply == bytes([5, 0]), 'replacement did not complete greeting'
+        client.sendall(b'?'); assert client.recv(1) == b'!'
+        p.stdin.write('STOP\n'); p.stdin.flush()
+        until = time.monotonic() + .6
+        while True:
+            _, opened, active, up, down, cancellations, streams = command('STATS').split()
+            if active == streams == '0':
+                assert cancellations == '1' and down == '3'  # two method + one payload byte
+                break
+            assert time.monotonic() < until
+            time.sleep(.01)
+        print('PASS handoff: late callback ignored during suspension; same client resumes and drains')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
-    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race'])
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff'])
     args = parser.parse_args()
     if sys.platform != 'linux' or not shutil.which('swiftc'):
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-linux-admission-') as t:
         exe = build(pathlib.Path(t), args.baseline_source)
-        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race']):
-            race_suite(exe) if name == 'race' else check(exe, name)
+        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff']):
+            if name == 'race':
+                race_suite(exe)
+            elif name == 'handoff':
+                handoff(exe)
+            else:
+                check(exe, name, not args.baseline_source)

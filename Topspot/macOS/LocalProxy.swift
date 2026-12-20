@@ -27,6 +27,22 @@ final class LocalProxy {
         var openConnections = 0
     }
 
+    /// Opt-in, in-memory test observer. No destination, payload, wall clock or
+    /// session identifier. Never forwarded to the ordinary app log or export.
+    struct Phase: Sendable {
+        enum Stage: String, Sendable {
+            case accepted, noMux, retired, unavailable, limited, streamAllocated
+            case firstClientBytesRead, methodBytesRead, expired, closed
+        }
+        let stage: Stage
+        let admission: UInt64
+        let generation: UInt64
+        let elapsedNanos: UInt64
+        /// Only provided on allocation, for same-mux/controlled-fixture matching.
+        let stream: UInt32?
+    }
+    private let observe: (@Sendable (Phase) -> Void)?
+    private var nextAdmission: UInt64 = 0
     private let countersLock = NSLock()
     private var current = Counters()
     let endpoint: LoopbackProxyListener
@@ -42,22 +58,35 @@ final class LocalProxy {
     private let queue = DispatchQueue(label: "topspot.proxy")
     private let muxLock = NSLock()
     private var currentMux: Mux?
+    private var generation: UInt64 = 0
     /// Set on the main queue when a data link is attached or retired, read on the proxy
     /// queue for each new connection, so the reference is lock-protected.
     var mux: Mux? {
         get { muxLock.withLock { currentMux } }
-        set { muxLock.withLock { currentMux = newValue } }
+        set { muxLock.withLock {
+            if currentMux !== newValue { generation &+= 1 }
+            currentMux = newValue
+        } }
     }
 
-    init(port: UInt16 = LocalProxy.defaultPort, greetingTimeout: DispatchTimeInterval = .seconds(8)) {
+    init(port: UInt16 = LocalProxy.defaultPort, greetingTimeout: DispatchTimeInterval = .seconds(8),
+         observe: (@Sendable (Phase) -> Void)? = nil) {
+        self.observe = observe
         self.greetingTimeout = greetingTimeout
         endpoint = LoopbackProxyListener(port: port)
         endpoint.onConnection = { [weak self] connection in
-            guard let self, let acceptedMux = self.mux else { return connection.cancel() }
+            guard let self else { return connection.cancel() }
+            let (acceptedMux, gen) = self.muxLock.withLock { (self.currentMux, self.generation) }
             self.queue.async { [weak self] in
-                guard let self, self.mux === acceptedMux,
-                      !acceptedMux.isClosed, !acceptedMux.isSuspended else { return connection.cancel() }
-                self.accept(connection, over: acceptedMux)
+                guard let self else { return connection.cancel() }
+                let mark = self.makeMark(generation: gen)
+                mark?(.accepted, nil)
+                guard let acceptedMux else { mark?(.noMux, nil); return connection.cancel() }
+                guard self.muxLock.withLock({ self.generation == gen && self.currentMux === acceptedMux })
+                else { mark?(.retired, nil); return connection.cancel() }
+                guard !acceptedMux.isClosed, !acceptedMux.isSuspended
+                else { mark?(.unavailable, nil); return connection.cancel() }
+                self.accept(connection, over: acceptedMux, mark: mark)
             }
         }
     }
@@ -80,26 +109,47 @@ final class LocalProxy {
         }
     }
 
-    private func accept(_ connection: NWConnection, over mux: Mux) {
+    private typealias Mark = @Sendable (Phase.Stage, UInt32?) -> Void
+    private func makeMark(generation: UInt64) -> Mark? {
+        guard let observe else { return nil }
+        nextAdmission &+= 1
+        let admission = nextAdmission, start = DispatchTime.now().uptimeNanoseconds
+        return { stage, stream in
+            observe(Phase(stage: stage, admission: admission, generation: generation,
+                          elapsedNanos: DispatchTime.now().uptimeNanoseconds &- start, stream: stream))
+        }
+    }
+
+    private func accept(_ connection: NWConnection, over mux: Mux, mark: Mark?) {
         // Limit only clients which have not received the method selection. An
         // established (possibly idle) browser stream does not occupy this budget.
-        guard greetings.count < 128 else { return connection.cancel() }
+        guard greetings.count < 128 else { mark?(.limited, nil); return connection.cancel() }
         let key = ObjectIdentifier(connection)
         let client = ConnectionStream(connection, queue: queue)
         let remote = mux.open(port: MuxSession.socksPort)
+        if let mark {
+            remote.observeStreamID { [queue] stream in queue.async { mark(.streamAllocated, stream) } }
+        }
+        var firstUp = true
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let splice = Splice(client, remote, queue: queue, onBytes: { [weak self] up, count in
             guard let self else { return }
+            if up, firstUp { firstUp = false; mark?(.firstClientBytesRead, nil) }
             let bytes = UInt64(max(0, count))
             self.updateCounters { if up { $0.bytesUp &+= bytes } else { $0.bytesDown &+= bytes } }
             // Count actual downstream bytes. A locally generated reply would
             // disguise a dead mux. A single method byte is not a full reply.
             if !up, var greeting = self.greetings[key] {
                 greeting.replyBytes += count
-                if greeting.replyBytes >= 2 { self.endGreeting(key) }
+                if greeting.replyBytes >= 2 {
+                    self.endGreeting(key)
+                    // Read by the Mac from the mux, not yet acknowledged by the application.
+                    mark?(.methodBytesRead, nil)
+                }
                 else { self.greetings[key] = greeting }
             }
         }, onClose: { [weak self] in
+            mark?(.closed, nil)
             guard let self, self.splices.removeValue(forKey: key) != nil else { return }
             self.endGreeting(key)
             self.updateCounters { $0.openConnections -= 1 }
@@ -110,6 +160,7 @@ final class LocalProxy {
             guard let self, let splice, self.splices[key] === splice,
                   self.greetings[key] != nil else { return }
             self.endGreeting(key)
+            mark?(.expired, nil)
             splice.close()
         }
         timer.schedule(deadline: .now() + greetingTimeout)

@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1.1 — Ignore queued reads from the retired mux transport and correlate controlled proxy phases without persistent logs.
+
 - 2026-12-19 · I1.2 — Add a read-only Live Activity refresh, scoped session links and consistent truthful status.
 
 - 2026-12-19 · I1.1 — Require proof before labeling replacement Bluetooth control authenticated.

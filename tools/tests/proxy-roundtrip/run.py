@@ -47,13 +47,13 @@ def fixture(exe, mode):
     with socket.socket() as lease:
         lease.bind(('127.0.0.1', 0))
         port = lease.getsockname()[1]
-    proc = subprocess.Popen([str(exe), str(port), mode], stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen([str(exe), str(port), mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             if not selector.select(8) or proc.stdout.readline().strip() != 'READY':
                 raise RuntimeError(f'{mode} fixture did not report a ready bind')
-        yield port
+        yield port, proc
     finally:
         proc.terminate()
         try:
@@ -62,6 +62,7 @@ def fixture(exe, mode):
             proc.kill()
             proc.wait()
         proc.stdout.close()
+        proc.stdin.close()
 
 
 def fetch(port, origin, *, split=False, idle=False):
@@ -98,7 +99,7 @@ def fetch(port, origin, *, split=False, idle=False):
 
 
 def negative(exe, mode):
-    with fixture(exe, mode) as port, socket.create_connection(('127.0.0.1', port), timeout=3) as sock:
+    with fixture(exe, mode) as (port, _), socket.create_connection(('127.0.0.1', port), timeout=3) as sock:
         start = time.monotonic()
         seen = bytearray()
         try:
@@ -142,7 +143,7 @@ if __name__ == '__main__':
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-proxy-roundtrip-') as tmp:
         exe = build(Path(tmp))
-        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin) as origin, fixture(exe, 'healthy') as port:
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin) as origin, fixture(exe, 'healthy') as (port, process):
             threading.Thread(target=origin.serve_forever, daemon=True).start()
             try:
                 origin_port = origin.server_port
@@ -151,6 +152,13 @@ if __name__ == '__main__':
                     list(pool.map(lambda _: fetch(port, origin_port), range(8)))
             finally:
                 origin.shutdown()
+            if os.environ.get('TOPSPOT_TEST_BASELINE') != '1':
+                process.stdin.write('PHASES\n'); process.stdin.flush()
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    assert selector.select(3), 'phase snapshot timed out'
+                    assert process.stdout.readline().strip() == 'MATCHED 9', 'gateway/Mac stages failed to match'
+                print('PASS 9 matched Mac admissions, gateway reads and gateway writes')
             print(f'PASS production method/CONNECT/local HTTP/EOF/digest: nine streams, {len(BODY)} bytes each')
         for mode in ('suspended', 'stalled', 'partial'):
             negative(exe, mode)

@@ -223,6 +223,9 @@ public final class Mux: @unchecked Sendable {
     }
 
     private func detachTransport() {
+        // Topspot: invalidate queued completions now, not only on the next
+        // attach. A retiring socket can finish a read while the mux is suspended.
+        epoch &+= 1
         timer?.cancel(); timer = nil
         transport?.onTerminated = nil
         transport?.cancel()
@@ -362,6 +365,13 @@ public final class MuxStream: ByteStream, @unchecked Sendable {
     public var onTerminated: (@Sendable (Error?) -> Void)? {
         get { handlerLock.lock(); defer { handlerLock.unlock() }; return _onTerminated }
         set { handlerLock.lock(); _onTerminated = newValue; handlerLock.unlock() }
+    }
+
+    /// Topspot: opt-in observation for a controlled forwarding trace. The ID is
+    /// scoped to this mux, is not a credential and must not be logged or stored.
+    /// Runs on the mux queue after allocation. A rejected open has no ID.
+    public func observeStreamID(_ observer: @escaping @Sendable (UInt32) -> Void) {
+        onQueue { [self] in if id != 0 { observer(id) } }
     }
 
     public func receive(maximumLength: Int, completion: @escaping @Sendable (Data?, Bool, Error?) -> Void) {
