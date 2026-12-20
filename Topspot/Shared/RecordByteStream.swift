@@ -44,6 +44,9 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
     /// Plaintext from the link. Into an empty buffer it is kept as is, not copied.
     func deliver(_ data: Data) {
         update {
+            // Data queued by the transport before retirement can arrive late.
+            // It must never turn EOF or cancellation back into a readable stream.
+            guard !finished else { return }
             if pending.isEmpty {
                 pending = data
                 pendingRead = 0
@@ -70,13 +73,24 @@ final class RecordByteStream: ByteStream, @unchecked Sendable {
     }
 
     func send(_ data: Data?, isComplete: Bool, completion: @escaping @Sendable (Error?) -> Void) {
+        // Do not call external send/close callbacks while holding the state
+        // lock: adapters are allowed to signal termination synchronously.
+        guard lock.withLock({ !finished }) else { completion(DataLinkClosed()); return }
         let refused = data.map { !$0.isEmpty && !sendRecord($0) } ?? false
         completion(refused ? DataLinkClosed() : nil)
     }
 
     func cancel() {
-        update { (cancelled, finished) = (true, true) }
-        closeLink()
+        var shouldClose = false
+        update {
+            guard !cancelled else { return }
+            cancelled = true
+            finished = true
+            pending = Data()
+            pendingRead = 0
+            shouldClose = true
+        }
+        if shouldClose { closeLink() }
     }
 
     /// Applies `change` under the lock, then runs the reads it made ready, unlocked. A change

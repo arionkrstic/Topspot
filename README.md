@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1.1 — Reject an OPEN at registration when its mux lost transport, and retire local record streams once.
+
 - 2026-12-19 · N1.1 — Require the expected inert helper payload and session URL metadata in Apple product checks.
 
 - 2026-12-19 · W1.1 — Ignore queued reads from the retired mux transport and correlate controlled proxy phases without persistent logs.

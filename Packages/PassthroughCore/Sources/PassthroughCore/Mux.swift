@@ -140,10 +140,17 @@ public final class Mux: @unchecked Sendable {
     }
 
     /// Mac side: a new stream to `port` on the phone, usable at once.
-    public func open(port: UInt16) -> MuxStream {
+    public func open(port: UInt16) -> MuxStream { open(port: port, requireActiveTransport: false) }
+
+    /// Topspot local admissions must fail, not enqueue an OPEN for a later
+    /// transport. Keep the inherited buffering contract for ordinary callers.
+    /// Checking at registration closes the gap after a caller's readiness check.
+    public func open(port: UInt16, requireActiveTransport: Bool) -> MuxStream {
         let stream = MuxStream(mux: self)
         queue.async { [self] in
-            guard !closed else { stream.terminate(MuxError.linkClosed); return }
+            guard !closed, !requireActiveTransport || transport != nil else {
+                stream.terminate(MuxError.linkClosed); return
+            }
             stream.id = nextID
             stream.port = port
             nextID &+= 2

@@ -111,6 +111,13 @@ let client = NWConnection(fd), peer = Peer(mode, queue: q)
 let mux = Mux(transport: peer, isOpener: true, queue: q, resumable: true)
 mux.start()
 q.sync {}
+let releaseAllocation = DispatchSemaphore(value: 0)
+if mode == "drop-at-open" {
+    // Admit on the local queue while an already-enqueued transport loss waits
+    // ahead of allocation on the mux queue. No timing race needed.
+    q.async { _ = releaseAllocation.wait(timeout: .now() + 3) }
+    mux.interruptForTesting()
+}
 if mode == "suspended" {
     q.sync { peer.onTerminated?(FixtureError.closed) }
     q.sync {}
@@ -136,13 +143,20 @@ final class TraceCheck: @unchecked Sendable {
     }
 }
 let trace = TraceCheck()
-let proxy = LocalProxy(port: 0, greetingTimeout: .milliseconds(mode == "handoff" ? 1500 : 150), observe: { trace.note($0) })
+let proxy = LocalProxy(port: 0, greetingTimeout: .milliseconds((mode == "handoff" || mode == "drop-at-open") ? 1500 : 150), observe: { trace.note($0) })
 #endif
 proxy.mux = mux
 proxy.endpoint.onConnection?(client)
 print("READY"); fflush(stdout)
 var deferredRead: (@Sendable (Data?, Bool, Error?) -> Void)?
 while let command = readLine() {
+    if mode == "drop-at-open", command == "RELEASE" {
+        let end = DispatchTime.now() + .milliseconds(500)
+        while proxy.counters.openConnections == 0, DispatchTime.now() < end { usleep(1000) }
+        let admitted = proxy.counters.openConnections == 1
+        releaseAllocation.signal(); q.sync {}
+        print(admitted && mux.isSuspended ? "RELEASED" : "INVALID"); fflush(stdout)
+    }
     if mode == "handoff" {
         switch command {
         case "DROP":

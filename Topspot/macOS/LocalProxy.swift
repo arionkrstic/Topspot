@@ -126,7 +126,7 @@ final class LocalProxy {
         guard greetings.count < 128 else { mark?(.limited, nil); return connection.cancel() }
         let key = ObjectIdentifier(connection)
         let client = ConnectionStream(connection, queue: queue)
-        let remote = mux.open(port: MuxSession.socksPort)
+        let remote = mux.open(port: MuxSession.socksPort, requireActiveTransport: true)
         if let mark {
             remote.observeStreamID { [queue] stream in queue.async { mark(.streamAllocated, stream) } }
         }

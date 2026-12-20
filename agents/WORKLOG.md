@@ -893,3 +893,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Platform-independent product fixtures now reject missing helper and incorrect session registration. Static synthetic binaries are not run.
 - Blockers: Real integrated unsigned bundle, signatures, launch trust, and route cleanup are not verified.
 - Next: Run the read-only product checker on disposable macOS and iOS SDK builds; revert this commit to roll back.
+
+## 2026-12-19 · W1.1 · Mac relay · feature/topspot-overnight-reliability · active
+- Work: Reject an OPEN at registration when its mux lost transport, and retire local record streams once.
+- Evidence: Loopback race reproduced on the stock path; patched admission refused before the broader greeting deadline. Production record-stream tests rejected send and receive after retirement and coalesced duplicate cancel.
+- Blockers: Not a physical trial or a guarantee against already queued transport writes.
+- Next: Run the local Mac fixture against the linked app protocols; revert this grouped fix to roll back.

@@ -201,19 +201,44 @@ def handoff(exe):
         print('PASS handoff: late callback ignored during suspension; same client resumes and drains')
 
 
+def drop_at_open(exe):
+    with open_fixture(exe, 'drop-at-open') as (p, client):
+        client.sendall(bytes([5, 1, 0]))
+        p.stdin.write('RELEASE\n'); p.stdin.flush()
+        assert line(p) == 'RELEASED'
+        # Allocation is no longer viable. Do NOT spend the 1.5 s method budget.
+        client.settimeout(.5)
+        try:
+            assert client.recv(2) == b'', 'method fabricated on refused allocation'
+        except ConnectionResetError:
+            pass
+        until = time.monotonic() + .4
+        while True:
+            p.stdin.write('STATS\n'); p.stdin.flush()
+            _, opened, active, up, down, cancellations, streams = line(p).split()
+            if active == streams == '0':
+                assert opened == down == '0' and cancellations == '1'
+                break
+            assert time.monotonic() < until
+            time.sleep(.01)
+        print('PASS drop-at-open: local admission raced loss; no stranded stream or method wait')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
-    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff'])
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open'])
     args = parser.parse_args()
     if sys.platform != 'linux' or not shutil.which('swiftc'):
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-linux-admission-') as t:
         exe = build(pathlib.Path(t), args.baseline_source)
-        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff']):
+        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open']):
             if name == 'race':
                 race_suite(exe)
             elif name == 'handoff':
                 handoff(exe)
+            elif name == 'drop-at-open':
+                drop_at_open(exe)
             else:
                 check(exe, name, not args.baseline_source)
