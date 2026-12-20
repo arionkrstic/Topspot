@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1.1 — Separate local allocation, idle and method negotiation deadlines.
+
 - 2026-12-19 · B2.1 — Reset spent promotion budget only when a genuinely new user session starts.
 
 - 2026-12-19 · I1.2 — Show selected versus active transport and verify the actual refresh registry.

@@ -995,3 +995,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Three fresh-session reproducers failed before and 106 targeted tests passed after; duplicate Connect, mode change and automatic reconnect preserve live-session backoff.
 - Blockers: No carrier, battery or actual handoff timing claim.
 - Next: Audit fresh Connect on the signed foreground pair after W1 success; revert this policy fix to roll back.
+
+## 2026-12-19 · W1.1 · Mac relay · feature/topspot-overnight-reliability · active
+- Work: Separate local allocation, idle and method negotiation deadlines.
+- Evidence: Controlled real loopback tests reproduced a timed-out preconnect and expired allocation; all named cases and deadline interleavings then passed.
+- Blockers: Defaults are not calibrated against Safari or iPhone hardware; no claim of physical cause.
+- Next: Run the Apple local fixture and measure one actual attended handshake; revert this patch to restore the previous greeting deadline.

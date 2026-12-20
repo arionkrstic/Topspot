@@ -281,16 +281,51 @@ def capacity_recovery(exe):
         print('PASS same proxy: 3 stalled + 1 healthy, excess refused; released slots reused, both healthy clients usable')
 
 
+def phase_limits(exe, mode):
+    with open_fixture(exe, mode) as (p, client):
+        if mode == 'preconnect':
+            # An ordinary local browser may preconnect before it has a request.
+            time.sleep(.3)  # twice this fixture's 150ms method-response budget
+            client.sendall(bytes([5, 1, 0]))
+            data = bytearray()
+            while len(data) < 2:
+                chunk = client.recv(2-len(data))
+                assert chunk, 'idle preconnect expired on the wrong (method) deadline'
+                data += chunk
+            assert data == bytes([5, 0])
+            print('PASS browser preconnect: 300 ms before first byte, then a correct reply with a 150 ms method budget')
+        elif mode == 'idle':
+            started = time.monotonic()
+            assert not client.recv(1)
+            elapsed = time.monotonic() - started
+            assert .29 < elapsed < 1.5, f'wrong preconnect idle budget: {elapsed:.3f}s'
+            p.stdin.write('PHASE\n'); p.stdin.flush(); assert 'idleExpired' in line(p).split()
+            print(f'PASS idle local first-byte wait closed at {elapsed:.3f}s')
+        else:
+            client.sendall(bytes([5, 1, 0]))
+            start = time.monotonic()
+            assert not client.recv(2), 'method bytes invented while local allocation was blocked'
+            elapsed = time.monotonic() - start
+            p.stdin.write('UNBLOCK\n'); p.stdin.flush()
+            assert line(p) == 'UNBLOCKED'
+            p.stdin.write('STATS\n'); p.stdin.flush()
+            v = line(p).split()
+            assert v[1] == '0', 'disposed local client still emitted an OPEN after unblocking'
+            assert v[2] == v[6] == '0' and v[5] == '1', v
+            p.stdin.write('PHASE\n'); p.stdin.flush(); assert 'registrationExpired' in line(p).split()
+            print(f'PASS registration ended at {elapsed:.3f}s; no delayed OPEN when mux recovered')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
-    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget'])
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration'])
     args = parser.parse_args()
     if sys.platform != 'linux' or not shutil.which('swiftc'):
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-linux-admission-') as t:
         exe = build(pathlib.Path(t), args.baseline_source)
-        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget']):
+        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration']):
             if name == 'race':
                 race_suite(exe)
             elif name == 'handoff':
@@ -299,5 +334,7 @@ if __name__ == '__main__':
                 drop_at_open(exe)
             elif name == 'budget':
                 capacity_recovery(exe)
+            elif name in ('preconnect', 'idle', 'registration'):
+                phase_limits(exe, name)
             else:
                 check(exe, name, not args.baseline_source)

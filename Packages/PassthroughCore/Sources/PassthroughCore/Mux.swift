@@ -145,10 +145,13 @@ public final class Mux: @unchecked Sendable {
     /// Topspot local admissions must fail, not enqueue an OPEN for a later
     /// transport. Keep the inherited buffering contract for ordinary callers.
     /// Checking at registration closes the gap after a caller's readiness check.
-    public func open(port: UInt16, requireActiveTransport: Bool) -> MuxStream {
+    public func open(port: UInt16, requireActiveTransport: Bool,
+                     registrationDeadline: DispatchTime? = nil,
+                     onRegistered: (@Sendable (UInt32) -> Void)? = nil) -> MuxStream {
         let stream = MuxStream(mux: self)
         queue.async { [self] in
-            guard !closed, !requireActiveTransport || transport != nil else {
+            guard !closed, !requireActiveTransport || transport != nil,
+                  registrationDeadline.map({ DispatchTime.now() < $0 }) ?? true else {
                 stream.terminate(MuxError.linkClosed); return
             }
             stream.id = nextID
@@ -156,6 +159,7 @@ public final class Mux: @unchecked Sendable {
             nextID &+= 2
             streams[stream.id] = stream
             write(stream.openFrame)
+            onRegistered?(stream.id)  // submitted locally, not acknowledged by the peer
         }
         return stream
     }

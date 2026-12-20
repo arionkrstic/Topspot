@@ -83,7 +83,7 @@ final class Peer: ByteStream, @unchecked Sendable {
                     }
                 }
             } else if frame.kind == .data,
-                      mode == "one" || mode == "healthy" || (mode == "budget" && (frame.stream == 1 || frame.stream >= 9)) {
+                      mode == "one" || mode == "healthy" || mode == "preconnect" || (mode == "budget" && (frame.stream == 1 || frame.stream >= 9)) {
                 for byte: UInt8 in frame.payload == Data([0x3f]) ? [0x21] : mode == "one" ? [5] : [5, 0] {
                     buffered.append(MuxFrame(.data, stream: frame.stream, payload: Data([byte])).encoded)
                 }
@@ -114,11 +114,11 @@ let mux = Mux(transport: peer, isOpener: true, queue: q, resumable: true)
 mux.start()
 q.sync {}
 let releaseAllocation = DispatchSemaphore(value: 0)
-if mode == "drop-at-open" {
+if mode == "drop-at-open" || mode == "registration" {
     // Admit on the local queue while an already-enqueued transport loss waits
     // ahead of allocation on the mux queue. No timing race needed.
     q.async { _ = releaseAllocation.wait(timeout: .now() + 3) }
-    mux.interruptForTesting()
+    if mode == "drop-at-open" { mux.interruptForTesting() }
 }
 if mode == "suspended" {
     q.sync { peer.onTerminated?(FixtureError.closed) }
@@ -147,13 +147,19 @@ final class TraceCheck: @unchecked Sendable {
 let trace = TraceCheck()
 let ms = (mode == "budget") ? 650 : ((mode == "handoff" || mode == "drop-at-open") ? 1500 : 150)
 let proxy = LocalProxy(port: 0, greetingTimeout: .milliseconds(ms),
-                       maximumPendingGreetings: mode == "budget" ? 3 : 128, observe: { trace.note($0) })
+                       maximumPendingGreetings: mode == "budget" ? 3 : 128,
+                       registrationTimeout: .milliseconds(mode == "registration" ? 80 : 1000),
+                       firstByteTimeout: .milliseconds(500), observe: { trace.note($0) })
 #endif
 proxy.mux = mux
 proxy.endpoint.onConnection?(client)
 print("READY"); fflush(stdout)
 var deferredRead: (@Sendable (Data?, Bool, Error?) -> Void)?
 while let command = readLine() {
+    if mode == "registration", command == "UNBLOCK" {
+        releaseAllocation.signal(); q.sync {}
+        print("UNBLOCKED"); fflush(stdout)
+    }
     if mode == "budget" {
         if command.hasPrefix("ACCEPT "), let index = Int(command.dropFirst(7)), clients.indices.contains(index) {
             proxy.endpoint.onConnection?(clients[index]); print("SCHEDULED"); fflush(stdout)

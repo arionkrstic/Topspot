@@ -32,7 +32,7 @@ final class LocalProxy {
     struct Phase: Sendable {
         enum Stage: String, Sendable {
             case accepted, noMux, retired, unavailable, limited, streamAllocated
-            case firstClientBytesRead, methodBytesRead, expired, closed
+            case firstClientBytesRead, methodBytesRead, registrationExpired, idleExpired, expired, closed
         }
         let stage: Stage
         let admission: UInt64
@@ -46,16 +46,28 @@ final class LocalProxy {
     private let countersLock = NSLock()
     private var current = Counters()
     let endpoint: LoopbackProxyListener
-    private var splices: [ObjectIdentifier: Splice] = [:]
-    /// Only the initial two-byte method reply has a local deadline. Established
-    /// streams keep their normal idle and resumable-transfer behavior.
+    private var splices: [UInt64: Splice] = [:]
+    /// Registration is local work. A browser may then wait before sending any
+    /// bytes. Once it starts, give the gateway its own method-reply budget.
+    /// An established stream has no local handshake timer.
     private struct Greeting {
+        enum Wait { case registration, firstByte, method }
         let timer: DispatchSourceTimer
+        var due: DispatchTime
+        var wait: Wait = .registration
+        var sawClientBytes = false
         var replyBytes = 0
+        mutating func arm(_ phase: Wait, after interval: DispatchTimeInterval) {
+            wait = phase
+            due = .now() + interval
+            timer.schedule(deadline: due)
+        }
     }
-    private var greetings: [ObjectIdentifier: Greeting] = [:]
+    private var greetings: [UInt64: Greeting] = [:]
     private let greetingTimeout: DispatchTimeInterval
     private let maximumPendingGreetings: Int
+    private let registrationTimeout: DispatchTimeInterval
+    private let firstByteTimeout: DispatchTimeInterval
     private let queue = DispatchQueue(label: "topspot.proxy")
     private let muxLock = NSLock()
     private var currentMux: Mux?
@@ -71,9 +83,12 @@ final class LocalProxy {
     }
 
     init(port: UInt16 = LocalProxy.defaultPort, greetingTimeout: DispatchTimeInterval = .seconds(8),
-         maximumPendingGreetings: Int = 128, observe: (@Sendable (Phase) -> Void)? = nil) {
+         maximumPendingGreetings: Int = 128, registrationTimeout: DispatchTimeInterval = .seconds(2),
+         firstByteTimeout: DispatchTimeInterval = .seconds(8), observe: (@Sendable (Phase) -> Void)? = nil) {
         precondition(maximumPendingGreetings > 0)
         self.maximumPendingGreetings = maximumPendingGreetings
+        self.registrationTimeout = registrationTimeout
+        self.firstByteTimeout = firstByteTimeout
         self.observe = observe
         self.greetingTimeout = greetingTimeout
         endpoint = LoopbackProxyListener(port: port)
@@ -82,14 +97,16 @@ final class LocalProxy {
             let (acceptedMux, gen) = self.muxLock.withLock { (self.currentMux, self.generation) }
             self.queue.async { [weak self] in
                 guard let self else { return connection.cancel() }
-                let mark = self.makeMark(generation: gen)
+                self.nextAdmission &+= 1
+                let admission = self.nextAdmission
+                let mark = self.makeMark(admission: admission, generation: gen)
                 mark?(.accepted, nil)
                 guard let acceptedMux else { mark?(.noMux, nil); return connection.cancel() }
                 guard self.muxLock.withLock({ self.generation == gen && self.currentMux === acceptedMux })
                 else { mark?(.retired, nil); return connection.cancel() }
                 guard !acceptedMux.isClosed, !acceptedMux.isSuspended
                 else { mark?(.unavailable, nil); return connection.cancel() }
-                self.accept(connection, over: acceptedMux, mark: mark)
+                self.accept(connection, over: acceptedMux, key: admission, mark: mark)
             }
         }
     }
@@ -113,31 +130,41 @@ final class LocalProxy {
     }
 
     private typealias Mark = @Sendable (Phase.Stage, UInt32?) -> Void
-    private func makeMark(generation: UInt64) -> Mark? {
+    private func makeMark(admission: UInt64, generation: UInt64) -> Mark? {
         guard let observe else { return nil }
-        nextAdmission &+= 1
-        let admission = nextAdmission, start = DispatchTime.now().uptimeNanoseconds
+        let start = DispatchTime.now().uptimeNanoseconds
         return { stage, stream in
             observe(Phase(stage: stage, admission: admission, generation: generation,
                           elapsedNanos: DispatchTime.now().uptimeNanoseconds &- start, stream: stream))
         }
     }
 
-    private func accept(_ connection: NWConnection, over mux: Mux, mark: Mark?) {
+    private func accept(_ connection: NWConnection, over mux: Mux, key: UInt64, mark: Mark?) {
         // Limit only clients which have not received the method selection. An
         // established (possibly idle) browser stream does not occupy this budget.
         guard greetings.count < maximumPendingGreetings else { mark?(.limited, nil); return connection.cancel() }
-        let key = ObjectIdentifier(connection)
         let client = ConnectionStream(connection, queue: queue)
-        let remote = mux.open(port: MuxSession.socksPort, requireActiveTransport: true)
-        if let mark {
-            remote.observeStreamID { [queue] stream in queue.async { mark(.streamAllocated, stream) } }
+        let cutoff = DispatchTime.now() + registrationTimeout
+        let remote = mux.open(port: MuxSession.socksPort, requireActiveTransport: true,
+                              registrationDeadline: cutoff) { [weak self] stream in
+            guard let self else { return }
+            self.queue.async { [weak self] in
+                guard let self, var g = self.greetings[key], g.wait == .registration else { return }
+                mark?(.streamAllocated, stream)
+                if g.sawClientBytes { g.arm(.method, after: self.greetingTimeout) }
+                else { g.arm(.firstByte, after: self.firstByteTimeout) }
+                self.greetings[key] = g
+            }
         }
-        var firstUp = true
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let splice = Splice(client, remote, queue: queue, onBytes: { [weak self] up, count in
             guard let self else { return }
-            if up, firstUp { firstUp = false; mark?(.firstClientBytesRead, nil) }
+            if up, var g = self.greetings[key], !g.sawClientBytes {
+                g.sawClientBytes = true
+                mark?(.firstClientBytesRead, nil)
+                if g.wait == .firstByte { g.arm(.method, after: self.greetingTimeout) }
+                self.greetings[key] = g
+            }
             let bytes = UInt64(max(0, count))
             self.updateCounters { if up { $0.bytesUp &+= bytes } else { $0.bytesDown &+= bytes } }
             // Count actual downstream bytes. A locally generated reply would
@@ -158,21 +185,25 @@ final class LocalProxy {
             self.updateCounters { $0.openConnections -= 1 }
         })
         splices[key] = splice
-        greetings[key] = Greeting(timer: timer)
+        greetings[key] = Greeting(timer: timer, due: cutoff)
         timer.setEventHandler { [weak self, weak splice] in
             guard let self, let splice, self.splices[key] === splice,
-                  self.greetings[key] != nil else { return }
+                  let greeting = self.greetings[key], DispatchTime.now() >= greeting.due else { return }
             self.endGreeting(key)
-            mark?(.expired, nil)
+            switch greeting.wait {
+            case .registration: mark?(.registrationExpired, nil)
+            case .firstByte: mark?(.idleExpired, nil)
+            case .method: mark?(.expired, nil)
+            }
             splice.close()
         }
-        timer.schedule(deadline: .now() + greetingTimeout)
+        timer.schedule(deadline: cutoff)
         timer.resume()
         updateCounters { $0.openConnections += 1 }
         splice.start()
     }
 
-    private func endGreeting(_ key: ObjectIdentifier) {
+    private func endGreeting(_ key: UInt64) {
         greetings.removeValue(forKey: key)?.timer.cancel()
     }
 }
