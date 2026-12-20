@@ -252,6 +252,9 @@ public struct TransportCoordinator<Random: RandomSource> {
     private static func endsAttemptAsFailure(_ event: SessionEvent, for transport: TransportKind) -> Bool {
         switch event {
         case .received(.modeDecision(let decision)): return !decision.accepted
+        // A stale notice cannot end an attempt in the machine; the caller also
+        // requires an attempt to have actually ended before it counts a failure.
+        case .received(.gatewayStatus(let status)): return transport == .peerWiFi && status.lostPeerProposalID != nil
         case .dataFailed(let kind): return kind == transport
         default: return false
         }

@@ -1,0 +1,23 @@
+# Check the Mac connection
+
+**Read the three lines separately.** The transport name means the local phone relay is ready on that link. **Mac networking: Active** and **Internet access: Verified** are reserved for a routed check, not just pairing or an open local port. One successful check does not verify every app, address family, name resolver or private network. **Tailscale: Not tested** is literal, not an instruction to turn it off. Traffic figures are relay measurements, not your carrier bill or a speed test.
+
+## Automated check, no changes to your computer’s network
+
+Run `sh tools/tests/topspot-macos/native-menu/test.sh` in the checkout with Swift installed. It takes synthetic phase, transport, listener and restoration inputs into the presentation code used by the actual menu and menu bar icon. The fixture also checks that exported routing events stay bounded and use only fixed labels. It does not run the app or install anything.
+
+## Current release gate
+
+The current checkout is **relay-only at runtime**. The native profile compiles unsigned, but the sandboxed Mac app is not permitted to register this unsandboxed helper on supported macOS versions. Do not try to activate this helper, alter App Sandbox, or edit the system proxy to work around that. The attended routing steps below apply only to a future compatible signed build. For today’s relay, use the [foreground W1 procedure](../evidence/W1-first-demo-procedure.md).
+
+## Attended check on your own Mac and iPhone
+
+These are checks to perform, **not results**. An unsigned build does not confirm that Safari can use your phone. Install or approve a helper **only if you separately choose to** on a candidate expressly cleared for signed, attended testing, when temporarily losing Internet is acceptable. Keep both devices accessible, leave existing private networking enabled, and use your own paired devices and destinations. Do not install a service or change routes just to run the portable fixture.
+
+1. **Starting point:** With Topspot disconnected, open one public HTTPS page and a private service you normally reach through Tailscale, by its usual name. Note which work. Leave the phone gateway in the foreground for this first check.
+2. **Connect:** Choose your paired phone, then **Connect**. If prompted, approve Topspot in System Settings and return to the menu. Before approval and verification, the menu and menu bar must not indicate a verified connection. If you decline approval, you should be able to stop without losing ordinary networking.
+3. **Verify independently:** Once the menu says **Connected to iPhone**, open a new public HTTPS page in Safari, without configuring a browser proxy, then reopen the private service by its private name. If the system has ordinary Wi-Fi too, a page loading on its own does not identify its path. Compare the Mac route evidence with the phone’s counters for the same transfer; report anything not independently attributable as unknown. Record IPv4, IPv6, public DNS and private DNS separately if you can test them.
+4. **Recovery:** First test explicit **Disconnect**. Recheck both original destinations and note if the menu reports that restoration is unconfirmed. Only after that passes in a controlled environment, repeat with an interrupted phone link and then sleep/wake. Never treat an old green icon or a previous transfer as proof after a change.
+5. **If a stage fails:** Note the displayed stage, the link in use, and what still worked. **Advanced → Copy diagnostics** exports the app’s redacted observations. Review the text before sharing. If restoration is unconfirmed, use **Check restoration** and keep the failure visible; do not remove unrelated routes, edit Wi-Fi proxy settings or disable Tailscale to make the test pass. Stop if ordinary connectivity is affected.
+
+A successful portable fixture or unsigned build is not evidence of approval, DNS correctness, Safari routing, Tailscale coexistence, or recovery on an actual device.

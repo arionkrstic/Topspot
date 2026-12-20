@@ -2,10 +2,13 @@
 import Foundation
 import Security
 
+// New selectors are intentionally incompatible with the old 60-second trial:
+// an old launchd registration cannot acknowledge a production connection.
 @objc(TopspotRouteIPC) protocol RouteIPC {
-    func begin(_ reply: @escaping (Bool) -> Void)
-    func pulse(_ reply: @escaping (Bool) -> Void)
-    func stop()
+    func identifyNativeSession(_ reply: @escaping (Bool, String) -> Void)
+    func startNativeSession(_ reply: @escaping (Bool, String) -> Void)
+    func renewNativeSession(_ reply: @escaping (Bool, String) -> Void)
+    func stopNativeSession()
 }
 
 enum RouteIdentity {

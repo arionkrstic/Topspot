@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TopspotCore
 import TopspotSecurity
 
 /// A failed Keychain read must not start device discovery with a temporary identity or
@@ -66,8 +67,18 @@ struct TopspotMacApp: App {
 
 private struct ClientStatusIcon: View {
     @ObservedObject var client: ClientController
+    @ObservedObject private var routing: RouteTrial
+
+    init(client: ClientController) {
+        self.client = client
+        self.routing = client.routing
+    }
 
     var body: some View {
-        Image(systemName: client.proxyIsUsable ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
+        let state = NativeMenuPresentation(phase: routing.phase, session: client.status,
+                                           proxyReady: client.proxyIsUsable, cleanupUnverified: routing.cleanupUnverified,
+                                          awaitingRecheck: routing.canRecheckInternet)
+        Image(systemName: state.icon)
+            .accessibilityLabel("Topspot: " + state.title)
     }
 }

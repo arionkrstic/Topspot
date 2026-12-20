@@ -4,7 +4,7 @@
 
 [Current work](agents/BOARD.md) · [Engineering log](agents/WORKLOG.md) · [Mandatory recording rules](AGENTS.md)
 
-**Unsigned Apple builds verified; first physical relay not yet verified.** Xcode 27.2 builds the macOS app and the iPhone simulator app from `Topspot.yml`. Neither app has been installed or run for a physical pairing or cellular relay trial. The inherited Passthrough installer is not Topspot and can use Personal Hotspot. No speed, battery, carrier classification or locked-screen guarantees.
+**An explicit relay transfer worked in an owner-run device test; system-wide routing is not yet verified.** A SOCKS handshake and separate HTTPS requests succeeded on the test pair, but ordinary traffic still used the Mac’s normal route during the reported test. That does not establish standalone radio reliability or cellular egress. Use the current revision’s [native Mac checks](docs/NATIVE-MAC-CHECK.md) and do not infer a device result from an unsigned build. The inherited Passthrough installer is not Topspot.
 
 [Execution plan](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Design](docs/DESIGN.md) · [Upstream audit](docs/UPSTREAM.md) · [Test plan](evidence/README.md) · [Board](agents/BOARD.md) · [Map](agents/MAP.md) · [Contributor rules](AGENTS.md)
 
@@ -116,7 +116,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ### R1 · System routing and safety
 
-**Do not set a persistent Wi-Fi SOCKS proxy.** A working relay is not a system route. The experimental Mac routing helper is disabled in normal builds. See [trial gates](docs/ROUTING.md).
+**Do not set a persistent Wi-Fi SOCKS proxy.** Native system routing is the goal of Connect on a supported build. The current sandboxed build remains relay-only because macOS does not allow it to register this unsandboxed helper. It requires an authenticated relay, standard macOS helper approval, owned temporary routes and restoration on Disconnect. The old timed trial is historical; actual routed browsing and rollback must be checked separately. See [routing design and acceptance](docs/ROUTING.md).
 
 - [ ] **R1.1** Review helper privileges; exclude discovery and relay traffic. Verify DNS, IPv4, IPv6, QUIC, captive networks, VPN conflicts and fail-closed choice.
 - [ ] **R1.2** Exercise crash, sleep, wake, stale routes and user changes. Restore only owned state. Test separate closed-lid opt-in, warning, battery and thermal release.
@@ -142,6 +142,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-20 · W1.2 — Add backward-compatible peer-loss signaling and exact-byte handoff regressions.
+
+- 2026-12-20 · R1.1 — Integrate the native engine, narrow helper, coexistence policy, Connect lifecycle and truthful status as a compile-only candidate.
 
 - 2026-12-20 · W1.2 — Reject a replacement link at its actual setup deadline while preserving the working path.
 

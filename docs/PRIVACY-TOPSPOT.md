@@ -1,6 +1,6 @@
 # Topspot: privacy policy (draft)
 
-*Draft of 19 December 2026, for the maintainer's review. Not legal advice and not yet published. Written from the current source code; Topspot has not yet been built, run on devices or submitted, so every statement below must be checked again against the first release. Text in [square brackets] is for the maintainer to fill in.*
+*Draft of 20 December 2026, for the maintainer's review. Not legal advice and not yet published. This describes candidate code, not verification of a released build; check the actual release before publishing. Text in [square brackets] is for the maintainer to fill in.*
 
 This policy covers the Topspot apps for Mac and iPhone. It is not the inherited Passthrough Remote policy in [PRIVACY.md](PRIVACY.md), which describes a different app with relay servers and saved sign-ins; none of that applies here.
 
@@ -8,7 +8,7 @@ Topspot lets your own Mac use your own iPhone's cellular data. The two devices t
 
 ## The short version
 
-- **We collect nothing.** Topspot has no server, no accounts, no analytics, no advertising, no crash reporting and no tracking. The apps send nothing to [maintainer name] or to any third party.
+- **We collect nothing.** Topspot has no server, no accounts, no analytics, no advertising, no crash reporting and no tracking. The apps do not send a diagnostics feed to the maintainer. Mac route verification does contact external connectivity services, as described below.
 - **Your traffic goes where your apps send it.** It travels from your Mac, encrypted, to your iPhone, and leaves through your iPhone's cellular connection. Topspot does not record which sites or services you use.
 - **Diagnostics leave your device only if you share them**, and they contain no addresses, sites, device names, identifiers, keys or traffic.
 
@@ -20,7 +20,7 @@ Topspot lets your own Mac use your own iPhone's cellular data. The two devices t
 | Paired devices | Keychain, on each device | The public key of each device you paired with. No device names, no times. The apps label a paired device "Mac" or "iPhone" followed by six characters derived from its key. |
 | Failed pairing attempts | Keychain, on each device | On the iPhone: the times of recent failed pairing attempts (at most 32) and when any pairing lockout ends, so that repeated guessing stays slowed down across restarts. The Mac saves an empty record and does not use it. |
 | Settings | iPhone: the app's own storage | Only whether you have seen the welcome screen. The Mac app stores no settings: its data mode returns to Auto and Keep awake to off each time it opens. |
-| Connection timeline | Memory only, on each device | A list of connection events (see "Diagnostics" below), at most 4,096 entries. It is lost when the app quits and is never written to disk by Topspot. |
+| Connection timeline | Memory only, on each device | A list of connection events (see "Diagnostics" below), up to 4,096 session entries, plus up to 64 routing milestones on the Mac. It is lost when the app quits and is never written to disk by Topspot. |
 | Traffic totals | Memory only, on each device | Upload and download rates and byte counts for the current session, shown in the apps. |
 
 Removing a Mac in the iPhone app deletes its key from the iPhone. Whether Keychain items remain after you delete the app, or come back when you restore a backup to the same device, has not yet been checked [to be confirmed before release].
@@ -35,14 +35,16 @@ Topspot's links are encrypted and only paired devices can use them, but some rad
 
 ## Your internet traffic
 
-- Apps on your Mac reach Topspot through a proxy on the Mac at 127.0.0.1, port 17890. It accepts connections only from the Mac itself. Any app or user account on the Mac can use it while Topspot is connected.
+- When you press **Connect** in the native-routing build, Topspot verifies the route with an HTTPS request to Apple’s connectivity page, with example.org as an alternative. Explicitly rechecking can repeat the request. The contacted service can see ordinary HTTPS connection metadata, including a source network address and timing. These requests do not send your diagnostics or your browsing history. A separate local relay handshake does not contact an external site.
+
+- The native routing helper uses a local relay on the Mac at 127.0.0.1, port 17890. It accepts connections only from the Mac itself. Any app or user account on the Mac can use it while Topspot is connected.
 - The traffic travels to the iPhone over an encrypted link that only your paired devices can open. The iPhone then opens the connection your app asked for, over cellular only (never over Wi-Fi), and it refuses private and local network addresses.
 - The iPhone has to read the address of each connection in order to open it. Topspot does not record those addresses or the content of your traffic. The connection code Topspot inherits from Passthrough is set so that its messages to Apple's on-device system log name no site, address, port or DNS server; they record only events such as a connection failing and why, with counts.
 - When your app gives a name rather than an address, the iPhone looks it up using the iPhone's own DNS servers, which are normally your carrier's.
 - If an app on your Mac sends a DNS lookup to a local address (for example your Wi-Fi router), the iPhone sends it to the iPhone's own DNS server instead. If the iPhone has no usable DNS server, the lookup fails; Topspot never sends it to a public resolver.
-- Sites and services you use see your iPhone's cellular IP address. Your carrier carries the traffic as it carries the iPhone's own.
+- Sites reached through the phone see the cellular connection’s public network address. Your carrier carries the traffic as it carries the iPhone's own.
 
-Topspot does not change your Mac's network settings. If you set your Mac or its apps to use Topspot's proxy, you choose which traffic goes through it.
+In a native-routing build, choosing **Connect** requests changes to the Mac’s routing and DNS through a signed helper. macOS may require approval in System Settings. **Disconnect** requests restoration of the settings Topspot owns. If restoration has not been independently confirmed, the menu says so. Do not enable a persistent Wi-Fi proxy for Topspot.
 
 ## Diagnostics you choose to share
 
@@ -50,6 +52,7 @@ Each app keeps a timeline of connection events in memory so that problems can be
 
 - status changes, which link was proposed, used, ready or failed (Bluetooth, peer-to-peer Wi-Fi, USB), what kind of network path a link actually used (for example "peerToPeer" or "infrastructureWiFi"), resumed stream counts, queued byte counts and timings;
 - Bluetooth on or off, cellular available or not;
+- on the Mac, observed route stages and outcomes such as helper approval, interface creation, connection checks and restoration;
 - on the iPhone, app lifecycle events from a fixed list (for example launch, background, locked, unlocked), so the timeline shows when the iPhone was locked;
 - for each event, the seconds since the app started. No dates or clock times.
 

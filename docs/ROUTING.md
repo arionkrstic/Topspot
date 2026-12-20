@@ -1,5 +1,16 @@
 # System routing and safety (R1.1)
 
+## D33 · Native Connect lifecycle · 2026-12-20
+
+**Current activation blocker:** [macOS 14.2 and later](https://developer.apple.com/documentation/macos-release-notes/macos-14_2-release-notes) do not allow a sandboxed app to register an unsandboxed job through SMAppService. Topspot’s current Mac app is sandboxed and the candidate helper is not. Normal builds remain relay-only; no entitlement or operating-system approval is bypassed. The unsigned `--native-routing` profile only verifies compilation. Do not sign and run that profile as a workaround. Revisit activation with a documented supported deployment architecture and an attended restoration test.
+
+The product goal supersedes the earlier 60-second experiment below. Native Connect prepares the authenticated relay, uses macOS approval for the embedded service, establishes an owned virtual interface, and observes route and DNS state before claiming routing is active. A verified routed HTTPS response is separate evidence. Registration may persist; active routes and DNS are held only during an authorized, healthy connection. A renewable watchdog addresses loss of the app, helper, relay or expected route, not the length of a healthy session.
+
+The candidate reuses the baseline utun pattern, Hev forwarding through loopback, interface-scoped split routes and temporary SystemConfiguration service keys. It does not write the Mac’s Wi-Fi proxy preference, copy the inherited global recovery sweep, install a synthetic keepalive interface, or delete another service’s routes. Preserve more-specific owned-by-others routes and scoped DNS configuration; block conflicting default/split tunnels rather than silently overriding them. Tailscale exit-node and physical coexistence claims require a real observed result. Compile-only and fixture checks do not approve, install, or start the service.
+
+Disconnect ends the owner session. Independent removal evidence must identify that session’s interface and temporary service keys, not delete guessed prefixes. Unknown evidence remains unverified. The [native Mac check](NATIVE-MAC-CHECK.md) requires an attended console and an independent recovery path for first activation. No terminal privilege changes or shared Mac settings should be used to work around a denied approval.
+
+
 ### D32 trial branch — not enabled, not verified on macOS
 
 After a manual persistent Wi-Fi proxy disrupted connectivity, the owner approved building a helper but not activating it. Normal builds have no registration control and the helper exits immediately. Never change the Wi-Fi service or apply the inherited recovery sweep. A working SOCKS request alone is not proof of system routing.

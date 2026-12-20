@@ -2,40 +2,53 @@ import AppKit
 import SwiftUI
 import TopspotCore
 
-/// The menu bar panel. Status comes only from the session state; traffic figures come from
+/// The menu bar panel. Route verification and the relay have separate evidence; rates come from
 /// the controller's demand samples (1 s, 4 s while idle). Only `TrafficView` observes them
 /// (P2.5), so a sample never re-renders the rest of the menu or the menu bar label.
 struct MenuView: View {
     @ObservedObject var client: ClientController
+    @ObservedObject private var routing: RouteTrial
+    @State private var confirmRemoval = false
+
+    init(client: ClientController) {
+        self.client = client
+        self.routing = client.routing
+    }
+
     /// The paired iPhone whose removal is waiting for confirmation (N1.5).
     @State private var phoneToRemove: PeerID?
 
     var body: some View {
         let presentation = StatusPresentation(client.status)
+        let route = NativeMenuPresentation(phase: routing.phase, session: client.status,
+                                          proxyReady: client.proxyIsUsable, cleanupUnverified: routing.cleanupUnverified,
+                                          awaitingRecheck: routing.canRecheckInternet)
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                if presentation.relayLinkReady && !client.proxyIsUsable {
-                    Text("Local proxy not ready").font(.headline)
-                    Text(proxyDetail).font(.subheadline).foregroundStyle(.secondary)
-                    if client.proxyAvailability.canRetry {
-                        Button("Retry local proxy") { client.retryLocalProxy() }
-                    }
-                } else {
-                    Text(presentation.title).font(.headline)
-                    if let detail = presentation.detail {
-                        Text(detail).font(.subheadline).foregroundStyle(.secondary)
-                    }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Topspot").font(.caption).foregroundStyle(.secondary)
+                Label(route.title, systemImage: route.icon).font(.headline)
+                    .accessibilityElement(children: .combine)
+                if let relay = route.relay { Text(relay).font(.subheadline) }
+                if routing.phase != .disconnected || routing.cleanupUnverified {
+                    Text(routing.detail).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if presentation.tone == .problem {
+                    Text([presentation.title, presentation.detail].compactMap { $0 }.joined(separator: ". "))
+                        .font(.footnote)
                 }
             }
 
             if let mismatch = StatusPresentation.transportMismatch(requested: client.mode, observed: client.status) {
-                Label(mismatch, systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption).accessibilityElement(children: .combine)
+                Text(mismatch).font(.caption)
             }
-
-            if client.status != .stopped && (!presentation.relayLinkReady || client.proxyIsUsable) {
-                TrafficView(traffic: client.traffic)
-            }
+            if route.relay != nil { TrafficView(traffic: client.traffic) }
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("Internet access", value: route.internet)
+                LabeledContent("Mac networking", value: route.networking)
+                // Preserving a route plan is not a successful private Tailscale transaction.
+                LabeledContent("Tailscale", value: "Not tested")
+            }.font(.callout)
 
             if let code = client.pairingCode {
                 Text(code).font(.system(.largeTitle, design: .monospaced))
@@ -53,28 +66,63 @@ struct MenuView: View {
 
             if client.pairedPhones.isEmpty {
                 Button("Pair an iPhone…") { client.startPairing() }
+                    .disabled(!route.mayStart || client.pairingMode)
             } else {
-                if !client.availablePhones.isEmpty {
-                    Picker("iPhone", selection: $client.selectedPhone) {
+                if route.mayStart && !client.availablePhones.isEmpty {
+                    Picker("Paired iPhone", selection: $client.selectedPhone) {
                         ForEach(client.availablePhones, id: \.self) { phone in
                             Text(Self.phoneName(phone)).tag(Optional(phone))
                         }
                     }
                 }
-                HStack {
-                    if client.status == .stopped || presentation.tone == .problem {
-                        Button("Connect") { client.connect() }.keyboardShortcut(.defaultAction)
-                            .disabled(client.selectedPhone == nil)
-                    } else {
-                        Button("Disconnect") { client.disconnect() }
-                    }
-                    Button("Pair another…") { client.startPairing() }
+                if route.mayStart {
+                    Text("Connect routes this Mac through your iPhone. To verify the route, Topspot checks Apple’s connectivity page or example.org.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Connect") { client.connect() }.keyboardShortcut(.defaultAction)
+                        .disabled(client.selectedPhone.map { !client.availablePhones.contains($0) } ?? true)
                 }
             }
-
-            RouteControls(trial: client.routing, available: client.proxyIsUsable)
+            if routing.cleanupUnverified {
+                Button("Check restoration") { routing.checkRestoration() }
+            }
+            if route.needsApproval || routing.cleanupUnverified {
+                Button("Open System Settings") { routing.openSettings() }
+            }
+            if routing.canRecheckInternet && !routing.cleanupUnverified {
+                Button("Check Internet again") { routing.retry() }
+            }
+            if route.mayRetry {
+                Button(route.needsApproval ? "I’ve approved it. Retry" : "Retry connection") {
+                    if client.status == .stopped || presentation.tone == .problem { client.connect() }
+                    else { routing.retry() }
+                }
+            }
+            if routing.phase != .disconnected || routing.cleanupUnverified || client.status != .stopped {
+                Button("Disconnect") { client.disconnect() }
+            }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 9) {
+                    if !client.pairedPhones.isEmpty {
+                        Button("Pair another iPhone…") { client.startPairing() }
+                            .disabled(!route.mayStart || client.pairingMode)
+                    }
+                    if routing.phase == .disconnected && !routing.detail.isEmpty && !routing.cleanupUnverified {
+                        Text(routing.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Phone relay: " + (route.relay == nil ? presentation.title : "Ready"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    if presentation.relayLinkReady && !client.proxyIsUsable {
+                        Text(proxyDetail).font(.caption).foregroundStyle(.secondary)
+                        if client.proxyAvailability.canRetry { Button("Retry local relay") { client.retryLocalProxy() } }
+                    }
+                    Button("Remove networking helper…") { confirmRemoval = true }
+                        .disabled(!route.mayStart)
+                        .confirmationDialog("Remove the Topspot networking helper from this Mac?",
+                                            isPresented: $confirmRemoval, titleVisibility: .visible) {
+                            Button("Remove helper", role: .destructive) { routing.remove() }
+                            Button("Cancel", role: .cancel) {}
+                        }
                     modeControls
                     pairedDevices
                     advancedTools
@@ -87,7 +135,7 @@ struct MenuView: View {
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .frame(width: 320)
         .alert("Remove this iPhone?",
                isPresented: Binding(get: { phoneToRemove != nil }, set: { if !$0 { phoneToRemove = nil } }),
                presenting: phoneToRemove) { phone in

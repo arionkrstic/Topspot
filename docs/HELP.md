@@ -1,6 +1,6 @@
 # Topspot help (draft)
 
-*Draft of 19 December 2026. Written from the current source code. Topspot has not yet been built or tried on devices, so wording, speeds and behaviour may change before release. Privacy: [PRIVACY-TOPSPOT.md](PRIVACY-TOPSPOT.md).*
+*Draft of 20 December 2026. This describes the native-routing candidate, not a released build or a successful physical routing test. Privacy: [PRIVACY-TOPSPOT.md](PRIVACY-TOPSPOT.md).*
 
 Topspot lets your Mac use your iPhone's cellular data. Your Mac finds and controls the iPhone over Bluetooth, and the data goes over a direct peer-to-peer Wi-Fi link, over Bluetooth, or over a USB cable if you choose it. Personal Hotspot stays off.
 
@@ -16,7 +16,7 @@ Topspot lets your Mac use your iPhone's cellular data. Your Mac finds and contro
 You pair once. Only a Mac you paired can use your iPhone.
 
 1. On the iPhone, open Topspot and tap **Pair a Mac**. Pairing stays open for two minutes.
-2. On the Mac, open Topspot from the menu bar and choose **Pair an iPhone…** (or **Pair another…**).
+2. On the Mac, open Topspot from the menu bar and choose **Pair an iPhone…** (or **Advanced → Pair another iPhone…**).
 3. Both devices show a six-digit code. Check that the codes are the same.
 4. If they match, tap **Codes match** on the iPhone and click **Codes match** on the Mac. If they differ, choose **Don't match** on either device: nothing is saved. Then try again.
 
@@ -27,10 +27,9 @@ Only confirm when both screens show the same code. A code that differs means you
 ## Connect
 
 1. On the iPhone, open Topspot and tap **Start**. Keep the app open on screen (see "When the iPhone is locked").
-2. On the Mac, open Topspot from the menu bar, pick your iPhone and a data mode, and click **Connect**.
-3. When the menu says **Connected**, set the apps you want, or the Mac's network settings, to use the SOCKS proxy **127.0.0.1**, port **17890**. On the Mac this is under System Settings › Network › your network › Details › Proxies › SOCKS proxy.
-
-Topspot does not change your Mac's network settings itself yet. While Topspot is not connected, apps set to use the proxy have no Internet, so turn the proxy setting off when you finish.
+2. On the Mac, choose the paired iPhone and click **Connect**. If you decide to allow the signed networking helper, follow the approval prompt and retry. You can disconnect instead.
+3. Wait for **Connected to iPhone** and **Internet access: Verified**. A transport name by itself means the local relay is ready, not that other Mac apps can reach the Internet. A verified status is the result of a recent routed check, not a speed test or proof for every destination.
+4. Try Safari normally. **Do not enable a SOCKS proxy in the Mac’s Wi-Fi settings.** Topspot handles routing in a native-enabled build. If the menu reports a relay-only build, it cannot provide ordinary system-wide networking. See the [attended checklist](NATIVE-MAC-CHECK.md) before testing.
 
 The menu shows rates up and down, the bytes used this session and how long you have been connected. The iPhone shows which Mac is connected, the link in use, Bluetooth and cellular state, traffic, and warnings when it is hot or its battery is low.
 
@@ -38,7 +37,7 @@ The menu shows rates up and down, the bytes used this session and how long you h
 
 ## Data modes
 
-Choose the mode in the Mac menu under **Data**. Bluetooth always carries control, whatever the mode.
+Choose the mode in the Mac menu under **Advanced → Preferred link**. Bluetooth always carries control, whatever the mode.
 
 | Mode | What it does |
 |---|---|
@@ -58,7 +57,7 @@ Topspot never turns on, joins or uses Personal Hotspot, and you don't need to en
 Whether sharing continues while the iPhone is locked or Topspot is in the background is still being measured, and Topspot makes no claim that it does. For now:
 
 - Keep Topspot open on the iPhone's screen while you share, or use Pocket Mode.
-- If your Mac loses the connection, open Topspot on the iPhone. The Mac menu shows **Reconnecting Bluetooth** and tries again for a short time before it reports that it lost the connection.
+- If the Mac reports a lost link, reopen Topspot on the iPhone. Check the Mac menu for recovery, retry or unconfirmed restoration.
 
 ## Pocket Mode
 
@@ -78,13 +77,13 @@ It does not keep the Mac running with the lid closed. Never run a Mac in a close
 ## Remove a paired device
 
 - **On the iPhone:** under **Paired Macs**, swipe a Mac and tap **Remove**, then confirm. It is disconnected at once and must pair again before it can use the iPhone.
-- **On the Mac:** under the iPhone picker, click **Remove…** next to the iPhone, then confirm. A session with it ends at once, and you must pair the two again before the Mac can use it. Removing the Mac on the iPhone also stops it using that iPhone.
+- **On the Mac:** under **Advanced**, click **Remove…** next to the iPhone, then confirm. A session with it ends at once, and you must pair the two again before the Mac can use it. Removing the Mac on the iPhone also stops it using that iPhone.
 
 ## Share diagnostics
 
 If something goes wrong, a timeline of connection events helps find out why. It holds event types, link names and times in seconds since the app started, and no sites, addresses, device names, identifiers, keys or traffic. It lives in memory and is lost when the app quits.
 
 - **iPhone:** **Diagnostics** › **Share diagnostics** opens the share sheet.
-- **Mac:** **Copy diagnostics** copies it to the clipboard, ready to paste. Universal Clipboard may pass it to your other Apple devices.
+- **Mac:** **Advanced → Copy diagnostics** copies it to the clipboard, ready to paste. Universal Clipboard may pass it to your other Apple devices.
 
 It leaves your device only when you send it. Details are in the [privacy policy](PRIVACY-TOPSPOT.md#diagnostics-you-choose-to-share). To report a problem: [maintainer contact].

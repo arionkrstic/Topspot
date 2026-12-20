@@ -153,10 +153,46 @@ final class OvernightL4RepeatedHandoffTests: XCTestCase {
             let candidate = try XCTUnwrap(policy.pendingProposal)
             XCTAssertEqual(candidate.transport, .peerWiFi)
             _ = policy.handle(.received(.modeDecision(ModeDecision(proposalID: candidate.id, accepted: true))), now: now)
-            let effects = policy.handle(.tick, now: now + 20)
+            // Reflect changing Bonjour interface evidence while an agreed
+            // replacement is pending. Duplicate or filtered snapshots do not
+            // restart its attempt. The active streams must carry ordered data.
+            var search = PeerCandidates<Int>(configuration: .init(maximumAttempts: 1), startedAt: now)
+            let advertised = PeerAdvertisement(id: 1, interfaceName: "awdl0")
+            search.update([advertised], now: now)
+            XCTAssertEqual(search.next(now: now), .dial(1))
+            for sample in 0..<24 {
+                let at = now + Double(sample) * 0.1
+                let nearby = PeerAdvertisement(id: 2, interfaceName: "en0")
+                switch sample % 3 {
+                case 0: search.update([advertised], now: at)
+                case 1: search.update([nearby, advertised], now: at)
+                default: search.update([nearby], now: at)
+                }
+                XCTAssertEqual(search.next(now: at), .wait(until: now + 6))
+                XCTAssertEqual(policy.active, .bluetooth)
+                XCTAssertEqual(policy.candidate, .peerWiFi)
+                let outbound = bytes(up, count: 257), inbound = bytes(down, count: 193)
+                send(outbound, m); send(inbound, p)
+                XCTAssertEqual(read(outbound.count, from: p), outbound)
+                XCTAssertEqual(read(inbound.count, from: m), inbound)
+                XCTAssertFalse(mac.isSuspended); XCTAssertFalse(phone.isSuspended)
+                up += 257; down += 193
+            }
+
+            let effects: [SessionEffect]
+            if cycle.isMultiple(of: 2) {
+                // A pending connection yielded no positive peer path evidence.
+                // The path gate has already rejected it; no bytes use that link.
+                search.failed(1, PeerCandidateFailure(rejectedPath: .unknown), now: now + 3)
+                XCTAssertEqual(search.next(now: now + 3), .exhausted(.attempts))
+                effects = policy.handle(.dataFailed(.peerWiFi), now: now + 3)
+            } else {
+                effects = policy.handle(.tick, now: now + 20)
+            }
             if effects.contains(.closeData(.bluetooth)) { link.out.signalFailure(); link.back.signalFailure() }
-            XCTAssertEqual(effects, [.closeData(.peerWiFi)])
+            XCTAssertEqual(effects, cycle.isMultiple(of: 2) ? [] : [.closeData(.peerWiFi)])
             XCTAssertEqual(policy.active, .bluetooth)
+            XCTAssertNil(policy.candidate)
             let steady = bytes(up, count: 4_120)
             send(steady, m); XCTAssertEqual(read(steady.count, from: p), steady); up += 4_120
             // One legitimate old data read becomes deliverable but will be delayed past the rebind.

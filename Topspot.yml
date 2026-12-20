@@ -40,6 +40,9 @@ packages:
 targets:
   # Menu bar only (MenuBarExtra, no window or Dock icon): the BLE central and the
   # peer Wi-Fi listener, the local SOCKS5 proxy on 127.0.0.1 and the optional USB path.
+  # Runtime activation is intentionally not enabled by the default build.
+  # macOS 14.2+ does not let this sandboxed app register an unsandboxed job.
+  # TOPSPOT_ROUTING_PROFILE is set only by the unsigned candidate compile check.
   TopspotRouting:
     type: tool
     platform: macOS
@@ -48,6 +51,11 @@ targets:
       - path: Topspot/RoutingHelper/Tunnel.swift
       - path: Topspot/RoutingIPC
       - path: Packages/TopspotCore/Sources/TopspotCore/RoutingLease.swift
+      - path: Topspot/RoutingHelper/NativeRouteCoexistence.swift
+      - path: Topspot/RoutingHelper/NativeRouteInventory.swift
+      - path: Topspot/RoutingHelper/NativeDNSVerification.swift
+      - path: Packages/PassthroughCore/Sources/HelperLogic/Routes.swift
+      - path: Packages/TopspotCore/Sources/TopspotCore/RoutingHelperPolicy.swift
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(TOPSPOT_ROUTING_PROFILE)
@@ -88,7 +96,7 @@ targets:
       # Only usbmuxd's client from PhoneTransport (D10: no hotspot or Android code linked).
       - path: Packages/PassthroughCore/Sources/PhoneTransport/USBMuxClient.swift
     postCompileScripts:
-      - name: Embed inert routing service definition
+      - name: Embed routing service definition
         inputFiles: [$(SRCROOT)/Topspot/RoutingHelper/Daemon.plist]
         outputFiles: [$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchDaemons/TopspotRouting.plist]
         script: |

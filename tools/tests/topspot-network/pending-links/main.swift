@@ -205,6 +205,54 @@ private func testDiscoveryWakeCoalescing() {
     expect(exhausted == 0 && SecureConnection.opened.count == 3, "stop cancels every future effect")
 }
 
+private func testLateDiscoverySnapshotsDoNotRetireBoundLink() {
+    DispatchTime.seconds = 0
+    let queue = DispatchQueue()
+    let dialer = PeerWiFiDialer(queue: queue, clock: { DispatchTime.seconds })
+    var adopted: SecureConnection?
+    var exhausted = 0
+    var rejected: [ObservedPath] = []
+    var delivered = Data()
+    dialer.onBound = {
+        expect(adopted == nil, "once adopted, no further advertisement may replace it")
+        adopted = $0
+        $0.onEvent = { if case .data(let bytes) = $0 { delivered += bytes } }
+    }
+    dialer.onExhausted = { _ in exhausted += 1 }
+    dialer.onAttemptFailed = { _, path in if let path { rejected.append(path) } }
+    SecureConnection.opened = []
+    dialer.start(sessionHash: Data(), configuration: .init(maximumConcurrent: 1)) { SecureStreamSession() }
+    guard let browser = NWBrowser.current,
+          let queuedSnapshot = browser.browseResultsChangedHandler,
+          let queuedState = browser.stateUpdateHandler else { return expect(false, "browser did not start") }
+    browser.show("first")
+    guard let candidate = SecureConnection.last else { return expect(false, "candidate not offered") }
+    DispatchTime.seconds = 1
+    candidate.emit(.pathRejected(.unknown))
+    browser.show("replacement")
+    guard let replacement = SecureConnection.last,
+          replacement !== candidate else { return expect(false, "unverified path remained the candidate") }
+    DispatchTime.seconds = 1.5
+    replacement.emit(.ready)
+
+    for index in 0..<1000 {
+        let adv = NWBrowser.Result(endpoint: .init(name: "later"),
+                                   interfaces: [.init(name: index % 2 == 0 ? "awdl0" : "en0")],
+                                   metadata: .bonjour(["tag": "fixture"]))
+        queuedSnapshot([adv], [])
+        if index % 9 == 0 { queuedState(.failed(NWError())) }
+        replacement.emit(.data(Data([UInt8(truncatingIfNeeded: index)])))
+    }
+    DispatchTime.seconds = 31
+    queue.drain()
+    expect(rejected == [.unknown], "the uncertain path was rejected, not admitted")
+    expect(adopted === replacement && replacement.cancellations == 0 && exhausted == 0,
+           "queued discovery events and timers must not affect an owned link")
+    expect(SecureConnection.opened == ["first", "replacement"], "no post-bind dial")
+    expect(delivered == Data((0..<1000).map { UInt8(truncatingIfNeeded: $0) }),
+           "adopted connection's event stream is uninterrupted")
+}
+
 private func testSpentBudgetDoesNotWakeForRetries() {
     var search = PeerCandidates<Int>(configuration: .init(maximumAttempts: 2), startedAt: 0)
     search.update([1, 2].map { PeerAdvertisement(id: $0, interfaceName: "awdl0") }, now: 0)
@@ -216,11 +264,12 @@ private func testSpentBudgetDoesNotWakeForRetries() {
 }
 
 testDiscoveryWakeCoalescing()
+testLateDiscoverySnapshotsDoNotRetireBoundLink()
 testSpentBudgetDoesNotWakeForRetries()
 testLateReady(at: 106)
 testLateReady(at: 106.125)
 testTimelyReadyAndKeyReuse()
 testTimerFirst()
 testNoPendingTimeoutForDialer()
-print("7 peer timer and pending-link scenarios; \(failures) failed assertions")
+print("8 peer timer and pending-link scenarios; \(failures) failed assertions")
 exit(failures == 0 ? 0 : 1)

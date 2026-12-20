@@ -74,6 +74,8 @@ public struct GatewayMachine: Sendable {
         didSet {
             authenticated = false
             clientFeatures = []
+            armedProposalID = nil
+            activeProposalID = nil
             demand.reset()
             lastPongAt = nil
             if !controlUp { authenticationDeadline = nil }
@@ -90,7 +92,7 @@ public struct GatewayMachine: Sendable {
     public let controlDeadlines: ControlDeadlines
     public private(set) var client: PeerID?
     public private(set) var armed: TransportKind? = nil {
-        didSet { if armed == nil { armedDeadline = nil } }
+        didSet { if armed == nil { armedDeadline = nil; armedProposalID = nil } }
     }
     /// When the armed path is disarmed if it has not bound (D1.5); nil when nothing is armed.
     public private(set) var armedDeadline: TimeInterval?
@@ -99,7 +101,11 @@ public struct GatewayMachine: Sendable {
     /// The transport of the most recent missed setup deadline, for the gateway's trace.
     public private(set) var lastDataSetupTimeout: TransportKind?
     public let dataSetupDeadlines: DataSetupDeadlines
-    public private(set) var active: TransportKind?
+    public private(set) var active: TransportKind? {
+        didSet { if active == nil { activeProposalID = nil } }
+    }
+    private var armedProposalID: UInt32?
+    private var activeProposalID: UInt32?
     public private(set) var cellularAvailable = false
     public private(set) var usbAttached = false
     public let controlLossGrace: TimeInterval
@@ -234,11 +240,21 @@ public struct GatewayMachine: Sendable {
             var effects: [GatewayEffect] = []
             if let old = active, old != kind { effects.append(.closeData(old)) }
             active = kind
+            activeProposalID = armedProposalID
             armed = nil
             return effects
         case .dataLinkClosed(let kind):
+            // The Mac need not wait for a separate TCP failure. Same-kind re-arms
+            // share a physical slot; do not guess which proposal closed in that case.
+            let notice: UInt32? = kind == .peerWiFi && active == kind && armed != kind
+                && acceptsClientMessages && clientFeatures.contains(.peerLossNotice)
+                ? activeProposalID : nil
             if active == kind { active = nil }
             if armed == kind { armed = nil }
+            if let notice {
+                return [.send(.gatewayStatus(GatewayStatus(cellularAvailable: cellularAvailable,
+                                                           lostPeerProposalID: notice)))]
+            }
             return []
         case .demandSampled(let reading):
             guard reportsDemand else { demand.reset(); return [] }
@@ -282,6 +298,7 @@ public struct GatewayMachine: Sendable {
             var effects: [GatewayEffect] = []
             if let previous = armed, previous != proposal.transport { effects += disarm() }
             armed = proposal.transport
+            armedProposalID = proposal.id
             // Each accepted proposal starts its own deadline, so a re-armed path gets a fresh one.
             armedDeadline = now + dataSetupDeadlines.seconds(for: proposal.transport)
             return effects + [.armData(proposal.transport),

@@ -27,8 +27,11 @@ public struct ControlFeatures: OptionSet, Codable, Hashable, Sendable {
     /// build would fail to decode.
     public static let sealedCredit = ControlFeatures(rawValue: 1 << 2)
 
+    /// A gateway may report loss of a bound peer Wi-Fi path on this control link.
+    public static let peerLossNotice = ControlFeatures(rawValue: 1 << 3)
+
     /// Everything this build supports.
-    public static let supported: ControlFeatures = [.gatewayDemand, .controlPing, .sealedCredit]
+    public static let supported: ControlFeatures = [.gatewayDemand, .controlPing, .sealedCredit, .peerLossNotice]
 }
 
 /// What one end can carry data on, sent over BLE control after authentication.
@@ -105,7 +108,13 @@ public struct ModeDecision: Codable, Equatable, Sendable {
 /// Coarse gateway state reported over control. No destinations or payload data.
 public struct GatewayStatus: Codable, Equatable, Sendable {
     public var cellularAvailable: Bool
-    public init(cellularAvailable: Bool) { self.cellularAvailable = cellularAvailable }
+    /// Correlates a phone-side peer loss with the exact accepted proposal. Absent on
+    /// ordinary status, older peers, and links inherited across control reauthentication.
+    public var lostPeerProposalID: UInt32?
+    public init(cellularAvailable: Bool, lostPeerProposalID: UInt32? = nil) {
+        self.cellularAvailable = cellularAvailable
+        self.lostPeerProposalID = lostPeerProposalID
+    }
 }
 
 /// Gateway-side demand for one client, sent by the gateway over BLE control (D16).

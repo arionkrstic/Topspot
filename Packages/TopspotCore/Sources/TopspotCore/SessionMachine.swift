@@ -253,7 +253,7 @@ public struct SessionMachine<Random: RandomSource> {
     /// The most recent control-plane deadline missed, for traces.
     public private(set) var lastControlTimeout: ControlTimeout?
     public private(set) var candidate: TransportKind? = nil {
-        didSet { if candidate == nil { candidateDeadline = nil } }
+        didSet { if candidate == nil { candidateDeadline = nil; candidateProposalID = nil } }
     }
     /// When the current candidate counts as failed if it is not ready (D1.5); nil without one.
     public private(set) var candidateDeadline: TimeInterval?
@@ -261,7 +261,11 @@ public struct SessionMachine<Random: RandomSource> {
     public private(set) var dataSetupTimeouts = 0
     /// The transport of the most recent missed setup deadline, for traces.
     public private(set) var lastDataSetupTimeout: TransportKind?
-    public private(set) var active: TransportKind?
+    public private(set) var active: TransportKind? {
+        didSet { if active == nil { activeProposalID = nil } }
+    }
+    private var candidateProposalID: UInt32?
+    private var activeProposalID: UInt32?
     public private(set) var cellularAvailable: Bool?
     public private(set) var usbAttached = false
     private var authFailed = false
@@ -503,6 +507,10 @@ public struct SessionMachine<Random: RandomSource> {
     /// What the authenticated link negotiated ends with it.
     private mutating func endNegotiation() {
         authorized = false
+        // A retained path may still serve during grace, but an older incarnation
+        // is not eligible for loss notices on a newly authenticated control link.
+        activeProposalID = nil
+        candidateProposalID = nil
         pendingProposal = nil
         heartbeat?.stop()
         reconnectOnAdvert = false
@@ -615,6 +623,7 @@ public struct SessionMachine<Random: RandomSource> {
             guard pending.mode == mode else { return [] }
             if decision.accepted {
                 candidate = pending.transport
+                candidateProposalID = pending.id
                 candidateDeadline = now + configuration.dataSetupDeadlines.seconds(for: pending.transport)
                 return [.openData(pending.transport)]
             }
@@ -624,6 +633,14 @@ public struct SessionMachine<Random: RandomSource> {
             return retired
         case .gatewayStatus(let gateway):
             cellularAvailable = gateway.cellularAvailable
+            // Act on a loss of this proposal only. A duplicate, an old socket of
+            // the same kind, an old-session notice, or a legacy status is harmless.
+            if let id = gateway.lostPeerProposalID, advertSinceAuthentication,
+               peerFeatures?.contains(.peerLossNotice) == true,
+               (active == .peerWiFi && activeProposalID == id)
+                || (candidate == .peerWiFi && candidateProposalID == id) {
+                return [.closeData(.peerWiFi)] + dataFailed(.peerWiFi, now: now)
+            }
             return []
         case .goodbye:
             var effects = teardownAll()
@@ -679,6 +696,7 @@ public struct SessionMachine<Random: RandomSource> {
         var effects: [SessionEffect] = []
         if let old = active, old != kind { effects.append(.closeData(old)) }  // make before break
         active = kind
+        activeProposalID = candidateProposalID
         candidate = nil
         failedInMode = []
         dataBackoff.reset()

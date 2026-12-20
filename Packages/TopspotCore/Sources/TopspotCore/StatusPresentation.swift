@@ -105,3 +105,67 @@ public struct StatusPresentation: Equatable, Sendable {
         }
     }
 }
+
+/// Primary Mac readout. A paired phone, healthy relay, accepted helper request and an
+/// ordinary Wi-Fi HTTP success are all weaker evidence than a verified system route.
+public struct NativeMenuPresentation: Equatable, Sendable {
+    public let title: String
+    public let internet: String
+    public let networking: String
+    public let relay: String?
+    public let verified: Bool
+    public let mayStart: Bool
+    public let mayRetry: Bool
+    public let needsApproval: Bool
+    public let icon: String
+
+    public init(phase: NativeRoutePhase, session: SessionStatus, proxyReady: Bool, cleanupUnverified: Bool, awaitingRecheck: Bool = false) {
+        let path: TransportKind?
+        switch session {
+        case .online(let kind): path = kind
+        case .controlRecovering(let kind, _): path = kind
+        default: path = nil
+        }
+        let relayReady = path != nil && proxyReady
+        relay = relayReady ? path.map { StatusPresentation.name($0) } : nil
+        verified = phase == .connected && relayReady && !cleanupUnverified
+        if verified { internet = "Verified" }
+        else if phase == .verifyingRoute && !cleanupUnverified { internet = awaitingRecheck ? "Check expired" : "Checking…" }
+        else { internet = "Not verified" }
+        needsApproval = phase == .awaitingAuthorization && !cleanupUnverified
+        mayStart = phase == .disconnected && !cleanupUnverified
+        mayRetry = (phase == .awaitingAuthorization || phase == .failed || phase == .recovering) && !cleanupUnverified
+        if cleanupUnverified {
+            title = "Check network restoration"; networking = "Restoration not confirmed"
+            icon = "exclamationmark.triangle"
+            return
+        }
+        switch phase {
+        case .disconnected:
+            title = "Disconnected"; networking = "Not active"; icon = "antenna.radiowaves.left.and.right.slash"
+        case .authenticating:
+            title = "Connecting to iPhone"; networking = "Not active"; icon = "ellipsis.circle"
+        case .establishingData:
+            title = "Starting the iPhone link"; networking = "Not active"; icon = "ellipsis.circle"
+        case .preparingRelay:
+            title = "Preparing the iPhone relay"; networking = "Not active"; icon = "ellipsis.circle"
+        case .preparingSystemNetworking:
+            title = "Preparing Mac networking"; networking = "Preparing"; icon = "ellipsis.circle"
+        case .awaitingAuthorization:
+            title = "Mac approval needed"; networking = "Waiting for approval"; icon = "lock.circle"
+        case .activatingInterface:
+            title = "Activating Mac networking"; networking = "Activating"; icon = "ellipsis.circle"
+        case .verifyingRoute:
+            title = awaitingRecheck ? "Internet check expired" : "Verifying the iPhone route"
+            networking = "Awaiting verification"; icon = awaitingRecheck ? "clock" : "ellipsis.circle"
+        case .connected:
+            title = verified ? "Connected to iPhone" : "iPhone link interrupted"
+            networking = verified ? "Active" : "Not verified"
+            icon = verified ? "antenna.radiowaves.left.and.right" : "exclamationmark.triangle"
+        case .recovering:
+            title = "Recovering connection"; networking = "Not verified"; icon = "arrow.triangle.2.circlepath"
+        case .failed:
+            title = "Mac connection needs attention"; networking = "Not verified"; icon = "exclamationmark.triangle"
+        }
+    }
+}

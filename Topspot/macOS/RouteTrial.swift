@@ -1,191 +1,186 @@
+// File name retained for the project map. Normal Connect owns routing; no separate trial.
 import AppKit
+import Combine
+import Darwin
 import Foundation
-import ServiceManagement
-import SystemConfiguration
-import SwiftUI
 import TopspotCore
 
-// A successful HTTPS response over ordinary Wi-Fi must never renew this trial.
-private final class TrialMetrics: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    let preflight: Bool
-    private let lock = NSLock()
-    private var match = false
-    init(_ preflight: Bool) { self.preflight = preflight; super.init() }
-    var accepted: Bool { lock.lock(); defer { lock.unlock() }; return match }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        guard metrics.transactionMetrics.count == 1, let m = metrics.transactionMetrics.first else { return }
-        lock.lock(); defer { lock.unlock() }
-        match = RoutingLease.accepts(preflight: preflight, proxy: m.isProxyConnection,
-            local: m.localAddress, remote: m.remoteAddress, port: m.remotePort)
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
-/// Trial is deliberately nonpersistent. A fresh confirmation is required every time.
+/// The existing controller delivers every action and callback on the main queue. Preserve
+/// the controller's nonisolated adapter protocols and enter MainActor synchronously only
+/// for ServiceManagement/XPC operations whose API requires it.
 final class RouteTrial: ObservableObject {
-    @Published private(set) var message = "No system routing trial started"
-    @Published private(set) var running = false
-    @Published private(set) var removing = false
-    private var footprint = RoutingTrialFootprint.untouched
-    var allowsNewTrial: Bool { !removing && footprint.allowsNewTrial }
-    private var token = UUID()
-    private var connection: NSXPCConnection?
-    private var check: URLSessionDataTask?
-    private var sleepObserver: NSObjectProtocol?
-    private var ready = false
-    private var service: SMAppService { SMAppService.daemon(plistName: "TopspotRouting.plist") }
-    private var name: String { (Bundle.main.object(forInfoDictionaryKey: "PassthroughID") as? String ?? "") + ".routing" }
-
+    @Published private(set) var phase: NativeRoutePhase = .disconnected
+    @Published private(set) var detail = ""
+    @Published private(set) var cleanupUnverified = false
+    private(set) var timeline = NativeRouteTimeline()
+    private var observers: [NSObjectProtocol] = []
+    private var removal: (name: String, index: UInt32, serviceID: String)?
+    private var removing = false
+    private var cleanupTick = 0
+    private lazy var session: NativeRouteSession = {
+        #if TOPSPOT_NATIVE_ROUTING
+        let enabled = true
+        #else
+        let enabled = false
+        #endif
+        let s = NativeRouteSession(enabled: enabled) { [weak self] in
+            MacRouteEffects(mark: { [weak self] in self?.timeline.record($0) },
+                receipt: { [weak self] in self?.removal = $0 })
+        }
+        s.changed = { [weak self] in self?.sync() }
+        return s
+    }()
     init() {
-        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.stop() }
+        let n = NSWorkspace.shared.notificationCenter
+        observers.append(n.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
+            [weak self] _ in self?.session.suspend()
+        })
+        observers.append(n.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
+            [weak self] _ in self?.checkRestoration(); self?.session.wake()
+        })
     }
-    deinit {
-        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
-        connection?.invalidate()
-    }
-    func update(_ available: Bool) {
-        ready = available
-        if !available && running { stop("Relay lost.") }
-    }
-    private var conflict: Bool {
-        guard let proxy = SCDynamicStoreCopyProxies(nil) as? [String: Any] else { return true }
-        return ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"]
-            .contains { (proxy[$0] as? NSNumber)?.boolValue == true }
-    }
-    func stop(_ reason: String? = nil) {
-        footprint.stopRequested()
-        token = UUID(); running = false
-        message = footprint.status(reason ?? (footprint.allowsNewTrial ? "No system routing trial active" : "Stop requested."))
-        check?.cancel(); check = nil
-        (connection?.remoteObjectProxy as? RouteIPC)?.stop()
-        connection?.invalidate(); connection = nil
-    }
-    #if TOPSPOT_ROUTING_TRIAL
-    func remove() {
-        guard !removing else { return }
-        stop()
-        removing = true
-        let daemon = service
-        Task { @MainActor in
-            defer { self.removing = false }
-            do { try await daemon.unregister(); self.message = self.footprint.status("Helper unregistered.") }
-            catch { self.message = self.footprint.status("Check Login Items for helper status.") }
+    deinit { observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) } }
+
+    private func sync() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        phase = session.phase; detail = session.detail
+        if session.cleanupUnverified && removal == nil {
+            detail += " The helper did not return a complete ownership receipt. Disconnect and remove the helper in Advanced. Recheck the Mac’s network state independently before another attempt; Topspot cannot certify restoration here."
         }
-    }
-    func start() {
-        guard allowsNewTrial else { return }
-        guard !running, ready, !conflict else { message = "Check relay and existing proxies first."; return }
-        running = true; message = "Checking relay before routing…"
-        let id = UUID(); token = id
-        probe(id, preflight: true)
-    }
-    #endif
-    private func current(_ id: UUID) -> Bool { running && id == token }
-    private func probe(_ id: UUID, preflight: Bool) {
-        guard current(id) else { return }
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
-        config.timeoutIntervalForResource = 6
-        if preflight {
-            config.connectionProxyDictionary = ["SOCKSEnable":1, "SOCKSProxy":"127.0.0.1", "SOCKSPort":17890]
-        } else { config.connectionProxyDictionary = [:] }
-        let probeStarted = ContinuousClock.now
-        let metrics = TrialMetrics(preflight)
-        let session = URLSession(configuration: config, delegate: metrics, delegateQueue: nil)
-        let endpoint = URL(string: "https://example.org/")!
-        check = session.dataTask(with: endpoint) { [weak self] data, response, error in
-            let ok = metrics.accepted && error == nil && response?.url == endpoint && (response as? HTTPURLResponse)?.statusCode == 200 &&
-                data.map { String(decoding: $0, as: UTF8.self).contains("Example Domain") } == true
-            DispatchQueue.main.async {
-                guard let self, self.current(id) else { return }
-                guard RoutingLease.permits(consent: self.running, ready: self.ready, healthy: ok, conflict: self.conflict,
-                                           probeAge: probeStarted.duration(to: .now))
-                else { self.stop("Relay health check failed."); return }
-                if preflight {
-                    #if TOPSPOT_ROUTING_TRIAL
-                    // Do not register a persistent Login Item until this session's
-                    // bounded, explicit relay preflight passed. Approval may require a retry.
-                    do {
-                        if self.service.status == .notRegistered { try self.service.register() }
-                        guard self.service.status == .enabled else {
-                            self.stop("Approve Topspot in Login Items, then retry."); return
-                        }
-                    } catch { self.stop("Helper registration failed. No routes added."); return }
-                    guard RoutingLease.permits(consent: self.current(id), ready: self.ready, healthy: ok,
-                                               conflict: self.conflict, probeAge: probeStarted.duration(to: .now)) else {
-                        self.stop("Relay check expired or network changed. Retry."); return
+        timeline.record(phase)
+        if cleanupUnverified != session.cleanupUnverified {
+            cleanupUnverified = session.cleanupUnverified
+            timeline.record(cleanupUnverified ? .restorationUnconfirmed : .restorationConfirmed)
+            cleanupTick &+= 1
+            if cleanupUnverified {
+                let expected = cleanupTick
+                for delay in [0.3, 1.0, 3.0, 8.0, 16.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self, self.cleanupTick == expected else { return }
+                        self.checkRestoration()
                     }
-                    #else
-                    return
-                    #endif
                 }
-                self.request(id, first: preflight)
             }
         }
-        check?.resume(); session.finishTasksAndInvalidate()
     }
-    private func request(_ id: UUID, first: Bool) {
-        let failed = { [weak self] in
-            DispatchQueue.main.async {
-                guard let self, self.current(id) else { return }
-                self.stop("Trial no longer verified.")
+    var canRecheckInternet: Bool { session.canRecheckInternet }
+    func connect() { guard !removing else { return }; checkRestoration(); session.connect() }
+    func stop() { session.disconnect() }
+    func update(_ value: NativeRelayState) { session.update(value) }
+    func retry() { guard !removing else { return }; checkRestoration(); session.retry() }
+    func checkRestoration() {
+        guard session.cleanupUnverified, let item = removal,
+              NativeRouteRemoval.confirmed(interface: item.name, index: item.index, serviceID: item.serviceID) else { return }
+        session.observedRestoration(of: item.name)
+        removal = nil
+    }
+    func openSettings() { MainActor.assumeIsolated { RoutingHelperClient.openSettings() } }
+    func remove() {
+        guard !removing else { return }; stop()
+        removing = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.removing = false }
+            do {
+                try await RoutingHelperClient().remove()
+                self.detail = self.cleanupUnverified
+                    ? "Helper unregistered. Its previous network state has not been verified as restored."
+                    : "Helper unregistered."
             }
-        }
-        if first {
-            let channel = NSXPCConnection(machServiceName: name, options: .privileged)
-            guard let requirement = RouteIdentity.requirement(for: name) else { failed(); return }
-            do { try channel.setCodeSigningRequirement(requirement) } catch { failed(); return }
-            channel.remoteObjectInterface = NSXPCInterface(with: RouteIPC.self)
-            channel.invalidationHandler = failed; channel.interruptionHandler = failed
-            connection = channel; channel.resume()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: failed)
-        }
-        guard let helper = connection?.remoteObjectProxyWithErrorHandler({ _ in failed() }) as? RouteIPC else { failed(); return }
-        let ack: (Bool) -> Void = { [weak self] ok in
-            DispatchQueue.main.async {
-                guard let self, self.current(id) else { return }
-                guard ok else { failed(); return }
-                self.message = first ? "Checking temporary routes…" : "System routing trial • up to 60 seconds"
-                DispatchQueue.main.asyncAfter(deadline: .now() + (first ? 1 : 3)) { [weak self] in
-                    self?.probe(id, preflight: false)
-                }
-            }
-        }
-        if first {
-            guard footprint.beginMayReachHelper() else { failed(); return }
-            helper.begin(ack)
-        } else {
-            helper.pulse(ack)
+            catch { self.detail = "Could not unregister the helper. Check Login Items." }
         }
     }
 }
 
-struct RouteControls: View {
-    @ObservedObject var trial: RouteTrial
-    let available: Bool
-    @State private var confirm = false
-    var body: some View {
-        VStack(alignment: .leading) {
-            Text(trial.message).font(.subheadline)
-            if !trial.running && trial.allowsNewTrial && available {
-                Text("Apps can use the local SOCKS5 relay at 127.0.0.1:17890. Leave Wi-Fi proxy settings off.")
-                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+private final class MacRouteEffects: NativeRouteEffects {
+    typealias Receipt = (name: String, index: UInt32, serviceID: String)
+    private let mark: (NativeRouteEvent) -> Void
+    private let receipt: (Receipt) -> Void
+    private var greeting: RouteGreeting?
+    private var verification: RoutedHTTPS?
+    private var retired = false
+    private var expectedIndex: UInt32 = 0
+    private let helper: RoutingHelperClient
+    var activationFailure: String?
+    var activationMayHaveReachedHelper: Bool {
+        MainActor.assumeIsolated { helper.activationServiceID != nil }
+    }
+    init(mark: @escaping (NativeRouteEvent) -> Void, receipt: @escaping (Receipt) -> Void) {
+        self.mark = mark; self.receipt = receipt
+        helper = MainActor.assumeIsolated { RoutingHelperClient() }
+    }
+    func greet(_ completion: @escaping (Result<Void, NativeProbeFailure>) -> Void) {
+        let g = RouteGreeting(); greeting = g
+        g.start { [weak self] result in
+            guard let self, !self.retired else { return }
+            self.greeting = nil
+            if case .success = result { self.mark(.proxyHandshakeVerified) }
+            completion(result)
+        }
+    }
+    func prepare(_ completion: @escaping (NativePreparation) -> Void) {
+        MainActor.assumeIsolated {
+            guard !retired else { return }
+            do {
+                if helper.registration == .notInstalled { mark(.registrationRequested) }
+                switch try helper.prepare() {
+                case .installed: mark(.helperAvailable); completion(.installed)
+                case .awaitingApproval: mark(.approvalRequired); completion(.approval)
+                default: completion(.unavailable)
+                }
+            } catch { completion(.unavailable) }
+        }
+    }
+    func activate(_ completion: @escaping (String?) -> Void) {
+        Task { @MainActor [weak self] in
+            guard let self, !self.retired else { return }
+            do {
+                let name = try await self.helper.begin()
+                guard !self.retired else { return }
+                if let id = self.helper.activationServiceID {
+                    let index = name.withCString { if_nametoindex($0) }
+                    self.expectedIndex = index
+                    if index != 0 { self.receipt((name, index, id.uuidString)) }
+                }
+                self.mark(.helperConnected); self.mark(.interfaceCreated)
+                // By contract begin verifies the installed split routes and resolver path;
+                // it does not alone prove general packet forwarding or carrier attribution.
+                self.mark(.routesInstalled); self.mark(.dnsInitialized)
+                completion(name)
+            } catch {
+                guard !self.retired else { return }
+                // Helper errors expose only a fixed vocabulary; never publish arbitrary NSError text.
+                self.activationFailure = (error as? RoutingHelperClient.Failure)?.errorDescription
+                completion(nil)
             }
-            #if TOPSPOT_ROUTING_TRIAL
-            if trial.running { Button("Stop routing now") { trial.stop() } }
-            else {
-                Button("Test system routing…") { confirm = true }.disabled(!available || !trial.allowsNewTrial)
-                    .confirmationDialog("Register a privileged helper and temporarily route IPv4, IPv6 and DNS through your phone? This may interrupt Internet access. Checks contact example.org and use cellular data. Stop here or disconnect; automatic stop after 60 seconds.", isPresented: $confirm, titleVisibility: .visible) {
-                        Button("Start 60-second trial") { trial.start() }
-                        Button("Cancel", role: .cancel) {}
-                    }
-                Button("Unregister routing helper") { trial.remove() }.disabled(trial.removing)
-            }
-            #endif
+        }
+    }
+    func maintain(interface: String, _ completion: @escaping (Bool) -> Void) {
+        Task { @MainActor [weak self] in
+            guard let self, !self.retired else { return }
+            do { try await self.helper.pulse(); if !self.retired { completion(true) } }
+            catch { if !self.retired { completion(false) } }
+        }
+    }
+    func verify(interface: String, _ completion: @escaping (Result<Void, NativeProbeFailure>) -> Void) {
+        let v = RoutedHTTPS(interface: interface, index: expectedIndex); verification = v
+        v.start { [weak self] result in
+            guard let self, !self.retired else { return }
+            self.verification = nil
+            if case .success = result { self.mark(.routedProbeVerified) }
+            completion(result)
+        }
+    }
+    func after(_ seconds: Double, _ body: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard self?.retired == false else { return }; body()
+        }
+    }
+    func invalidate() {
+        retired = true; greeting?.cancel(); greeting = nil; verification?.cancel(); verification = nil
+        MainActor.assumeIsolated {
+            if helper.activationServiceID != nil { mark(.restorationRequested) }
+            helper.stop()
         }
     }
 }

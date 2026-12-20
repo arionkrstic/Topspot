@@ -78,6 +78,9 @@ public struct TraceRecorder: Sendable {
         self.origin = origin
     }
 
+    /// Projects a same-process monotonic sample onto this export. Never publish absolute uptime.
+    func elapsed(at uptime: TimeInterval) -> TimeInterval { max(0, Self.round(uptime - origin)) }
+
     /// Retained entries, without copying a wrapped ring just to count it.
     public var count: Int { entries.count }
 

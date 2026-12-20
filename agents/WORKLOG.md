@@ -1115,3 +1115,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Both shipping drivers passed exactly-before, due, and after-deadline cases, independently rerun in integration; no physical timer cause established.
 - Blockers: The observed ten-second peer drop remains unproven on hardware; no permission change for unknown interfaces.
 - Next: Re-run a real same-build relay test before measuring peer-to-BLE transition latency.
+
+## 2026-12-20 · R1.1 · Dot integrator · main · blocked
+- Work: Integrate the native engine, narrow helper, coexistence policy, Connect lifecycle and truthful status as a compile-only candidate.
+- Evidence: 809 portable Swift tests passed; separate engine, helper, 66 coexistence and UI fixtures passed. Integrated candidate and ordinary Mac builds compiled unsigned on Xcode 27.2.
+- Blockers: Apple does not support registration of this unsandboxed job from the sandboxed Mac host. Native runtime, forwarding hangs and physical restoration are unverified; default stays relay-only.
+- Next: Retain macOS approval and sandbox protections; choose a supported deployment design, then rerun signed attended restoration and route evidence before enabling. See evidence/NATIVE-ROUTING-CHECKPOINT.md.
+
+## 2026-12-20 · W1.2 · Transport review · main · done
+- Work: Add backward-compatible peer-loss signaling and exact-byte handoff regressions.
+- Evidence: Existing and new control syntax cross-decoded in both directions; package tests passed, and discovery churn preserved 259200 exact bytes while candidates failed.
+- Blockers: Physical cause of peer interface ambiguity and fallback latency not established; unknown paths remain rejected.
+- Next: Test the same revision on both devices with one controlled relay request and compare event order without changing system settings.

@@ -142,7 +142,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         driver = makeDriver(pairedPeers: peers)
         proxy.endpoint.onAvailability = { [weak self] value in
             self?.proxyAvailability = value
-            if let self { self.routing.update(self.proxyIsUsable) }
+            self?.updateRoutingReadiness()
             self?.applyKeepAwake()
         }
         wireCentral()
@@ -196,7 +196,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         }
         sessionPhone = phone
         clearDiscoveryMemory()
+        routing.connect()
         driver.post(.userConnect(phone))
+        updateRoutingReadiness()
         startSampling()  // after the session starts; a refused connect stops it at once
     }
 
@@ -222,18 +224,37 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     /// Text for a diagnostics export the user chooses to share. Contains no destinations,
     /// addresses or device identifiers.
-    func exportTrace() -> String { trace.exportJSONLines() }
+    func exportTrace() -> String { routing.timeline.merging(session: trace) }
 
     private func statusChanged(_ newStatus: SessionStatus) {
         let now = self.now
         status = newStatus
-        routing.update(proxyIsUsable)
+        updateRoutingReadiness()
         trace.record(status: newStatus, now: now)
         if newStatus.hasInternet, sampler != nil, onlineSince == nil {
             onlineSince = now
             traffic.update { $0.connectedFor = 0 }
         }
         applyKeepAwake()
+    }
+
+    /// Main queue only. A status label or an open TCP port alone is insufficient:
+    /// require the selected session, a current authenticated link and its attached mux.
+    private func updateRoutingReadiness() {
+        let value: NativeRelayState
+        switch status {
+        case .online:
+            if proxyAvailability.canRetry { value = .listenerFailed }
+            else if proxyAvailability == .ready, let mux, muxTransport != nil,
+                    proxy.mux === mux, !mux.isClosed, !mux.isSuspended { value = .ready }
+            else if proxyAvailability == .ready, let mux, !mux.isClosed,
+                    awaitingResume != nil || driver.machine.candidate != nil { value = .switchingPath }
+            else { value = .preparingListener }
+        case .controlConnected, .establishingData: value = .awaitingData
+        case .stopped, .connectingControl, .authenticating: value = .awaitingControl
+        case .bluetoothUnavailable, .permissionDenied, .authenticationRequired, .offline, .controlRecovering: value = .unavailable
+        }
+        routing.update(value)
     }
 
     // MARK: Demand sampling
@@ -277,6 +298,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private func sampleDemand() {
         guard sampler != nil else { return }
         guard driver.machine.isStarted else { return stopSampling() }
+        updateRoutingReadiness()
         defer { scheduleNextSample() }
         let now = self.now
         // T1.4: cumulative BLE flow counters, only when they changed (BLEFlowTraceGate). One
@@ -780,6 +802,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
         if muxTransport == kind { muxTransport = nil }
         if awaitingResume == kind { awaitingResume = nil }
+        updateRoutingReadiness()
     }
 
     /// The peer Wi-Fi listener as `RecoverySettings` sees it (RECOVERY.md edit 4).
@@ -827,6 +850,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         muxTransport = kind
         proxy.mux = newMux
         proxy.endpoint.start()
+        updateRoutingReadiness()
     }
 
     /// The first record of a link that continues the mux: the iPhone's stream positions.
@@ -844,6 +868,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             }
         }
         muxTransport = kind
+        updateRoutingReadiness()
     }
 
     private func retireMux() {
@@ -853,6 +878,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         awaitingResume = nil
         proxy.mux = nil
         proxy.stop()
+        updateRoutingReadiness()
     }
 
     /// A session refusal or a backlog overflow closes and reports the path; the channel throws
