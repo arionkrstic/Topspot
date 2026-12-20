@@ -12,7 +12,7 @@ import UIKit
 /// posts no notification for suspension, so "suspended" is never reported from here.
 ///
 /// Mapping (every name is in `TraceEvent.lifecycleNames`):
-/// - `didFinishLaunchingNotification` → "launch"
+/// - GatewayController initialization → "launch" (recorded by the controller, not observed twice)
 /// - `willEnterForegroundNotification` → "foreground"
 /// - `didEnterBackgroundNotification` → "background"
 /// - `protectedDataWillBecomeUnavailableNotification` → "locked". Posted shortly after
@@ -33,7 +33,6 @@ final class LifecycleTracer {
     typealias Report = (TraceEvent, TimeInterval) -> Void
 
     private static let mapping: [(Notification.Name, String)] = [
-        (UIApplication.didFinishLaunchingNotification, "launch"),
         (UIApplication.willEnterForegroundNotification, "foreground"),
         (UIApplication.didEnterBackgroundNotification, "background"),
         (UIApplication.protectedDataWillBecomeUnavailableNotification, "locked"),
@@ -43,6 +42,11 @@ final class LifecycleTracer {
 
     private let report: Report
     private let tokens = ObserverTokens()
+    // Scene visibility and protected-data availability are independent. A background
+    // notification between two lock notifications does not make the latter a second lock.
+    private var visibility: String?
+    private var protection: String?
+    private var terminated = false
 
     init(report: @escaping Report) { self.report = report }
 
@@ -62,6 +66,18 @@ final class LifecycleTracer {
 
     private func emit(_ name: String) {
         assert(TraceEvent.lifecycleNames.contains(name), "lifecycle name outside the trace vocabulary")
+        guard !terminated else { return }
+        switch name {
+        case "foreground", "background":
+            guard visibility != name else { return }
+            visibility = name
+        case "locked", "unlocked":
+            guard protection != name else { return }
+            protection = name
+        case "terminated":
+            terminated = true
+        default: return
+        }
         report(.lifecycle(name), ProcessInfo.processInfo.systemUptime)
     }
 }

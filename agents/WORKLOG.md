@@ -815,3 +815,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: 24 scoped Linux tests passed; prior candidate and browser cases failed before their fixes. Apple adapter syntax parsed.
 - Blockers: No Apple runtime or physical route measurement; the trace failure cause is still unknown.
 - Next: Compile the adapter and verify bounded rejection/recovery during a controlled session. Revert this commit to roll back.
+
+## 2026-12-19 · I1.1 · Gateway · feature/topspot-overnight-reliability · active
+- Work: Reject callbacks from retired gateway links and deduplicate repeated lifecycle events.
+- Evidence: Swift Linux production-linked gateway seam and NotificationCenter fixtures passed; Apple sources parsed. The queued OPEN and old data defects reproduced in the fixtures.
+- Blockers: No device lock, lifecycle or physical greeting claim.
+- Next: Build the iPhone target and test the real greeting after a controlled reconnect. Revert this commit to roll back.

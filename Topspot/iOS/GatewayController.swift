@@ -764,11 +764,9 @@ final class GatewayController: ObservableObject {
         dataLinks[kind] = link
         streams[kind] = RecordByteStream(link: link)
         link.onEvent = { [weak self, weak link] event in
-            guard let self else { return }
-            if case .data(let bytes) = event { return self.deliver(bytes, on: kind) }
-            // Only the current link counts: our own `close` removes it first, so a `.closed`
-            // here is an unexpected end.
-            guard let link, self.dataLinks[kind] === link else { return }
+            // Every callback, including data, belongs to one particular link, not to
+            // whichever replacement happens to occupy the same transport kind now.
+            guard let self, let link, self.dataLinks[kind] === link else { return }
             switch event {
             case .ready: self.linkReady(kind, path: link.acceptedPath)
             case .pathRejected(let observed):
@@ -776,7 +774,7 @@ final class GatewayController: ObservableObject {
                 self.record(.pathObserved(observed, for: kind))
                 self.linkFailed(kind)
             case .closed: self.linkFailed(kind)
-            case .data: break
+            case .data(let bytes): self.deliver(bytes, on: kind)
             }
         }
         linkReady(kind, path: link.acceptedPath)
@@ -834,10 +832,18 @@ final class GatewayController: ObservableObject {
         endMux()
         let newMux = Mux(transport: stream, isOpener: false, queue: muxQueue,
                          sessionID: MuxSession.id(for: sessionHash), resumable: true)
-        newMux.onOpen = { [weak self] port, muxStream in
-            // The Mac may only reach the SOCKS port; anything else is refused.
-            guard port == MuxSession.socksPort, let self else { muxStream.cancel(); return }
-            self.socks.accept(muxStream)
+        newMux.onOpen = { [weak self, weak newMux] port, muxStream in
+            guard port == MuxSession.socksPort else { muxStream.cancel(); return }
+            // OPEN arrives on the mux queue. Commit handler creation on the same queue
+            // as stop/revoke/adoption so a queued OPEN cannot outlive its own session.
+            DispatchQueue.main.async {
+                guard let self, let newMux, self.running, self.mux === newMux,
+                      self.muxOwner == client, self.gateway.client == client else {
+                    muxStream.cancel()
+                    return
+                }
+                self.socks.accept(muxStream)
+            }
         }
         newMux.onClose = { [weak self, weak newMux] _ in
             DispatchQueue.main.async {
