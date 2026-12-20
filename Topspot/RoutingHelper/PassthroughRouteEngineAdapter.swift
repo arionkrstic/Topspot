@@ -64,6 +64,7 @@ enum PassthroughRouteEngineAdapter {
             try PassthroughStartupChecks.run(
                 election: { try snapshot.validateInitialActivation(interface: name) },
                 selectedResolver: { try snapshot.verifyResolverResponse(interface: name) })
+            guard engine.isRunning, engine.interfaceName == name else { throw Failure.invalidState }
             Logger(subsystem: "Topspot.routing", category: "passthrough-engine").notice("passthrough-utun-hev-child-v1: engine alive after election and selected-resolver response")
             return name
         } catch {

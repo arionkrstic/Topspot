@@ -1241,3 +1241,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Confirmed one UDP SOA request per resolver. Parallel scopes: helper probe, parser fixtures, phone forwarding, activation deadlines and local UDP harness.
 - Blockers: Earlier device timeout not diagnosed.
 - Next: Exercise the unchanged and revised gate against local responders.
+
+## 2026-12-20 · R1.1 · DNS coordination · main · blocked
+- Work: Retry DNS startup on the selected resolver; recheck routes and forwarding before success.
+- Evidence: Linux Swift 6.4.3: 86 coexistence assertions, six loopback scenarios and 23 diagnostic checks passed. See [baseline comparison](../evidence/DNS-STARTUP-AUDIT.md).
+- Blockers: Updated Mac target and physical cellular DNS still unverified.
+- Next: Run python3 tools/tests/dns-startup/run.py on macOS and follow the signed direct test handoff. Revert the readiness change for rollback.
