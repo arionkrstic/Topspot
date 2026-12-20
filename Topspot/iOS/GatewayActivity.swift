@@ -45,8 +45,13 @@ final class GatewayActivity {
         guard let created = activity else { gate.end(); return }
         publisher = GatewayLatestDelivery { [weak self] content, finish in
             Task { @MainActor in
-                guard self?.activity?.id == created.id, created.activityState != .ended,
-                      created.activityState != .dismissed else { finish(false); return }
+                // One activity can survive several control generations. A handoff can
+                // retire this observation while its SDK submission waits on the main actor.
+                guard let self, self.activity?.id == created.id,
+                      let generation = content.state.controlGeneration, generation == self.gate.session,
+                      created.activityState != .ended, created.activityState != .dismissed else {
+                    finish(false); return
+                }
                 await created.update(content)
                 finish(true)
             }

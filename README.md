@@ -143,6 +143,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · Q1.6 — Distinguish unsupported Bluetooth hardware from a powered-off radio in the Mac status label.
+
+- 2026-12-20 · I1.2 — Drop queued Live Activity observations from retired gateway generations.
+
 - 2026-12-20 · W1.2 — Avoid redundant peer discovery timer submissions while preserving eligibility and setup deadlines.
 
 - 2026-12-20 · B2.1 — Restart Auto demand windows when the sampler loses continuity.

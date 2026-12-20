@@ -1061,3 +1061,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: The shipping dialer under an inert event harness submitted one timer instead of 1001 for 1000 duplicate snapshots; all seven scenarios passed.
 - Blockers: No RF or device energy measurement.
 - Next: Observe the physical peer path only after W1; revert this commit for the previous scheduling behavior.
+
+## 2026-12-20 · I1.2 · Activity review · feature/topspot-overnight-reliability · done
+- Work: Drop queued Live Activity observations from retired gateway generations.
+- Evidence: The shipping presenter with a recording SDK double sent Serving then Waiting before the fix and sends only Waiting now; eight portable presentation fixtures passed.
+- Blockers: ActivityKit on the actual lock screen remains unverified; updates already submitted to the operating system cannot be withdrawn by this check.
+- Next: After the foreground relay passes, observe disconnect on the phone; revert this commit to restore previous submission handling.
+
+## 2026-12-20 · Q1.6 · Peer UI review · feature/topspot-overnight-reliability · done
+- Work: Distinguish unsupported Bluetooth hardware from a powered-off radio in the Mac status label.
+- Evidence: The old unsupported title failed the new assertion; all three production presenter tests passed with the fix.
+- Blockers: Mac UI on hardware was not exercised.
+- Next: Verify the actual menu if this state occurs; no need to change radio settings for W1.

@@ -19,7 +19,7 @@ public struct StatusPresentation: Equatable, Sendable {
         case .stopped:
             title = "Not connected"; detail = nil; tone = .neutral
         case .bluetoothUnavailable(let availability):
-            title = "Bluetooth is off"
+            title = availability == .unsupported ? "Bluetooth LE not supported" : "Bluetooth is off"
             detail = availability == .unsupported ? "This device has no Bluetooth LE." : "Turn on Bluetooth to connect."
             tone = .problem
         case .permissionDenied:

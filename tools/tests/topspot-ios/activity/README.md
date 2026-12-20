@@ -14,6 +14,7 @@ The script builds in a temporary directory and stops at the first failing fixtur
 | Fixture | Evidence |
 |---|---|
 | Session and observation | Exact read-only URL, current generation, replay, expiry, tap cooldown, loss and replacement |
+| App publisher | Loss of control before the scheduled SDK call, with the same activity ID: old ready status is discarded; current waiting status is submitted. |
 | Delivery | One in-flight and one queued observation, skipped SDK submissions, timeout and out-of-order duplicate completions |
 | Widget readout | Paths, freshness, invalid input, stale accessibility labels, known zero versus missing rate |
 | Relay mark | 16–26pt central clearance and stroke/transfer point dimensions |

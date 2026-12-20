@@ -2,6 +2,15 @@ import XCTest
 import TopspotCore
 
 final class StatusPresentationTests: XCTestCase {
+    func testUnsupportedRadioIsNotLabeledAsPoweredOff() {
+        let unsupported = StatusPresentation(.bluetoothUnavailable(.unsupported))
+        XCTAssertEqual(unsupported.title, "Bluetooth LE not supported")
+        XCTAssertEqual(unsupported.detail, "This device has no Bluetooth LE.")
+        let off = StatusPresentation(.bluetoothUnavailable(.poweredOff))
+        XCTAssertEqual(off.title, "Bluetooth is off")
+        XCTAssertEqual(off.detail, "Turn on Bluetooth to connect.")
+    }
+
     func testOnlyDataReadyStatesReportRelayReadiness() {
         let all: [SessionStatus] = [
             .stopped, .bluetoothUnavailable(.poweredOff), .permissionDenied, .authenticationRequired,
