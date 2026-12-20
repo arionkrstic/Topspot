@@ -1091,3 +1091,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Four isolated probe fixtures and four routing guard fixtures passed; no helper or system routing was enabled.
 - Blockers: Apple SDK build, pairing and physical peer or carrier confirmation remain unverified.
 - Next: Owner runs the three-SDK smoke, confined Mac loopback, then one foreground W1 transfer. Disconnect after the run.
+
+## 2026-12-20 · R1.1 · Dot integrator · main · active
+- Work: Start native routing integration from the latest already-published relay fixes.
+- Evidence: Starting commit a6c32d0, 797 Linux package tests and exact Core CI passed; six disjoint review lanes use independent checkouts.
+- Blockers: Native routed browsing and restoration not yet verified. No live device changes authorized.
+- Next: Fix generated metadata first; integrate the engine, helper, planner, transport, lifecycle and UI against controlled tests.

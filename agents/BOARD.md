@@ -1,5 +1,10 @@
 # Topspot · work board · 2026-12-20
 
+**Native routing review**
+- `R1.1 | Dot integrator | main | Start native routing integration from the latest already-published relay fixes. | Starting commit a6c32d0, 797 Linux package tests and exact Core CI passed; six disjoint review lanes use independent checkouts. | Fix generated metadata first; integrate the engine, helper, planner, transport, lifecycle and UI against controlled tests. | Native routed browsing and restoration not yet verified. No live device changes authorized.`
+- R1.1: engine ownership and teardown; supported helper/IPC; route and DNS coexistence; authorized transport continuity; connection orchestration; UI and integration tests. All isolated at a6c32d0. Integrator owns shared config and documentation; main receives only verified work.
+
+
 **Second review**
 - `Q1.6 | Dot integrator | feature/topspot-overnight-reliability | Clarify the exact-revision unsigned build and attended W1 test handoff. | Four isolated probe fixtures and four routing guard fixtures passed; no helper or system routing was enabled. | Owner runs the three-SDK smoke, confined Mac loopback, then one foreground W1 transfer. Disconnect after the run. | Apple SDK build, pairing and physical peer or carrier confirmation remain unverified.`
 - `B2.1 | Auto review | feature/topspot-overnight-reliability | Show an unmeasured Mac relay rate at startup and after a sampler gap, rather than stale throughput or zero. | Production field and formatter replay matched all six readings and retained real zero only after a valid sample; regression added to the portable meter suite. | After foreground W1, compare a post-wake gap label with a valid idle sample; revert this commit for previous rate display. | The actual Xcode menu and wake behavior remain for an attended device check.`
