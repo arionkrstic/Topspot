@@ -977,3 +977,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: All seven standalone actual-source Activity fixtures passed with no Apple APIs, network or account changes.
 - Blockers: No physical visual render or actual widget dispatch claim.
 - Next: Use the fixture then build against the iPhone SDK; revert this presentation refinement to roll back.
+
+## 2026-12-19 · W1.1 · Gateway · feature/topspot-overnight-reliability · active
+- Work: Run the inherited SOCKS greeting parser over the production gateway mux fixture.
+- Evidence: Split and coalesced greetings got exactly the expected two-byte selection and preserved following bytes. Rejected or incomplete greetings did not report success.
+- Blockers: Post-greeting sink is inert; CONNECT, egress, and physical incident cause are still open.
+- Next: Use the actual Apple fixture on a disposable Mac then one signed peer trial; revert only this fixture to roll back.

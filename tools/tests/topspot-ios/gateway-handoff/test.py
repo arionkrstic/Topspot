@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """In-process transfer through real Mux, RecordByteStream and iPhone admission/resume.
-Only the already-authorized transport, trace sink, and application handler are doubles.
-No network, SOCKS, cellular, crypto, Apple SDK, or device result is inferred.
+Includes production SOCKS greeting code with an explicitly no-egress sentinel sink.
+No network, SOCKS CONNECT, cellular, crypto, Apple SDK, or device result is inferred.
 """
 import subprocess
 import tempfile
@@ -31,13 +31,21 @@ with tempfile.TemporaryDirectory(prefix="topspot-handoff-") as tmp:
         + bridge[bridge.index("extension StreamPosition {"):]
         + between(json_source, "enum TopspotJSON {", "public enum ControlCodecError:")
     )
-    # One writer on each side, Production controller uses its actual queue in these methods.
+    socks = (legacy / "SOCKS5.swift").read_text()
+    production_greeting = between(socks, "    init(server: SOCKS5Server, stream: ByteStream)", "    private func readAuth()")
+    (work / "Greeting.swift").write_text((here / "GreetingHarness.swift").read_text()
+        .replace("// PRODUCTION GREETING CONSTANTS",
+                 between(socks, "public enum SOCKS5 {", "    public enum Command") + "}\n")
+        .replace("// PRODUCTION REGISTRATION",
+                 between(socks, "    public var activeSessions:", "    fileprivate func authenticate"))
+        .replace("// PRODUCTION START, READ, WRITE AND GREETING", production_greeting))
+    # The production controller uses its own mux queue in these methods.
     (work / "main.swift").write_text((here / "Fixture.swift").read_text()
         .replace("// PRODUCTION MUX METHODS", between(ios, "    private func startMux(", "    private func close("))
         .replace("// PRODUCTION DELIVER", between(ios, "    private func deliver(", "    /// A data link failed")))
     exe = work / "check"
     subprocess.run(["swiftc", "-swift-version", "5", "-module-cache-path", str(work / "cache"),
                     str(core / "ResumeRecord.swift"), str(legacy / "Mux.swift"),
-                    str(work / "Adapter.swift"), str(work / "main.swift"), "-o", str(exe)],
+                    str(work / "Adapter.swift"), str(work / "Greeting.swift"), str(work / "main.swift"), "-o", str(exe)],
                    check=True, timeout=120)
     subprocess.run([str(exe)], check=True, timeout=15)

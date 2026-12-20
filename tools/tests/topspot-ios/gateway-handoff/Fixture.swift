@@ -1,7 +1,7 @@
 import Foundation
 import Dispatch
 
-enum FixtureLogLevel { case info }
+enum FixtureLogLevel { case info, warning }
 func ptLog(_ level: FixtureLogLevel, _ message: @autoclosure () -> String) {}
 enum TransportKind: Hashable { case bluetooth, peerWiFi, usb }
 struct GatewayMachineStandIn { var client: Int? = 1 }
@@ -15,9 +15,10 @@ final class EchoSink: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     var admissions: Int { lock.withLock { count } }
+    var perform: ((MuxStream) -> Void)?
     func accept(_ stream: MuxStream) {
         lock.withLock { count += 1 }
-        echo(on: stream)
+        if let perform { perform(stream) } else { echo(on: stream) }
     }
     private func echo(on stream: MuxStream) {
         stream.receive(maximumLength: 701) { [self] bytes, eof, error in
@@ -97,7 +98,7 @@ let macQueue = DispatchQueue(label: "fixture.production.client.mux")
 var mac: Mux!
 // Adapter wires deliver only to their own generation, on the queues used by actual callers.
 // A skipped generation is deliberate link retirement, not a synthetic successful send.
-func wire(_ kind: TransportKind) -> (RecordByteStream, RecordByteStream) {
+func wire(_ kind: TransportKind, for phone: Phone = phone) -> (RecordByteStream, RecordByteStream) {
     let client = RecordByteStream(sendRecord: { data in
         DispatchQueue.main.async { fragments(data) { phone.bytes($0, on: kind) } }
         return true
@@ -179,3 +180,46 @@ awaitUntil("deferred closure drain", { drained })
 require(phone.socks.admissions == 2 && phone.mux == nil, "terminal OPEN dispatched after stop")
 mac.close()
 print("PASS: production gateway preserves existing stream in grace, rejects new admission until proof; 339909 exact bytes with EOF through two real muxes; retired OPEN refused")
+
+// An entirely fresh paired-transport stand-in. Unlike the echo case above, this side
+// runs production SOCKS5Server.accept, Session.start, exact-length reads, writes and
+// readGreeting. We stop at the request boundary (not CONNECT or Internet evidence).
+let greetingPhone = Phone(), parser = SOCKS5Server()
+greetingPhone.socks.perform = { parser.accept($0) }
+let gw = wire(.usb, for: greetingPhone)
+greetingPhone.install(.usb, gw.1) { _ in require(false, "unexpected greeting-session handoff") }
+let gc = Mux(transport: gw.0, isOpener: true, queue: macQueue,
+             sessionID: greetingPhone.mux!.sessionID, resumable: true)
+gc.start()
+let tail = Data([0xa9, 0x37])
+for (n, writes) in [[Data([5]), Data([1]), Data([0]) + tail],
+                     [Data([5, 1, 0]) + tail]].enumerated() {
+    let s = gc.open(port: MuxSession.socksPort), r = Receipt()
+    r.scan(s)
+    for p in writes { s.send(p, isComplete: false) { require($0 == nil, "partial write") } }
+    awaitUntil("real parser did not reply", { r.state.0.count == 2 && parser.prefixes.count == n + 1 })
+    require(r.state.0 == Data([5, 0]) && !r.state.2 && parser.prefixes[n] == tail,
+            "wrong greeting reply or lost following bytes")
+    s.cancel()
+    awaitUntil("accepted session not released", { parser.activeSessions == 0 })
+}
+let offer = gc.open(port: MuxSession.socksPort), refused = Receipt()
+refused.scan(offer)
+offer.send(Data([5, 1, 2]), isComplete: false) { _ in }
+awaitUntil("unoffered no-auth incorrectly negotiated", { refused.state.1 })
+require(refused.state.0 == Data([5, 0xff]), "unacceptable method response missing")
+awaitUntil("refused session not released", { parser.activeSessions == 0 })
+
+let short = gc.open(port: MuxSession.socksPort), half = Receipt()
+half.scan(short)
+short.send(Data([5]), isComplete: true) { _ in }
+awaitUntil("premature EOF not closed", { half.state.1 && parser.activeSessions == 0 })
+require(half.state.0.isEmpty, "partial greeting got success")
+
+let stalled = gc.open(port: MuxSession.socksPort), expired = Receipt()
+expired.scan(stalled)
+awaitUntil("production handshake watchdog not armed", { parser.activeSessions == 1 })
+awaitUntil("production handshake watchdog did not release stalled session", { expired.state.1 && parser.activeSessions == 0 })
+require(expired.state.0.isEmpty && parser.prefixes.count == 2, "expired greeting reported progress")
+gc.close(); greetingPhone.stop()
+print("PASS: production SOCKS registration and greeting: fragmented/coalesced, method refusal, short EOF and watchdog cleanup; no CONNECT/egress")
