@@ -203,8 +203,10 @@ struct TrafficView: View {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: count), countStyle: .decimal)
     }
 
-    static func rate(_ bytesPerSecond: Double) -> String {
-        guard let rate = StatusPresentation.measuredBytesPerSecond(bytesPerSecond) else { return "Not measured" }
+    static func rate(_ bytesPerSecond: Double?) -> String {
+        guard let bytesPerSecond, let rate = StatusPresentation.measuredBytesPerSecond(bytesPerSecond) else {
+            return "Not measured"
+        }
         return rate == 0 ? "0 B/s" : bytes(UInt64(rate)) + "/s"
     }
 }

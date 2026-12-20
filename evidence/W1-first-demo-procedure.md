@@ -4,9 +4,9 @@ Nothing below has been run. It is the exact procedure for the first Topspot demo
 
 ## Build
 
-1. On the Mac: `xcodebuild -version`, `swift --version`, `xcodegen --version` (record all three).
+1. On the Mac: in a clean checkout of the exact revision, record `git rev-parse HEAD`, `xcodebuild -version`, `swift --version` and `xcodegen --version`. Run `python3 tools/apple-smoke.py --device-sdk` before signing or installing anything. Stop if an unsigned SDK check fails.
 2. `swift test --package-path Packages/TopspotCore` (expect the Linux CI count or more; record failures), then `swift build --package-path Packages/TopspotCore`, which compiles `TopspotBluetooth` and `TopspotNetwork` for the first time; fix and log any errors before continuing.
-3. Signing, generation and both app builds as in [the first-build checklist](../docs/APPSTORE.md#first-build-on-a-mac--checklist) steps 2–7, with a Personal Team `DEVELOPMENT_TEAM`. Record exact errors, including entitlement or provisioning failures (L1.2).
+3. If the unsigned checks pass, run the confined Mac-only smoke (`python3 tools/tests/proxy-roundtrip/run.py`) before proceeding to the [first-build signing checklist](../docs/APPSTORE.md#first-build-on-a-mac--checklist) for an owner-attended run on both devices. Record exact errors, including entitlement or provisioning failures (L1.2), with identifiers and personal paths redacted.
 
 ## Preconditions
 
@@ -63,7 +63,7 @@ The tool itself can be exercised without a device: `python3 -B -m unittest disco
 
 ## Known gaps before this run
 
-- Both schemes compile unsigned with Xcode 27.2. Signing, installation and the physical relay are separate gates.
+- Earlier revisions compiled unsigned with Xcode 27.2. Rerun the unsigned gate for the exact revision you intend to test. Signing, installation and the physical relay are separate gates.
 - USB is wired on the Mac in source (`USBLink`, [USB.md](../docs/USB.md)) but untested; whether the sandboxed Mac app may reach usbmuxd is unknown. This run uses no cable; USB has its own trials.
 - Open streams are meant to resume across a change of link (D11), but that is wired in source only and unproven; record whether a stream survives, do not assume it.
 - Data links use wire version 2 (`topspot-data-v2`, D20): both apps must be built from the same commit.

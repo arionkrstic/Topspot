@@ -309,11 +309,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         shown.openConnections = counters.openConnections
         shown.connectedFor = onlineSince.map { now - $0 }
         shown.activeTransport = driver.machine.active
-        if let measurement {
-            shown.uplinkBytesPerSecond = measurement.uplinkBytesPerSecond
-            shown.downlinkBytesPerSecond = measurement.downlinkBytesPerSecond
-            traceQueue(measurement, now: now)
-        }
+        let latest = driver.coordinator.meter.latestMeasurement
+        shown.uplinkBytesPerSecond = latest?.uplinkBytesPerSecond
+        shown.downlinkBytesPerSecond = latest?.downlinkBytesPerSecond
+        if let measurement { traceQueue(measurement, now: now) }
         traffic.set(shown)
     }
 
@@ -1052,8 +1051,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 /// sample window; session bytes count from Connect; duration from the first moment the
 /// session had Internet.
 struct TrafficSummary: Equatable {
-    var uplinkBytesPerSecond: Double = 0
-    var downlinkBytesPerSecond: Double = 0
+    var uplinkBytesPerSecond: Double?
+    var downlinkBytesPerSecond: Double?
     var sessionBytesUp: UInt64 = 0
     var sessionBytesDown: UInt64 = 0
     var openConnections = 0

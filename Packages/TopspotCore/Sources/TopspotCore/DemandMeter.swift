@@ -122,6 +122,9 @@ public struct DemandMeterConfiguration: Equatable, Sendable {
 /// `interval` from that sample on.
 public struct DemandMeter: Sendable {
     public let configuration: DemandMeterConfiguration
+    /// Last completed rate window on the current baseline. Early readings retain it;
+    /// a gap, backward clock, or explicit reset means no rate has been measured yet.
+    public private(set) var latestMeasurement: DemandMeasurement?
     /// Counter restarts seen (each counter separately); each restarted counter counts from zero.
     public private(set) var counterResets = 0
     /// Readings that started a new baseline after a gap or a clock that went backwards.
@@ -171,6 +174,7 @@ public struct DemandMeter: Sendable {
     /// Counts are kept.
     public mutating func reset() {
         previous = nil
+        latestMeasurement = nil
         quietSamples = 0
         clearWindow()
         forgetGatewayReports()
@@ -257,6 +261,7 @@ public struct DemandMeter: Sendable {
         let behind = reading.time + tolerance - nextSampleAt
         nextSampleAt += max(1, (behind / configuration.interval).rounded(.up)) * configuration.interval
         clearWindow()
+        latestMeasurement = measurement
         return measurement
     }
 
@@ -264,6 +269,7 @@ public struct DemandMeter: Sendable {
 
     private mutating func start(at reading: DemandReading) {
         previous = reading
+        latestMeasurement = nil
         quietSamples = 0
         clearWindow()
         windowStart = reading.time

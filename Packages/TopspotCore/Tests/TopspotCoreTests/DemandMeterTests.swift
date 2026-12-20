@@ -18,6 +18,27 @@ final class DemandMeterTests: XCTestCase {
         return meter
     }
 
+    func testLatestRateSurvivesEarlyReadButNotGapsOrReset() throws {
+        var meter = startedMeter(reading(0, up: 0))
+        XCTAssertNil(meter.latestMeasurement)
+        let sample = try XCTUnwrap(meter.record(reading(1, up: 9_000, down: 8_000)))
+        XCTAssertNil(meter.record(reading(1.2, up: 9_000, down: 8_000)))
+        XCTAssertEqual(meter.latestMeasurement, sample)
+        for time in [31.2, 61.2] {  // unattended cadence: no valid window, not a measured zero
+            XCTAssertNil(meter.record(reading(time, up: 9_000, down: 8_000)))
+            XCTAssertNil(meter.latestMeasurement)
+        }
+        _ = meter.record(reading(62.2, up: 9_000, down: 8_000))
+        XCTAssertEqual(meter.latestMeasurement?.uplinkBytesPerSecond, 0)
+        XCTAssertEqual(meter.latestMeasurement?.downlinkBytesPerSecond, 0)
+        _ = meter.record(reading(0, up: 0))
+        XCTAssertNil(meter.latestMeasurement, "backward clock starts a new baseline")
+        _ = meter.record(reading(1, up: 5))
+        XCTAssertEqual(meter.latestMeasurement?.uplinkBytesPerSecond, 5)
+        meter.reset()
+        XCTAssertNil(meter.latestMeasurement)
+    }
+
     func testSteadyTrafficGivesOneSamplePerInterval() throws {
         var meter = DemandMeter()
         XCTAssertNil(meter.record(reading(0, up: 0)), "the first reading is the baseline")

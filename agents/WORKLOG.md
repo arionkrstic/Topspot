@@ -1079,3 +1079,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Two driver-to-JSON regressions proved the false/missing recovery events; 29 trace and gateway tests passed including wrapped count checks.
 - Blockers: Apple runtime diagnostics and physical control recovery were not exercised.
 - Next: If W1 passes, observe standard reconnect and diagnostics against the recorded grace behavior; revert this commit for the prior trace bookkeeping.
+
+## 2026-12-20 · B2.1 · Auto review · feature/topspot-overnight-reliability · done
+- Work: Show an unmeasured Mac relay rate at startup and after a sampler gap, rather than stale throughput or zero.
+- Evidence: Production field and formatter replay matched all six readings and retained real zero only after a valid sample; regression added to the portable meter suite.
+- Blockers: The actual Xcode menu and wake behavior remain for an attended device check.
+- Next: After foreground W1, compare a post-wake gap label with a valid idle sample; revert this commit for previous rate display.
+
+## 2026-12-20 · Q1.6 · Dot integrator · feature/topspot-overnight-reliability · blocked
+- Work: Clarify the exact-revision unsigned build and attended W1 test handoff.
+- Evidence: Four isolated probe fixtures and four routing guard fixtures passed; no helper or system routing was enabled.
+- Blockers: Apple SDK build, pairing and physical peer or carrier confirmation remain unverified.
+- Next: Owner runs the three-SDK smoke, confined Mac loopback, then one foreground W1 transfer. Disconnect after the run.

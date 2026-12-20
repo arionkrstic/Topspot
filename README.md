@@ -143,6 +143,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · Q1.6 — Clarify the exact-revision unsigned build and attended W1 test handoff.
+
+- 2026-12-20 · B2.1 — Show an unmeasured Mac relay rate at startup and after a sampler gap, rather than stale throughput or zero.
+
 - 2026-12-20 · T1.1 — Attribute iPhone control recovery only to the retained client and count trace entries without copying the ring.
 
 - 2026-12-20 · Q1.6 — Distinguish unsupported Bluetooth hardware from a powered-off radio in the Mac status label.
