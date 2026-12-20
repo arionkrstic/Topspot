@@ -142,6 +142,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-20 · R1.1 — Check isolated Ethernet host and extension development signing at b95f063.
 - 2026-12-20 · R1.1 — [Read the corrected Mac-local Ethernet handoff](evidence/MAC-LOCAL-ETHERNET-HANDOFF.md): real unsigned Mac and iPhone builds, fixed IPv4 TCP/UDP and DNS fixtures, unchanged iPhone protocol, no deployable Ethernet service.
 - 2026-12-20 · R1.1 — Add a complete controlled IPv4 TCP handshake and byte round trip through existing SOCKS CONNECT, still entirely offline and without a new iPhone protocol.
 - 2026-12-20 · R1.1 — In the offline lwIP fixture, the Mac answers ARP and turns one IPv4 UDP payload into a stock SOCKS datagram; the exact return becomes a local Ethernet frame. No phone changes.

@@ -4,6 +4,7 @@
 
 | Owner | Branch / scope | Last verified | Next check / blocker |
 |---|---|---|---|
+| Local signing (active) | probe/ethernet-signing; isolated EthernetProvider | Check isolated Ethernet host and extension development signing at b95f063. | Build in private derived data, no installation. |
 | Integration | feature/native-ethernet; state gate, cumulative records and final build | Corrected shipping Mac, sim and iPhoneOS builds and product checks passed; [handoff](../evidence/MAC-LOCAL-ETHERNET-HANDOFF.md) | No supported Apple Mac-local Ethernet ingress established, installed build lacks capability, and no general-destination/IPv6 or physical proof. Release remains blocked. |
 | Provider | same candidate; Spikes/EthernetProvider | Corrected host/SYSX compiled unsigned; five real-class refused starts and completed stops. | No supported-use evidence, authorized signing or actual settings activation. |
 | Frames | same candidate; Mac-local stack and stock SOCKS fixture | Pinned stock lwIP handled ARP, one IPv4 UDP flow and one full local IPv4 TCP handshake through existing Mux/SOCKS; exact payload and return. | Fixed targets only; no general TCP lifecycle, IPv6/ND, original-destination capture or provider integration. |

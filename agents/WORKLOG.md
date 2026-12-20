@@ -1205,3 +1205,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: All three actual Apple products passed unsigned Xcode destinations and bundle audits at the exact shipping source 03d1a40; 8feaa07 changed only isolated test harnesses and Markdown. Mac-local fixed IPv4 TCP and UDP exact-byte tests, 86 local DNS checks and other synthetic acceptance/coexistence checks passed. Topspot/iOS, WidgetKit, legacy relay/transport, project, provisioning and vendor paths are unchanged against the public baseline.
 - Blockers: No documented supported Mac Ethernet ingress for local translation plus a remote socket relay; installed bundle lacks effective deployment capability. Generic original destinations, IPv6/ND, ordinary system DNS/browsing, physical underlay/cellular and rollback remain unproved. No owner device action occurred.
 - Next: Obtain explicit confirmation of supported Mac ingress and effective signed authorization before any live trial; qualify the remaining local stack gaps. If both become available, seek separate approval and run one controlled host-route test with independent observation and rollback. Keep the new public branch unmerged and the ordinary apps relay-only.
+
+## 2026-12-20 · R1.1 · Local signing · probe/ethernet-signing · active
+- Work: Check isolated Ethernet host and extension development signing at b95f063.
+- Evidence: Confirmed Mac checkout and Xcode 27.2; existing direct app is separate.
+- Blockers: Authorization for provider not yet established.
+- Next: Build in private derived data, no installation.
