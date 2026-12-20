@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import plistlib
 import shutil
 import subprocess
@@ -199,6 +200,7 @@ class Fixtures(unittest.TestCase):
             if "TopspotMac" in cmd:
                 raise subprocess.CalledProcessError(65, cmd)
         with patch.object(smoke.subprocess, "run", side_effect=mock_run), \
+                patch.object(smoke, "verify_mac_inert"), \
                 patch.object(smoke, "compile_command", side_effect=mock_run), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             failed = smoke.run_builds(self.work, self.source.parent)
@@ -213,6 +215,23 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(cmd[-1], "build")
         for scheme in smoke.TARGETS:
             self.assertFalse((self.work / scheme).exists())
+
+    def test_inert_check_fails_if_resolved_build_enables_trial_or_signing(self):
+        def raw(settings, target="TopspotRouting"):
+            return json.dumps([{"target": target, "buildSettings": settings}])
+        safe = {"CODE_SIGNING_ALLOWED": "NO", "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DEBUG"}
+        smoke.check_inert_settings(raw(safe), "TopspotRouting")
+        with self.assertRaisesRegex(smoke.CheckFailed, "missing resolved"):
+            smoke.check_inert_settings(raw(safe, "TopspotMac"), "TopspotRouting")
+        with self.assertRaisesRegex(smoke.CheckFailed, "invalid resolved"):
+            smoke.check_inert_settings("not JSON", "TopspotRouting")
+        with self.assertRaisesRegex(smoke.CheckFailed, "disable signing"):
+            smoke.check_inert_settings(raw({**safe, "CODE_SIGNING_ALLOWED": "YES"}), "TopspotRouting")
+        for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS"):
+            for form in ("TOPSPOT_ROUTING_TRIAL", "-DTOPSPOT_ROUTING_TRIAL", "-D TOPSPOT_ROUTING_TRIAL"):
+                with self.subTest(key=key, form=form):
+                    with self.assertRaisesRegex(smoke.CheckFailed, "routing trial flag"):
+                        smoke.check_inert_settings(raw({**safe, key: "DEBUG " + form}), "TopspotRouting")
 
     def test_diagnostics_preserve_first_errors_and_bound_noise(self):
         diag = smoke.Diagnostics([("/private/tmp/test", "<checkout>")])

@@ -11,6 +11,7 @@ are shared between schemes. A best-effort guard stops the build group below
 before scratch cleanup even when compilation fails.
 """
 from collections import deque
+import json
 import os
 import plistlib
 import shutil
@@ -221,6 +222,38 @@ def compile_command(cmd, source, work):
             raise subprocess.CalledProcessError(code, cmd)
 
 
+def check_inert_settings(raw, target):
+    try:
+        parsed = json.loads(raw)
+        matches = [row["buildSettings"] for row in parsed if row["target"] == target]
+        check(len(matches) == 1 and isinstance(matches[0], dict),
+              target + ": missing resolved build settings")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise CheckFailed(target + ": invalid resolved build settings") from exc
+    settings = matches[0]
+    for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS",
+                "SWIFT_FLAGS", "SWIFT_DRIVER_SWIFT_FRONTEND_EXEC"):
+        check("TOPSPOT_ROUTING_TRIAL" not in str(settings.get(key, "")),
+              target + ": routing trial flag set in resolved " + key)
+    check(settings.get("CODE_SIGNING_ALLOWED") == "NO",
+          target + ": resolved settings do not disable signing")
+
+
+def verify_mac_inert(cmd, source):
+    check(not os.environ.get("XCODE_XCCONFIG_FILE"),
+          "unset XCODE_XCCONFIG_FILE before the isolated unsigned smoke")
+    for target in ("TopspotMac", "TopspotRouting"):
+        settings = cmd[:-1] + ["-showBuildSettings", "-json"]
+        settings[settings.index("-scheme") + 1] = target
+        try:
+            result = subprocess.run(settings, cwd=source, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=90, check=True)
+        except subprocess.TimeoutExpired as exc:
+            raise CheckFailed(target + ": timed out reading unsigned build settings") from exc
+        check_inert_settings(result.stdout, target)
+    print("Mac app and helper: resolved unsigned compiler settings omit the routing trial flag.", flush=True)
+
+
 def run_builds(work, source):
     failed = []
     for scheme, (destination, products, platform) in TARGETS.items():
@@ -228,11 +261,14 @@ def run_builds(work, source):
         try:
             sdk = "macosx" if platform == "macOS" else "iphonesimulator"
             subprocess.run(["xcrun", "--sdk", sdk, "--show-sdk-version"], check=True)
-            compile_command(["xcodebuild", "-quiet", "-jobs", "2", "-project", "Topspot.xcodeproj",
-                            "-scheme", scheme, "-configuration", "Debug", "-destination",
-                            destination, "-derivedDataPath", str(derived),
-                            "-clonedSourcePackagesDirPath", str(work / "packages"),
-                            "CODE_SIGNING_ALLOWED=NO", "build"], source, work)
+            command = ["xcodebuild", "-quiet", "-jobs", "2", "-project", "Topspot.xcodeproj",
+                       "-scheme", scheme, "-configuration", "Debug", "-destination",
+                       destination, "-derivedDataPath", str(derived),
+                       "-clonedSourcePackagesDirPath", str(work / "packages"),
+                       "CODE_SIGNING_ALLOWED=NO", "build"]
+            if platform == "macOS":
+                verify_mac_inert(command, source)
+            compile_command(command, source, work)
             check_product(derived / "Build" / "Products" / products / "Topspot.app",
                           source / "Topspot", platform)
             print(scheme + ": unsigned build and bundle checks passed", flush=True)

@@ -923,3 +923,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Procedure and blank template now differentiate BLE fallback, greeting failure and matched cellular evidence. No device used.
 - Blockers: Signed test and routing approval are separate; ordinary browsing remains unverified.
 - Next: Start with one same-build awake Mac-to-iPhone controlled HTTPS object through explicit SOCKS and stop if the greeting fails.
+
+## 2026-12-19 · N1.1 · Apple packaging · feature/topspot-overnight-reliability · active
+- Work: Fail the unsigned Mac smoke if resolved app or helper compiler settings enable the trial.
+- Evidence: Fourteen Python smoke tests pass; the concatenated compiler definition variant was caught by a failing fixture before correction.
+- Blockers: Xcode resolved-setting invocation was not run while the Mac was disconnected.
+- Next: Verify both schemes with the real Xcode JSON before treating a package as an inert build.
