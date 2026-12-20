@@ -1103,3 +1103,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: All three plist files parse with exact product types and expected URL registration; all 17 unsigned-smoke tooling fixtures passed.
 - Blockers: Actual regeneration and compile on Apple SDKs have not yet run in this workspace.
 - Next: Run the unchanged unsigned SDK checks before installing; revert this commit only to roll back the metadata correction.
+
+## 2026-12-20 · N1.1 · Dot integrator · main · done
+- Work: Add an unsigned native routing build profile with matching helper and Mac compiler checks.
+- Evidence: All 19 tooling fixtures passed, covering both profiles and denying the obsolete trial flag. XcodeGen 2.49.1 on Apple generated the three expected package types and the iPhone session URL.
+- Blockers: The native helper profile must still compile and the app must not claim runtime proof based on it.
+- Next: Build the candidate using python3 tools/apple-smoke.py --device-sdk --native-routing; keep the default inert until implementation is verified.

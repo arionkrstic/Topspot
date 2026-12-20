@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · N1.1 — Add an unsigned native routing build profile with matching helper and Mac compiler checks.
+
 - 2026-12-20 · N1.1 — Match checked-in app and widget metadata to XcodeGen and restore the iPhone session URL scheme.
 
 - 2026-12-20 · R1.1 — Start native routing integration from the latest already-published relay fixes.

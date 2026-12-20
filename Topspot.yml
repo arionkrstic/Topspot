@@ -50,6 +50,7 @@ targets:
       - path: Packages/TopspotCore/Sources/TopspotCore/RoutingLease.swift
     settings:
       base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(TOPSPOT_ROUTING_PROFILE)
         PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).routing
         PRODUCT_NAME: TopspotRouting
         SKIP_INSTALL: YES
@@ -157,6 +158,7 @@ targets:
         # Record the device result in evidence/ before choosing (docs/USB.md, docs/APPSTORE.md).
     settings:
       base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) $(TOPSPOT_ROUTING_PROFILE)
         PRODUCT_BUNDLE_IDENTIFIER: $(TOPSPOT_ID).mac
         PRODUCT_NAME: Topspot
         # Needed for notarization (option B); harmless for the App Store.

@@ -224,7 +224,7 @@ def compile_command(cmd, source, work):
             raise subprocess.CalledProcessError(code, cmd)
 
 
-def check_inert_settings(raw, target):
+def check_routing_settings(raw, target, *, native=False):
     try:
         parsed = json.loads(raw)
         matches = [row["buildSettings"] for row in parsed if row["target"] == target]
@@ -233,15 +233,25 @@ def check_inert_settings(raw, target):
     except (ValueError, KeyError, TypeError) as exc:
         raise CheckFailed(target + ": invalid resolved build settings") from exc
     settings = matches[0]
+    condition = "TOPSPOT_NATIVE_ROUTING"
+    resolved = str(settings.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "")).split()
     for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS",
                 "SWIFT_FLAGS", "SWIFT_DRIVER_SWIFT_FRONTEND_EXEC"):
-        check("TOPSPOT_ROUTING_TRIAL" not in str(settings.get(key, "")),
-              target + ": routing trial flag set in resolved " + key)
+        value = str(settings.get(key, ""))
+        check("TOPSPOT_ROUTING_TRIAL" not in value, target + ": routing trial flag set in resolved " + key)
+        if key != "SWIFT_ACTIVE_COMPILATION_CONDITIONS":
+            check(condition not in value, target + ": native routing must use the declared compiler condition")
+    check(resolved.count(condition) == int(native),
+          target + ": resolved native routing does not match the requested profile")
     check(settings.get("CODE_SIGNING_ALLOWED") == "NO",
           target + ": resolved settings do not disable signing")
 
 
-def verify_mac_inert(cmd, source):
+def check_inert_settings(raw, target):
+    check_routing_settings(raw, target)
+
+
+def verify_mac_inert(cmd, source, *, native=False):
     for target in ("TopspotMac", "TopspotRouting"):
         settings = cmd[:-1] + ["-showBuildSettings", "-json"]
         settings[settings.index("-scheme") + 1] = target
@@ -250,8 +260,9 @@ def verify_mac_inert(cmd, source):
                                     stderr=subprocess.DEVNULL, timeout=90, check=True)
         except subprocess.TimeoutExpired as exc:
             raise CheckFailed(target + ": timed out reading unsigned build settings") from exc
-        check_inert_settings(result.stdout, target)
-    print("Mac app and helper: resolved unsigned compiler settings omit the routing trial flag.", flush=True)
+        check_routing_settings(result.stdout, target, native=native)
+    profile = "native routing" if native else "inert routing"
+    print("Mac app and helper both resolve the unsigned " + profile + " profile.", flush=True)
 
 
 def check_build_environment():
@@ -260,7 +271,7 @@ def check_build_environment():
           "unset XCODE_XCCONFIG_FILE before the isolated unsigned smoke")
 
 
-def run_builds(work, source, *, include_device_sdk=False):
+def run_builds(work, source, *, include_device_sdk=False, native_routing=False):
     check_build_environment()
     failed = []
     targets = [(scheme, scheme, destination, products, platform, "iPhoneSimulator")
@@ -280,7 +291,11 @@ def run_builds(work, source, *, include_device_sdk=False):
                        "-clonedSourcePackagesDirPath", str(work / "packages"),
                        "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "build"]
             if platform == "macOS":
-                verify_mac_inert(command, source)
+                if native_routing:
+                    command.insert(-1, "TOPSPOT_ROUTING_PROFILE=TOPSPOT_NATIVE_ROUTING")
+                    verify_mac_inert(command, source, native=True)
+                else:
+                    verify_mac_inert(command, source)
             compile_command(command, source, work)
             check_product(derived / "Build" / "Products" / products / "Topspot.app",
                           source / "Topspot", platform, ios_sdk=ios_sdk)
@@ -303,6 +318,8 @@ def main():
     parser = argparse.ArgumentParser(description="Compile and inspect committed Topspot products unsigned.")
     parser.add_argument("--device-sdk", action="store_true",
                         help="also build the generic iPhoneOS target; never installs or requires an attached phone")
+    parser.add_argument("--native-routing", action="store_true",
+                        help="compile the candidate Mac app/helper path without signing or installing")
     args = parser.parse_args()
     check(sys.platform == "darwin", "requires macOS with Xcode and an iOS Simulator SDK")
     check_build_environment()
@@ -333,7 +350,7 @@ def main():
         if drift:
             print("Generated metadata differs semantically: " + ", ".join(drift),
                   file=sys.stderr, flush=True)
-        failed = run_builds(work, source, include_device_sdk=args.device_sdk)
+        failed = run_builds(work, source, include_device_sdk=args.device_sdk, native_routing=args.native_routing)
         check(not (failed or drift), "unsigned smoke check failed")
     print("Selected products passed. Signing, launch, radio and device behavior were not tested.")
 

@@ -276,6 +276,30 @@ class Fixtures(unittest.TestCase):
                     with self.assertRaisesRegex(smoke.CheckFailed, "routing trial flag"):
                         smoke.check_inert_settings(raw({**safe, key: "DEBUG " + form}), "TopspotRouting")
 
+    def test_native_profile_requires_both_targets_and_rejects_legacy_trial(self):
+        def raw(target, conditions):
+            return json.dumps([{"target": target, "buildSettings": {
+                "CODE_SIGNING_ALLOWED": "NO", "SWIFT_ACTIVE_COMPILATION_CONDITIONS": conditions}}])
+        for target in ("TopspotMac", "TopspotRouting"):
+            smoke.check_routing_settings(raw(target, "DEBUG TOPSPOT_NATIVE_ROUTING"), target, native=True)
+            with self.assertRaisesRegex(smoke.CheckFailed, "requested profile"):
+                smoke.check_routing_settings(raw(target, "DEBUG"), target, native=True)
+            with self.assertRaisesRegex(smoke.CheckFailed, "requested profile"):
+                smoke.check_routing_settings(raw(target, "DEBUG TOPSPOT_NATIVE_ROUTING"), target)
+            with self.assertRaisesRegex(smoke.CheckFailed, "routing trial flag"):
+                smoke.check_routing_settings(raw(target, "TOPSPOT_NATIVE_ROUTING TOPSPOT_ROUTING_TRIAL"),
+                                             target, native=True)
+
+    def test_native_smoke_does_not_enable_routing_conditions_on_iphone(self):
+        with patch.object(smoke.subprocess, "run"), patch.object(smoke, "verify_mac_inert") as verify, \
+                patch.object(smoke, "compile_command") as compile, patch.object(smoke, "check_product"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(smoke.run_builds(self.work, self.source.parent, native_routing=True), [])
+        (mac,), (phone,) = [call.args[:1] for call in compile.call_args_list]
+        self.assertIn("TOPSPOT_ROUTING_PROFILE=TOPSPOT_NATIVE_ROUTING", mac)
+        self.assertNotIn("TOPSPOT_ROUTING_PROFILE=TOPSPOT_NATIVE_ROUTING", phone)
+        self.assertEqual(verify.call_args.kwargs, {"native": True})
+
     def test_diagnostics_preserve_first_errors_and_bound_noise(self):
         diag = smoke.Diagnostics([("/private/tmp/test", "<checkout>")])
         for i in range(200):
