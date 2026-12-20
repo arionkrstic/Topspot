@@ -1,5 +1,7 @@
 # System routing and safety (R1.1)
 
+**Current direction:** [D34: native Ethernet candidate and limits](ETHERNET-CANDIDATE.md). The helper section below describes the isolated historical comparison, not the new default.
+
 ## D33 · Native Connect lifecycle · 2026-12-20
 
 **Current activation blocker:** [macOS 14.2 and later](https://developer.apple.com/documentation/macos-release-notes/macos-14_2-release-notes) do not allow a sandboxed app to register an unsandboxed job through SMAppService. Topspot’s current Mac app is sandboxed and the candidate helper is not. Normal builds remain relay-only; no entitlement or operating-system approval is bypassed. The unsigned `--native-routing` profile only verifies compilation. Do not sign and run that profile as a workaround. Revisit activation with a documented supported deployment architecture and an attended restoration test.

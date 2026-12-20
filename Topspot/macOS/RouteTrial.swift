@@ -17,13 +17,15 @@ final class RouteTrial: ObservableObject {
     private var removal: (name: String, index: UInt32, serviceID: String)?
     private var removing = false
     private var cleanupTick = 0
+    // The shipping path and the opt-in legacy comparison use one source of truth.
+    // Discovering a provider, helper, or an existing utun must never select one.
+    #if TOPSPOT_NATIVE_ROUTING
+    static let profile = MacConnectProfile.legacyHelperComparison
+    #else
+    static let profile = MacConnectProfile.relayOnly
+    #endif
     private lazy var session: NativeRouteSession = {
-        #if TOPSPOT_NATIVE_ROUTING
-        let enabled = true
-        #else
-        let enabled = false
-        #endif
-        let s = NativeRouteSession(enabled: enabled) { [weak self] in
+        let s = NativeRouteSession(enabled: RouteTrial.profile == .legacyHelperComparison) { [weak self] in
             MacRouteEffects(mark: { [weak self] in self?.timeline.record($0) },
                 receipt: { [weak self] in self?.removal = $0 })
         }

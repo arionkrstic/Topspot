@@ -77,13 +77,44 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     private var bleData: BluetoothDataChannel?
     private var streams: [TransportKind: RecordByteStream] = [:]
     private var mux: Mux?
-    private var muxTransport: TransportKind?
+    private var muxAttachment = MacRelayAttachment()
+    private var muxTransport: TransportKind? { muxAttachment.attached }
     private var awaitingResume: TransportKind?
     private let proxy = LocalProxy()
+    // No automatic public resolver. Only a future caller with explicit per-provider
+    // disclosure, public zones and a live, complete scoped resolver snapshot may opt in.
+    private var optInRelayDNS: RelayDNSOverHTTPS?
+    @MainActor
+    func makeOptInRelayDNS(consentedEndpoint: RelayDNSOverHTTPS.Endpoint, policy: RelayDNSPolicy,
+                           scopeIsCurrent: @escaping @MainActor () -> Bool) throws -> RelayDNSOverHTTPS {
+        retireOptInRelayDNS()
+        guard scopeIsCurrent(), let peer = sessionPhone, let sessionHash = secure?.sessionHash,
+              case .online = status, relayIsUsable, let owner = mux else { throw RelayDNSOverHTTPS.Failure.missingLease }
+        let id = UUID()
+        let client = try RelayDNSOverHTTPS(consentedEndpoint: consentedEndpoint, policy: policy,
+            authenticatedSession: id, ownedLoopbackPort: LocalProxy.defaultPort) { [weak self, weak owner] key, port in
+                guard let self, let owner, key == id, port == LocalProxy.defaultPort,
+                      scopeIsCurrent(), self.sessionPhone == peer, self.secure?.sessionHash == sessionHash,
+                      self.driver.machine.peerMessagesAccepted, case .online = self.status,
+                      self.relayIsUsable, self.mux === owner else { return false }
+                return true
+            }
+        optInRelayDNS = client
+        return client
+    }
+
+    /// All production callbacks on this controller run on the main queue. The policy
+    /// owner must also revoke on any resolver-scope change, before authorizing new queries.
+    func retireOptInRelayDNS() {
+        guard let client = optInRelayDNS else { return }
+        MainActor.assumeIsolated { client.invalidate() }
+        optInRelayDNS = nil
+    }
     @Published private(set) var proxyAvailability: LoopbackProxyListener.Availability = .stopped
     /// A negotiated data path isn't useful to apps until the loopback listener is ready.
     let routing = RouteTrial()
-    var proxyIsUsable: Bool { status.hasInternet && proxyAvailability == .ready }
+    @Published private(set) var menuRelayReady = false
+    var proxyIsUsable: Bool { relayIsUsable }
 
     /// usbmuxd attachment and the USB data path (U1.1). Attachment is reported to the
     /// machine but never selects USB; only the user's USB-only choice does.
@@ -215,6 +246,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     /// What Disconnect and Pair share: the session and its sampling end, discovery starts over.
     private func endSession() {
+        retireOptInRelayDNS()
         routing.stop()
         knownGateway = nil
         clearDiscoveryMemory()
@@ -240,20 +272,30 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
 
     /// Main queue only. A status label or an open TCP port alone is insufficient:
     /// require the selected session, a current authenticated link and its attached mux.
+    private var relayIsUsable: Bool {
+        let dataReady = mux.map { proxy.mux === $0 && !$0.isClosed && !$0.isSuspended } ?? false
+        return MacRelayEvidence.usable(session: status, attached: muxTransport,
+                                       listenerReady: proxyAvailability == .ready,
+                                       muxReady: dataReady && awaitingResume == nil)
+    }
+
     private func updateRoutingReadiness() {
+        let ready = relayIsUsable
+        if ready != menuRelayReady { menuRelayReady = ready }
         let value: NativeRelayState
         switch status {
         case .online:
             if proxyAvailability.canRetry { value = .listenerFailed }
-            else if proxyAvailability == .ready, let mux, muxTransport != nil,
-                    proxy.mux === mux, !mux.isClosed, !mux.isSuspended { value = .ready }
+            else if ready { value = .ready }
             else if proxyAvailability == .ready, let mux, !mux.isClosed,
-                    awaitingResume != nil || driver.machine.candidate != nil { value = .switchingPath }
+                    awaitingResume != nil || muxAttachment.isPending ||
+                    driver.machine.candidate != nil { value = .switchingPath }
             else { value = .preparingListener }
         case .controlConnected, .establishingData: value = .awaitingData
         case .stopped, .connectingControl, .authenticating: value = .awaitingControl
         case .bluetoothUnavailable, .permissionDenied, .authenticationRequired, .offline, .controlRecovering: value = .unavailable
         }
+        if value != .ready { retireOptInRelayDNS() }
         routing.update(value)
     }
 
@@ -800,7 +842,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// Detaching the link suspends a resumable mux; it ends by its timeout or `retireMux` (R5).
     private func detach(_ kind: TransportKind) {
         streams.removeValue(forKey: kind)?.terminate(DataLinkClosed())
-        if muxTransport == kind { muxTransport = nil }
+        muxAttachment.invalidate(kind)
         if awaitingResume == kind { awaitingResume = nil }
         updateRoutingReadiness()
     }
@@ -822,59 +864,92 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// Runs the mux on the newly ready link, after it is ready (make before break). An
     /// existing mux waits for the iPhone's positions and resumes; otherwise a new one starts.
     private func attachMux(to kind: TransportKind) {
-        guard streams[kind] != nil, let sessionHash = secure?.sessionHash else { return }
+        guard let stream = streams[kind], let sessionHash = secure?.sessionHash else { return }
         if let mux, !mux.isClosed {
             awaitingResume = kind
+            updateRoutingReadiness()
             // R5: a mux no link carries waits for the iPhone's positions only so long. An iPhone
             // that ended its mux (Stop, a client dropped past its grace, a protocol failure)
             // starts a new one that waits for this Mac and sends no positions. A mux still on a
             // live link keeps waiting, as before: the iPhone holds it there too.
-            guard muxTransport == nil, let stream = streams[kind] else { return }
+            guard muxTransport == nil else { return }
             resumeWaitGeneration &+= 1
             let generation = resumeWaitGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.resumeWait) { [weak self] in
                 guard let self, self.resumeWaitGeneration == generation, self.awaitingResume == kind,
-                      self.muxTransport == nil, self.streams[kind] === stream, self.secure?.sessionHash != nil else { return }
+                      self.muxTransport == nil, self.streams[kind] === stream, self.secure?.sessionHash == sessionHash else { return }
                 self.retireMux()
                 self.attachMux(to: kind)
             }
             return
         }
-        let newMux = Mux(transport: streams[kind]!, isOpener: true, queue: muxQueue,
+        let newMux = Mux(transport: stream, isOpener: true, queue: muxQueue,
                          sessionID: MuxSession.id(for: sessionHash), resumable: true)
         newMux.onClose = { [weak self, weak newMux] _ in
-            DispatchQueue.main.async { if let self, self.mux === newMux { self.retireMux() } }
+            DispatchQueue.main.async {
+                if let self, let newMux, self.mux === newMux { self.retireMux() }
+            }
         }
-        newMux.start()
+        newMux.onSuspend = { [weak self, weak newMux] _ in
+            DispatchQueue.main.async {
+                guard let self, let newMux, self.mux === newMux, newMux.isSuspended else { return }
+                self.updateRoutingReadiness()
+            }
+        }
+        let ticket = muxAttachment.begin(kind)
         mux = newMux
-        muxTransport = kind
         proxy.mux = newMux
+        newMux.start()
         proxy.endpoint.start()
         updateRoutingReadiness()
+        confirmMuxAttachment(newMux, stream: stream, sessionHash: sessionHash, kind: kind, ticket: ticket)
     }
 
     /// The first record of a link that continues the mux: the iPhone's stream positions.
     private func resume(_ kind: TransportKind, with record: Data) {
         awaitingResume = nil
-        guard let mux, let stream = streams[kind], let positions = try? ResumeRecord.decode(record) else { return retireMux() }
+        guard let mux, let stream = streams[kind], let sessionHash = secure?.sessionHash,
+              let positions = try? ResumeRecord.decode(record) else { return retireMux() }
+        let ticket = muxAttachment.begin(kind)
+        updateRoutingReadiness()
         let link = dataLinks[kind]
         mux.resume(on: stream, peerStreams: positions.map(\.muxState)) { [weak self] mine in
-            guard let reply = try? ResumeRecord.encode(mine.map(StreamPosition.init)) else { return }
+            let reply = try? ResumeRecord.encode(mine.map(StreamPosition.init))
             DispatchQueue.main.async {
                 // Only on the link this resume ran on: a later BLE session of the same kind would
                 // refuse it before its handshake (and fail), or carry it as mux data after.
-                guard let self, self.streams[kind] === stream else { return }
+                guard let self, self.mux === mux, self.muxAttachment.expects(ticket),
+                      self.secure?.sessionHash == sessionHash, self.streams[kind] === stream else { return }
+                guard let reply, kind == .bluetooth || link != nil else { return self.retireMux() }
                 if kind == .bluetooth { self.sendBluetoothData(reply) } else { link?.send(reply) }
             }
         }
-        muxTransport = kind
-        updateRoutingReadiness()
+        confirmMuxAttachment(mux, stream: stream, sessionHash: sessionHash, kind: kind, ticket: ticket)
+    }
+
+    /// Start/resume enqueue their actual attachment on this serial Mux queue.
+    /// The barrier follows that work and any locally queued resume announcement.
+    /// Returning to main must recheck the receipt and concrete stream/session:
+    /// a detach or replacement may have won while the Mux was attaching.
+    private func confirmMuxAttachment(_ owner: Mux, stream: RecordByteStream, sessionHash: Data,
+                                      kind: TransportKind, ticket: MacRelayAttachment.Ticket) {
+        muxQueue.async { [weak self, weak owner, weak stream] in
+            DispatchQueue.main.async {
+                guard let self, let owner, let stream, self.mux === owner,
+                      self.streams[kind] === stream, self.secure?.sessionHash == sessionHash,
+                      self.driver.machine.active == kind, !owner.isClosed, !owner.isSuspended,
+                      self.muxAttachment.confirm(ticket) else { return }
+                self.updateRoutingReadiness()
+                self.applyKeepAwake()
+            }
+        }
     }
 
     private func retireMux() {
+        retireOptInRelayDNS()
         mux?.close()
         mux = nil
-        muxTransport = nil
+        muxAttachment.invalidate()
         awaitingResume = nil
         proxy.mux = nil
         proxy.stop()

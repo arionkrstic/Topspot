@@ -1,0 +1,45 @@
+name: EthernetProbe
+options:
+  deploymentTarget:
+    macOS: "14.5"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    ENABLE_HARDENED_RUNTIME: YES
+    ENABLE_APP_SANDBOX: YES
+targets:
+  EthernetProbe:
+    type: application
+    platform: macOS
+    sources:
+      - Host/main.swift
+    dependencies:
+      - target: EthernetExtension
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.topspot.probe.ethernet
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: Host/Probe.entitlements
+  EthernetExtension:
+    type: system-extension
+    platform: macOS
+    sources:
+      - Extension/Provider.swift
+      - Extension/ProbeSettings.swift
+      - Extension/main.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.topspot.probe.ethernet.provider
+        PRODUCT_NAME: org.topspot.probe.ethernet.provider
+        PRODUCT_MODULE_NAME: TopspotEthernet
+        INFOPLIST_FILE: Extension/Info.plist
+        SKIP_INSTALL: YES
+        CODE_SIGN_ENTITLEMENTS: Extension/Probe.entitlements
+schemes:
+  EthernetProbe:
+    build:
+      targets:
+        EthernetProbe: all

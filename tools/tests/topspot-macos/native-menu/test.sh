@@ -6,7 +6,7 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/topspot-native-menu.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 cd "$root"
 cc=${SWIFTC:-swiftc}
-"$cc" -j 2 -swift-version 5 -parse-as-library -whole-module-optimization -emit-module -module-name TopspotCore \
+"$cc" -j 1 -swift-version 5 -parse-as-library -whole-module-optimization -emit-module -module-name TopspotCore \
     -module-cache-path "$stage/cache" -emit-module-path "$stage/TopspotCore.swiftmodule" -emit-object \
     Packages/TopspotCore/Sources/TopspotCore/*.swift -o "$stage/core.o"
 "$cc" -swift-version 5 -I "$stage" -module-cache-path "$stage/cache" \

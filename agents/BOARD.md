@@ -1,5 +1,16 @@
 # Topspot · work board · 2026-12-20
 
+**Mac-local Ethernet candidate, isolated from the shipping path (R1.1)**
+
+| Owner | Branch / scope | Last verified | Next check / blocker |
+|---|---|---|---|
+| Integration | feature/native-ethernet; state gate, cumulative records and final build | Corrected shipping Mac, sim and iPhoneOS builds and product checks passed; [handoff](../evidence/MAC-LOCAL-ETHERNET-HANDOFF.md) | No supported Apple Mac-local Ethernet ingress established, installed build lacks capability, and no general-destination/IPv6 or physical proof. Release remains blocked. |
+| Provider | same candidate; Spikes/EthernetProvider | Corrected host/SYSX compiled unsigned; five real-class refused starts and completed stops. | No supported-use evidence, authorized signing or actual settings activation. |
+| Frames | same candidate; Mac-local stack and stock SOCKS fixture | Pinned stock lwIP handled ARP, one IPv4 UDP flow and one full local IPv4 TCP handshake through existing Mux/SOCKS; exact payload and return. | Fixed targets only; no general TCP lifecycle, IPv6/ND, original-destination capture or provider integration. |
+| Resolver | same candidate; isolated Mac-local DNS spike | 86 Mac-local resolver plus 44 optional wire DoH checks; protected or unknown scope refused without dialing. | Actual system-resolver selection and authorized relay attribution not measured. |
+| Experience | same candidate; relay-only Mac status and authority | Relay readiness waits for local Mux attachment on the negotiated link; stale resumes cannot keep DNS lease. | Full Apple app build; later physical handoff, no settings changes or remote success claim. |
+| Verification | same candidate; independent checks and evidence | Eight acceptance-checker tests pass, rejecting missing and mismatched local-frame/stock-SOCKS evidence | Exact code archive and any future separately authorized physical trial. |
+
 **Native routing review**
 - `W1.2 | Transport review | main | Add backward-compatible peer-loss signaling and exact-byte handoff regressions. | Existing and new control syntax cross-decoded in both directions; package tests passed, and discovery churn preserved 259200 exact bytes while candidates failed. | Test the same revision on both devices with one controlled relay request and compare event order without changing system settings. | Physical cause of peer interface ambiguity and fallback latency not established; unknown paths remain rejected.`
 - `R1.1 | Dot integrator | main | Integrate the native engine, narrow helper, coexistence policy, Connect lifecycle and truthful status as a compile-only candidate. | 809 portable Swift tests passed; separate engine, helper, 66 coexistence and UI fixtures passed. Integrated candidate and ordinary Mac builds compiled unsigned on Xcode 27.2. | Retain macOS approval and sandbox protections; choose a supported deployment design, then rerun signed attended restoration and route evidence before enabling. See evidence/NATIVE-ROUTING-CHECKPOINT.md. | Apple does not support registration of this unsandboxed job from the sandboxed Mac host. Native runtime, forwarding hangs and physical restoration are unverified; default stays relay-only.`

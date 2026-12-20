@@ -106,6 +106,69 @@ public struct StatusPresentation: Equatable, Sendable {
     }
 }
 
+/// These modes are intentionally disjoint. The ordinary app starts a local relay, not
+/// a VPN or a system service; an installed experimental provider is not evidence that
+/// Connect used it. A future Ethernet host must supply its own validated evidence.
+public enum MacConnectProfile: Equatable, Sendable {
+    case relayOnly, legacyHelperComparison
+
+    public var connectHelp: String {
+        switch self {
+        case .relayOnly: return "Connect starts the iPhone relay for apps configured to use it. It doesn’t change your Mac’s network settings."
+        case .legacyHelperComparison: return "Legacy helper comparison: Connect requests a system route. Topspot checks Apple’s connectivity page or example.org before reporting Internet access."
+        }
+    }
+}
+
+/// A current local Mux attachment, not evidence of a successful phone socket or
+/// an active Mac network extension. Clear old readiness at the start of a handoff.
+/// A late completion from a replaced stream (even of the same transport) does
+/// not reattach it. Used on the Mac controller's serial owning queue.
+public struct MacRelayAttachment: Sendable {
+    public struct Ticket: Equatable, Sendable {
+        fileprivate let transport: TransportKind
+        fileprivate let id: UUID
+    }
+    public private(set) var attached: TransportKind?
+    private var pending: Ticket?
+    public var isPending: Bool { pending != nil }
+
+    public init() {}
+
+    public mutating func begin(_ transport: TransportKind) -> Ticket {
+        let ticket = Ticket(transport: transport, id: UUID())
+        attached = nil
+        pending = ticket
+        return ticket
+    }
+
+    public func expects(_ ticket: Ticket) -> Bool { pending == ticket }
+
+    @discardableResult public mutating func confirm(_ ticket: Ticket) -> Bool {
+        guard expects(ticket) else { return false }
+        pending = nil
+        attached = ticket.transport
+        return true
+    }
+
+    public mutating func invalidate(_ kind: TransportKind? = nil) {
+        if kind == nil || kind == attached { attached = nil }
+        if kind == nil || kind == pending?.transport { pending = nil }
+    }
+}
+
+/// One decision shared by the menu and its status-bar icon. An open listener or a
+/// proposed handoff alone never makes an application-ready relay.
+public enum MacRelayEvidence {
+    public static func usable(session: SessionStatus, attached: TransportKind?, listenerReady: Bool, muxReady: Bool) -> Bool {
+        guard listenerReady, muxReady, let attached else { return false }
+        switch session {
+        case .online(let kind), .controlRecovering(.some(let kind), _): return kind == attached
+        default: return false
+        }
+    }
+}
+
 /// Primary Mac readout. A paired phone, healthy relay, accepted helper request and an
 /// ordinary Wi-Fi HTTP success are all weaker evidence than a verified system route.
 public struct NativeMenuPresentation: Equatable, Sendable {
@@ -119,7 +182,7 @@ public struct NativeMenuPresentation: Equatable, Sendable {
     public let needsApproval: Bool
     public let icon: String
 
-    public init(phase: NativeRoutePhase, session: SessionStatus, proxyReady: Bool, cleanupUnverified: Bool, awaitingRecheck: Bool = false) {
+    public init(profile: MacConnectProfile, phase: NativeRoutePhase, session: SessionStatus, proxyReady: Bool, cleanupUnverified: Bool, awaitingRecheck: Bool = false) {
         let path: TransportKind?
         switch session {
         case .online(let kind): path = kind
@@ -128,6 +191,28 @@ public struct NativeMenuPresentation: Equatable, Sendable {
         }
         let relayReady = path != nil && proxyReady
         relay = relayReady ? path.map { StatusPresentation.name($0) } : nil
+        if profile == .relayOnly {
+            verified = false; internet = "Not verified"
+            needsApproval = false; mayRetry = false
+            mayStart = phase == .disconnected && !cleanupUnverified
+            if cleanupUnverified {
+                title = "Check network restoration"; networking = "Restoration not confirmed"; icon = "exclamationmark.triangle"
+            } else {
+                networking = "Not managed by Topspot"
+                let phone = StatusPresentation(session)
+                switch session {
+                case .online:
+                    title = relayReady ? "iPhone relay ready" : "Preparing the iPhone relay"
+                    icon = relayReady ? "cable.connector" : "ellipsis.circle"
+                case .controlConnected: title = "iPhone authenticated"; icon = "ellipsis.circle"
+                case .stopped: title = "Disconnected"; icon = "antenna.radiowaves.left.and.right.slash"
+                default:
+                    title = phone.title
+                    icon = phone.tone == .problem || phone.tone == .warning ? "exclamationmark.triangle" : "ellipsis.circle"
+                }
+            }
+            return
+        }
         verified = phase == .connected && relayReady && !cleanupUnverified
         if verified { internet = "Verified" }
         else if phase == .verifyingRoute && !cleanupUnverified { internet = awaitingRecheck ? "Check expired" : "Checking…" }

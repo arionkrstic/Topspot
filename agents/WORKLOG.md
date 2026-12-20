@@ -1127,3 +1127,81 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Existing and new control syntax cross-decoded in both directions; package tests passed, and discovery churn preserved 259200 exact bytes while candidates failed.
 - Blockers: Physical cause of peer interface ambiguity and fallback latency not established; unknown paths remain rejected.
 - Next: Test the same revision on both devices with one controlled relay request and compare event order without changing system settings.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Claim six independent owners for the Apple-managed Ethernet experiment, preserve historical helpers as comparison and reserve integration and public-safe records for the lead.
+- Evidence: Baseline commit 8237b9d; original working tree read-only, with 11 modified tracked and three untracked local files. Candidate created from committed history only; five dedicated detached worktrees. Installed comparison app reports 0.1.0 (1); version alone does not identify its source revision.
+- Blockers: No authority to activate a network extension, change OS networking or replace the installed app. Owner-observed relay and resolver results are not acceptance evidence for this candidate.
+- Next: Check public provider API and intended use, review isolated frame and resolver tests, integrate only gated changes, then run an independent rebuild. Keep the installed build and its networking untouched.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Add an isolated, effect-free single-owner Ethernet session coordinator, ship accurate relay-only menu and icon copy, and require explicit same-session path/DNS/ordinary-app evidence before success. Track restoration separately from disconnect.
+- Evidence: SwiftPM on macOS: five candidate coordinator tests passed, covering every eligibility gate, out-of-order proof, partial restoration, cancellation and stale callbacks. Experience worker exercised menu, listener and mux states and verification worker ran seven acceptance-schema test methods plus the 66 baseline coexistence checks. See evidence/ETHERNET-ACCEPTANCE.md.
+- Blockers: No live NE provider routing, controlled ordinary-app proof or observed restore; fixture booleans alone cannot establish physical success. The relay component can be ready without DNS or working ordinary internet.
+- Next: Finish independent frame/DoH/provider checks, regenerate an isolated Mac project, and compile the exact source without signing or installing. Roll back by reverting this candidate change on its own branch.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Isolate the genuine Apple Ethernet provider product and the frame boundary; add passive owner-run topology comparisons and document control, DNS, replies, alternatives, upstream differences and direct-checkout triage.
+- Evidence: On Xcode 27.2 the unsigned host+system extension built, actual Apple Ethernet settings constructor was exercised, and three rejected starts/stops completed in process. The frame owner passed 159 synthetic checks and the passive comparator passed four invented-input tests. Independent archive review of fcb1a99 repeated menu, lifecycle, coordinator and acceptance fixtures.
+- Blockers: Present app has no signed NE permission/embedded extension; a separate remote packet-to-cellular forwarder and authentic frame negotiation do not exist in shipping apps. No provider activation, interface enumeration, policy mutation, physical internet or restoration evidence.
+- Next: Run the separate DNS path with a policy/lease-aware transport, re-run final tests and unsigned normal app builds; keep all installed network settings unchanged.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Integrate a disabled-by-default, consented encrypted resolver candidate bound to the Mac controller's authenticated session, selected mux and owned proxy port. Keep system DNS and private routes unchanged; no direct or plaintext fallback. Refresh strict passive observer parsing.
+- Evidence: 44 controlled DNS assertions passed using the real Apple adapter and portable codec; explicit protected scope, A/AAAA validation, negatives, truncation, revoked lease, and missing/wrong proxy witness tested. Four synthetic passive topology comparisons passed. The integrated pre-DNS Mac UI app built unsigned on Xcode 27.2 from fcb1a99.
+- Blockers: No signed extension deployment, public resolver setup, physical DNS query or phone-side confirmation. Post-request metrics cannot substitute for runtime verification that the underlying stack never leaks; keep the opt-in API disabled in the product.
+- Next: Compile the normal Apple app with the new factory and repeat bounded contract tests in a clean archive; separately prove DNS and UDP on an actual authorized session.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Exercise the bounded frame boundary across two production Mux and RecordByteStream pairs, then check the shipping gateway rejects an unnegotiated packet channel.
+- Evidence: The offline harness passed 159 frame checks and carried a 33-byte IPv4/UDP payload and its exact synthetic reply through short fragmented reads. It denied wrong peer/session/generation and oversized input, with zero SOCKS admissions for the unnegotiated channel.
+- Blockers: The confined peer is a fixture, not evidence of authentication, provider packet I/O, cellular forwarding, or ordinary network access. The shipping phone has no L2 forwarding service.
+- Next: Build the normal unsigned apps from reviewed integrated source and repeat the exact-source fixtures; keep deployment blocked until runtime qualification is independently authorized. Revert the commit to remove the lab fixture.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · blocked
+- Work: Complete the unsigned Apple smoke, inspect actual products, and publish the reproducible engineering report while leaving the release/networking path closed.
+- Evidence: Tested ef1852231438c9c93f4ed438b382a01909fbad7e on macOS 27.0.1 and Xcode 27.2. The Mac, iPhone Simulator and generic iPhone SDK builds exited successfully; all three repository bundle checks passed including helper/widget, permissions and executable. Independent clean archive repeated candidate coordinator, provider host/SYSX, mux/frame, DNS, menu, acceptance and coexistence tests. See evidence/ETHERNET-BUILD-REPORT.md.
+- Blockers: Shipping phone has no qualified Ethernet endpoint or approved complete forwarding path; native host/provider signing eligibility and physical Mac/phone connectivity, DNS, ordinary-app return, coexistence and restoration are unproved. No settings change, install or hardware test was performed.
+- Next: Implement and qualify an authenticated remote packet exchange and its return path; confirm effective provisioning. Only with separate approval and recovery connectivity run the scoped attended checklist, independently verify cleanup and record results. Keep feature separate from main; discard the uninstalled prototype by switching branches.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Correct the scope across six isolated lanes. Learn the supported Mac ingress boundary; terminate all Ethernet/ARP/ND, IP/TCP/UDP and DNS on the Mac and preserve the iPhone's existing authenticated socket relay. Remove the obsolete two-peer raw-frame fixture and rewrite the candidate gate, design and handoff.
+- Evidence: The prior report remains historical. Apple's Ethernet provider implements a custom link-layer tunnel and inherits the packet-tunnel API. The platform documentation and DTS's separate local-termination example do not establish this Mac termination and remote socket-relay design as supported Ethernet ingress; no runtime or App Review conclusion follows.
+- Blockers: No supported deployment of this Mac ingress with stock SOCKS established and no live authorization. No private interface, entitlement bypass or unrelated VPN mutation.
+- Next: Independently verify the revised local SDK probe, local stack and resolver fixtures, authenticated underlay attribution, clean exact-source build and owned rollback guards. If blocked, keep the release closed; no phone protocol changes.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Require Mac-local ingress, frame returns, proxy byte-flow attribution, policy-preserving system lookup and end-to-end challenge on a single observed epoch and flow ordinal. Separate modeled evidence from real traffic and retain closure and restoration checks.
+- Evidence: Seven corrected coordinator tests and eight acceptance-schema test methods passed. Wrong or missing relay underlay, premature readiness, superseded schema, conflicting scenarios and unverified final boundaries were refused. No actual observations were fed to the checker.
+- Blockers: Device capture, stock cellular forwarding observation and Mac settings restoration are not attested. The checklist consumes a report rather than authenticating it; Mac ingress still blocked.
+- Next: Integrate and inspect the local packet/socket stack, DNS and provider contributions, then archive and test exact code again. Revert this commit to remove checklist changes only.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · blocked
+- Work: Correct the isolated Apple host and provider to refuse activation if Mac-local flow translation is unqualified. Remove old assumptions of a future iPhone Ethernet endpoint; assert that caller flags cannot confer approval.
+- Evidence: Unsigned arm64/x86_64 host and embedded SYSX compiled on Xcode 27.2. Real provider object denied five start cases, completed five stops, and the real Apple settings constructor retained one documentation route and no DNS or proxy. No settings were applied.
+- Blockers: Public Apple Ethernet ingress is not established for the requested software-only local-termination topology. A package check is not a deployment or license decision.
+- Next: Keep the provider unlinked and off. Continue confined platform-independent Mac-local frame-to-flow checks. If another Apple path is approved later, verify its actual provider/ownership on safe, attended test conditions. Revert this commit only to reverse the isolated probe correction.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Test bounded UDP/TCP DNS assembly and split-scope dispatch on Mac-local sockets without a system DNS hook. Guard relay menu and optional DNS authority with a current Mux attachment receipt rather than announcing a queued or stale resume. Add optional passive before/during/after topology comparison.
+- Evidence: 86 Mac-local DNS and 44 previous wire DoH assertions passed. Nine controlled attachment pairs and the menu/lifecycle matrices passed. Five invented-topology tests exercised the comparator; no real settings routes were recorded. The phone gateway, widget, mux wire and app project sources are unchanged.
+- Blockers: A queued outgoing request is not a received or cellular-attributed reply. The resolver uses a controlled test double; no wire TLS, ordinary resolver selection, signed ingress or attended rollback evidence.
+- Next: Validate the controller and product bundles in actual unsigned Apple builds and run a final clean code archive. Keep the optional resolver and candidate provider out of shipping routing. Revert this commit to remove these changes.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Compile pinned lwIP 2.2.1 in the isolated Mac fixture; keep ARP, IP packet parsing and reply reconstruction local. Exercise the existing mux, stock gateway port admission and SOCKS case without passing original Ethernet or IP packets across the relay.
+- Evidence: The ordinary SOCKS IPv4 UDP datagram and exact reply crossed in-memory Mux/record streams and a scripted socket endpoint. Real stock lwIP emitted the independent expected Ethernet reply. Wrong/raw/unnegotiated, missing control proof, endpoint mismatch, and oversize fixtures refused. The checked-in harness requires an explicit hash-verified source archive and uses no production dependency or phone changes.
+- Blockers: Offline IPv4/ARP UDP case only. The harness does not establish generic destination interception, TCP, IPv6 ND, system DNS, actual frame capture, relay radio or cellular path.
+- Next: Qualify TCP and IPv6/ND independently and repeat against an unchanged stock authenticated relay only within test authorization. The Ethernet release remains disabled and no settings or installation need rollback.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · active
+- Work: Extend the fixed-target Mac-only lwIP fixture from UDP to a two-sided IPv4 TCP handshake, bidirectional socket payload and exact local reply over the production CONNECT and Mux seam. Only fixed documentation endpoints and a scripted destination are involved.
+- Evidence: Both TCP endpoints reported established connections, incremented emitted Ethernet frame counters and received exact application bytes. ARP/UDP and negative tests remained green. No application inner packet format or iPhone code changed.
+- Blockers: One TCP byte round trip does not establish FIN/half-close, retiming, congestion, IPv6/ND, arbitrary original destinations, physical ingress, phone internet or coexistence. No install/release path.
+- Next: Repeat from a clean exact archive; use the corrected handoff and leave system routing disabled. Reverting this commit removes the added TCP experiment only.
+
+## 2026-12-20 · R1.1 · Ethernet integration · feature/native-ethernet · blocked
+- Work: Record the corrected Mac-local-only code and verification, preserve the earlier hypothesis only as historical evidence, and close the release gate without altering the Mac's networking.
+- Evidence: All three actual Apple products passed unsigned Xcode destinations and bundle audits at the exact shipping source 03d1a40; 8feaa07 changed only isolated test harnesses and Markdown. Mac-local fixed IPv4 TCP and UDP exact-byte tests, 86 local DNS checks and other synthetic acceptance/coexistence checks passed. Topspot/iOS, WidgetKit, legacy relay/transport, project, provisioning and vendor paths are unchanged against the public baseline.
+- Blockers: No documented supported Mac Ethernet ingress for local translation plus a remote socket relay; installed bundle lacks effective deployment capability. Generic original destinations, IPv6/ND, ordinary system DNS/browsing, physical underlay/cellular and rollback remain unproved. No owner device action occurred.
+- Next: Obtain explicit confirmation of supported Mac ingress and effective signed authorization before any live trial; qualify the remaining local stack gaps. If both become available, seek separate approval and run one controlled host-route test with independent observation and rollback. Keep the new public branch unmerged and the ordinary apps relay-only.

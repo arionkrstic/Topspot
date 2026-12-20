@@ -1,0 +1,5 @@
+module OfflineEthernetFixture {
+    header "fixture.h"
+    header "tcp_fixture.h"
+    export *
+}

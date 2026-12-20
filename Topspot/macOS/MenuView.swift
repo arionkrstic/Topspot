@@ -20,8 +20,8 @@ struct MenuView: View {
 
     var body: some View {
         let presentation = StatusPresentation(client.status)
-        let route = NativeMenuPresentation(phase: routing.phase, session: client.status,
-                                          proxyReady: client.proxyIsUsable, cleanupUnverified: routing.cleanupUnverified,
+        let route = NativeMenuPresentation(profile: RouteTrial.profile, phase: routing.phase, session: client.status,
+                                          proxyReady: client.menuRelayReady, cleanupUnverified: routing.cleanupUnverified,
                                           awaitingRecheck: routing.canRecheckInternet)
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
@@ -29,23 +29,31 @@ struct MenuView: View {
                 Label(route.title, systemImage: route.icon).font(.headline)
                     .accessibilityElement(children: .combine)
                 if let relay = route.relay { Text(relay).font(.subheadline) }
-                if routing.phase != .disconnected || routing.cleanupUnverified {
+                if (RouteTrial.profile == .legacyHelperComparison && routing.phase != .disconnected) || routing.cleanupUnverified {
                     Text(routing.detail).font(.footnote).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if presentation.tone == .problem {
-                    Text([presentation.title, presentation.detail].compactMap { $0 }.joined(separator: ". "))
-                        .font(.footnote)
+                    if presentation.title == route.title {
+                        if let detail = presentation.detail { Text(detail).font(.footnote) }
+                    } else {
+                        Text([presentation.title, presentation.detail].compactMap { $0 }.joined(separator: ". "))
+                            .font(.footnote)
+                    }
                 }
             }
 
-            if let mismatch = StatusPresentation.transportMismatch(requested: client.mode, observed: client.status) {
+            if route.relay != nil,
+               let mismatch = StatusPresentation.transportMismatch(requested: client.mode, observed: client.status) {
                 Text(mismatch).font(.caption)
             }
             if route.relay != nil { TrafficView(traffic: client.traffic) }
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Internet access", value: route.internet)
                 LabeledContent("Mac networking", value: route.networking)
+                // A public HTTPS canary, an installed resolver, or a ready relay does not
+                // prove an ordinary application used the expected system DNS path.
+                LabeledContent("System DNS", value: "Not independently verified")
                 // Preserving a route plan is not a successful private Tailscale transaction.
                 LabeledContent("Tailscale", value: "Not tested")
             }.font(.callout)
@@ -76,7 +84,7 @@ struct MenuView: View {
                     }
                 }
                 if route.mayStart {
-                    Text("Connect routes this Mac through your iPhone. To verify the route, Topspot checks Apple’s connectivity page or example.org.")
+                    Text(RouteTrial.profile.connectHelp)
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Connect") { client.connect() }.keyboardShortcut(.defaultAction)
@@ -89,7 +97,7 @@ struct MenuView: View {
             if route.needsApproval || routing.cleanupUnverified {
                 Button("Open System Settings") { routing.openSettings() }
             }
-            if routing.canRecheckInternet && !routing.cleanupUnverified {
+            if RouteTrial.profile == .legacyHelperComparison && routing.canRecheckInternet && !routing.cleanupUnverified {
                 Button("Check Internet again") { routing.retry() }
             }
             if route.mayRetry {
@@ -107,22 +115,24 @@ struct MenuView: View {
                         Button("Pair another iPhone…") { client.startPairing() }
                             .disabled(!route.mayStart || client.pairingMode)
                     }
-                    if routing.phase == .disconnected && !routing.detail.isEmpty && !routing.cleanupUnverified {
+                    if RouteTrial.profile == .legacyHelperComparison && routing.phase == .disconnected && !routing.detail.isEmpty && !routing.cleanupUnverified {
                         Text(routing.detail).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Phone relay: " + (route.relay == nil ? presentation.title : "Ready"))
+                    Text(route.relay == nil ? "Phone relay: Not ready" : "Phone relay: Ready")
                         .font(.caption).foregroundStyle(.secondary)
-                    if presentation.relayLinkReady && !client.proxyIsUsable {
+                    if presentation.relayLinkReady && !client.menuRelayReady {
                         Text(proxyDetail).font(.caption).foregroundStyle(.secondary)
                         if client.proxyAvailability.canRetry { Button("Retry local relay") { client.retryLocalProxy() } }
                     }
-                    Button("Remove networking helper…") { confirmRemoval = true }
-                        .disabled(!route.mayStart)
-                        .confirmationDialog("Remove the Topspot networking helper from this Mac?",
-                                            isPresented: $confirmRemoval, titleVisibility: .visible) {
-                            Button("Remove helper", role: .destructive) { routing.remove() }
-                            Button("Cancel", role: .cancel) {}
-                        }
+                    if RouteTrial.profile == .legacyHelperComparison {
+                        Button("Remove legacy networking helper…") { confirmRemoval = true }
+                            .disabled(!route.mayStart)
+                            .confirmationDialog("Remove the Topspot networking helper from this Mac?",
+                                                isPresented: $confirmRemoval, titleVisibility: .visible) {
+                                Button("Remove helper", role: .destructive) { routing.remove() }
+                                Button("Cancel", role: .cancel) {}
+                            }
+                    }
                     modeControls
                     pairedDevices
                     advancedTools
@@ -212,7 +222,8 @@ struct MenuView: View {
         case .portInUse: return "Port \(LocalProxy.defaultPort) is in use. Close the other listener, then retry."
         case .unavailable: return "Apps cannot use the local proxy. Retry its listener."
         case .starting: return "Opening the loopback port for apps."
-        case .stopped, .ready: return "Waiting for the local proxy."
+        case .stopped: return "Waiting for the local proxy."
+        case .ready: return "The local port is open. Waiting for a usable iPhone data link."
         }
     }
 

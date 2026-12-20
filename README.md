@@ -116,7 +116,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ### R1 · System routing and safety
 
-**Do not set a persistent Wi-Fi SOCKS proxy.** Native system routing is the goal of Connect on a supported build. The current sandboxed build remains relay-only because macOS does not allow it to register this unsandboxed helper. It requires an authenticated relay, standard macOS helper approval, owned temporary routes and restoration on Disconnect. The old timed trial is historical; actual routed browsing and rollback must be checked separately. See [routing design and acceptance](docs/ROUTING.md).
+**The [Ethernet candidate](docs/ETHERNET-CANDIDATE.md) is not an active system connection.** The default build provides a relay; do not set a persistent Wi-Fi SOCKS proxy. The older manual helper is a separate comparison. Native system routing is the goal of Connect on a supported build. The current sandboxed build remains relay-only because macOS does not allow it to register this unsandboxed helper. It requires an authenticated relay, standard macOS helper approval, owned temporary routes and restoration on Disconnect. The old timed trial is historical; actual routed browsing and rollback must be checked separately. See [routing design and acceptance](docs/ROUTING.md).
 
 - [ ] **R1.1** Review helper privileges; exclude discovery and relay traffic. Verify DNS, IPv4, IPv6, QUIC, captive networks, VPN conflicts and fail-closed choice.
 - [ ] **R1.2** Exercise crash, sleep, wake, stale routes and user changes. Restore only owned state. Test separate closed-lid opt-in, warning, battery and thermal release.
@@ -142,6 +142,19 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+- 2026-12-20 · R1.1 — [Read the corrected Mac-local Ethernet handoff](evidence/MAC-LOCAL-ETHERNET-HANDOFF.md): real unsigned Mac and iPhone builds, fixed IPv4 TCP/UDP and DNS fixtures, unchanged iPhone protocol, no deployable Ethernet service.
+- 2026-12-20 · R1.1 — Add a complete controlled IPv4 TCP handshake and byte round trip through existing SOCKS CONNECT, still entirely offline and without a new iPhone protocol.
+- 2026-12-20 · R1.1 — In the offline lwIP fixture, the Mac answers ARP and turns one IPv4 UDP payload into a stock SOCKS datagram; the exact return becomes a local Ethernet frame. No phone changes.
+- 2026-12-20 · R1.1 — Test Mac-local UDP/TCP DNS policy with owned sockets, and make relay readiness wait for the correct current link attachment. No routing or system DNS change.
+- 2026-12-20 · R1.1 — Rebuild the unsigned Ethernet API probe for the Mac-local design and explicitly refuse activation before any settings are applied.
+- 2026-12-20 · R1.1 — Update the attended checklist to require Mac-only frame and socket-flow attribution, protected DNS scopes and independently verified teardown.
+- 2026-12-20 · R1.1 — Correct Ethernet scope: link, TCP/IP and DNS work stay on the Mac. The iPhone still gets its existing SOCKS flows only. Retire the remote-frame experiment; keep unsupported ingress disabled.
+- 2026-12-20 · R1.1 — [Read the candidate build report](evidence/ETHERNET-BUILD-REPORT.md): normal Mac, iPhone Simulator and iPhoneOS products compiled unsigned and passed bundle checks. This is not working system-wide Ethernet.
+- 2026-12-20 · R1.1 — Historical, superseded: a bounded synthetic two-mux frame experiment succeeded; the stock iPhone rejected its unnegotiated channel. No physical or internet result, and the experiment is not part of the corrected design.
+- 2026-12-20 · R1.1 — Add an explicitly selected, lease-bound wire DNS-over-HTTPS candidate and reject unknown split DNS or unverified proxy paths; existing system DNS is unchanged.
+- 2026-12-20 · R1.1 — Compile an isolated native Ethernet provider, validate synthetic frames and redacted topology comparisons, and document why live routing remains gated.
+- 2026-12-20 · R1.1 — Separate relay readiness from ordinary internet in the menu, and test owned-session evidence, stop and recovery before a candidate can claim Ethernet.
+- 2026-12-20 · R1.1 — Open isolated Ethernet feasibility work; the shipping app is still relay-only and no system networking has been changed.
 
 - 2026-12-20 · W1.2 — Add backward-compatible peer-loss signaling and exact-byte handoff regressions.
 

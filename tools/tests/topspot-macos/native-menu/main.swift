@@ -20,7 +20,7 @@ for phase in phases {
         }
         for listener in [false, true] {
             for restoring in [false, true] {
-                let p = NativeMenuPresentation(phase: phase, session: session, proxyReady: listener,
+                let p = NativeMenuPresentation(profile: .legacyHelperComparison, phase: phase, session: session, proxyReady: listener,
                                                cleanupUnverified: restoring)
                 let expected = phase == .connected && hasData && listener && !restoring
                 precondition((p.internet == "Verified") == expected && p.verified == expected)
@@ -36,6 +36,79 @@ for phase in phases {
         }
     }
 }
+
+// The ordinary host never takes credit for another service, even if its status
+// observer is replayed with a comparison build’s stale .connected notification.
+var isolated = 0
+for phase in phases {
+    for phone in sessions {
+        for ready in [false, true] {
+            for pending in [false, true] {
+                let view = NativeMenuPresentation(profile: .relayOnly, phase: phase, session: phone,
+                                                  proxyReady: ready, cleanupUnverified: pending, awaitingRecheck: true)
+                precondition(!view.verified && view.internet == "Not verified" && !view.needsApproval && !view.mayRetry)
+                precondition(view.networking == (pending ? "Restoration not confirmed" : "Not managed by Topspot"))
+                precondition(view.mayStart == (phase == .disconnected && !pending))
+                precondition(view.icon != proofIcon)
+                if phone == .online(.peerWiFi) && !pending {
+                    precondition(view.title == (ready ? "iPhone relay ready" : "Preparing the iPhone relay"))
+                }
+                isolated += 1
+            }
+        }
+    }
+}
+var attachmentChecks = 0
+let links: [TransportKind?] = [nil, .bluetooth, .peerWiFi, .usb]
+for phone in sessions {
+    for attached in links {
+        for listening in [true, false] {
+            for attachedMuxReady in [true, false] {
+                let matches: Bool
+                switch phone {
+                case .online(let p), .controlRecovering(.some(let p), _): matches = .some(p) == attached
+                default: matches = false
+                }
+                precondition(MacRelayEvidence.usable(session: phone, attached: attached, listenerReady: listening, muxReady: attachedMuxReady)
+                             == (matches && listening && attachedMuxReady))
+                attachmentChecks += 1
+            }
+        }
+    }
+}
+// A Mux callback reports local stream attachment, not remote egress. An old
+// completion (including same-kind replacement) must never restore readiness.
+var receiptCases = 0
+for firstLink in [TransportKind.bluetooth, .peerWiFi, .usb] {
+    for nextLink in [TransportKind.bluetooth, .peerWiFi, .usb] {
+        var owner = MacRelayAttachment()
+        let original = owner.begin(firstLink)
+        precondition(owner.isPending && owner.attached == nil)
+        precondition(owner.confirm(original) && owner.attached == firstLink && !owner.isPending)
+        let switchStarted = owner.begin(nextLink)
+        precondition(!owner.confirm(original) && owner.isPending && owner.attached == nil)
+        if firstLink != nextLink {
+            owner.invalidate(firstLink)
+            precondition(owner.expects(switchStarted))
+        }
+        owner.invalidate(nextLink)
+        precondition(!owner.confirm(switchStarted) && !owner.isPending && owner.attached == nil)
+        let replacement = owner.begin(nextLink)
+        precondition(!owner.confirm(switchStarted) && owner.expects(replacement))
+        precondition(owner.confirm(replacement) && owner.attached == nextLink)
+        let present = NativeMenuPresentation(profile: .relayOnly, phase: .connected, session: .online(nextLink),
+            proxyReady: MacRelayEvidence.usable(session: .online(nextLink), attached: owner.attached,
+                                               listenerReady: true, muxReady: true), cleanupUnverified: false)
+        precondition(present.relay == StatusPresentation.name(nextLink) && !present.verified)
+        owner.invalidate()
+        precondition(!owner.confirm(replacement) && owner.attached == nil)
+        receiptCases += 1
+    }
+}
+print("Local attachment receipt: \(receiptCases) first/next transport pairs; same-kind and stale callbacks cannot re-badge.")
+precondition(MacConnectProfile.relayOnly.connectHelp.contains("doesn’t change"))
+precondition(MacConnectProfile.legacyHelperComparison.connectHelp.contains("Legacy helper comparison"))
+print("Relay-only: \(isolated) profile/phase combinations; \(attachmentChecks) session, listener and mux combinations. No hardware claim.")
 
 // Record a staged connection, with repeated notifications, failures and repairs.
 // Assert machine-readable redaction by validating keys and whitelist values on *every* row.
@@ -97,6 +170,15 @@ final class InertIO: NativeRouteEffects {
     func after(_ seconds: Double, _ body: @escaping () -> Void) { delays.append((seconds, body)) }
     func invalidate() { ended += 1 }
 }
+// Ordinary startup may request an app relay, but not start the helper even if
+// a local listener, all three underlays, and a stale approval exist elsewhere.
+let ordinary = NativeRouteSession(enabled: false) { preconditionFailure("ordinary build requested a network settings owner") }
+ordinary.connect()
+ordinary.update(.ready); ordinary.retry()
+ordinary.update(.switchingPath); ordinary.update(.ready)
+ordinary.suspend(); ordinary.wake(); ordinary.retry(); ordinary.disconnect()
+precondition(ordinary.phase == .disconnected && !ordinary.cleanupUnverified && !ordinary.canRecheckInternet)
+
 var attempts = [InertIO]()
 let machine = NativeRouteSession(enabled: true) {
     let stub = InertIO(); attempts.append(stub); return stub
@@ -104,7 +186,7 @@ let machine = NativeRouteSession(enabled: true) {
 var radio: SessionStatus = .connectingControl
 var listener = false
 func screen() -> NativeMenuPresentation {
-    NativeMenuPresentation(phase: machine.phase, session: radio, proxyReady: listener, cleanupUnverified: machine.cleanupUnverified)
+    NativeMenuPresentation(profile: .legacyHelperComparison, phase: machine.phase, session: radio, proxyReady: listener, cleanupUnverified: machine.cleanupUnverified)
 }
 machine.connect(); precondition(!screen().verified && screen().title == "Connecting to iPhone")
 machine.update(.awaitingData); radio = .controlConnected; precondition(!screen().verified)
@@ -128,12 +210,23 @@ let third = attempts[2]
 third.greeting?(.success(())); third.registration?(.installed); third.interface?("utun42")
 second.verification?(.success(())); precondition(!screen().verified)
 third.verification?(.success(())); precondition(screen().verified && screen().relay == "peer-to-peer Wi-Fi")
-radio = .online(.bluetooth); precondition(screen().relay == "Bluetooth")
-radio = .online(.usb); precondition(screen().relay == "USB")
+let wifiVerification = third.verification
+for next in [TransportKind.bluetooth, .usb] {
+    listener = false; machine.update(.switchingPath)
+    precondition(!screen().verified && screen().relay == nil && screen().icon != proofIcon)
+    radio = .online(next)
+    precondition(!screen().verified)
+    listener = true; machine.update(.ready)
+    precondition(screen().relay == StatusPresentation.name(next) && !screen().verified && machine.canRecheckInternet)
+    machine.retry(); wifiVerification?(.success(()))
+    precondition(!screen().verified)
+    third.verification?(.success(()))
+    precondition(screen().verified)
+}
 let originalVerification = third.verification
-let expire = third.delays.first { $0.0 == 300 }!
+let expire = third.delays.last { $0.0 == 300 }!
 expire.1()
-let expired = NativeMenuPresentation(phase: machine.phase, session: radio, proxyReady: listener,
+let expired = NativeMenuPresentation(profile: .legacyHelperComparison, phase: machine.phase, session: radio, proxyReady: listener,
                                      cleanupUnverified: machine.cleanupUnverified, awaitingRecheck: true)
 precondition(!expired.verified && expired.internet == "Check expired" && expired.icon == "clock")
 machine.retry()

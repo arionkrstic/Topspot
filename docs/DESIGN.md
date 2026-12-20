@@ -199,3 +199,7 @@ If the iPhone reports a new BLE control connection while the machine still count
 ## D32 · Bounded routing experiment · 2026-12-19
 
 Owner authorized development only. Separate relay readiness from OS routing. Never write service proxy preferences. The opt-in test uses exclusively temporary resources and a single process lease instead of rolling back persistent settings. No fail-closed or reject routes. No helper activation, live network mutation or longer rollout without review and consent. See ROUTING.md.
+
+## D34 · Evaluate native virtual Ethernet before displacing the relay · 2026-12-20
+
+[Ethernet decision, data paths and acceptance](ETHERNET-CANDIDATE.md). Keep all translating on Mac and use the existing authenticated socket relay on iPhone. Do not claim or alter default networking without documented supported Mac ingress, authorized signing, Mac-local translation and owned restoration proof. Keep the older D33 helper comparison explicit. A flow proxy or IP tunnel is not marketed as Ethernet.

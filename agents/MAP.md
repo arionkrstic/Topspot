@@ -2,6 +2,7 @@
 
 | Location | Responsibility |
 |---|---|
+| [Ethernet architecture](../docs/ETHERNET-CANDIDATE.md), `Spikes/EthernetCandidate` and `Spikes/EthernetProvider` | Isolated native Ethernet provider, single-owner decision gate, controlled frame contract and evidence checks; not shipping routes. |
 | `Topspot/RoutingHelper`, `Topspot/RoutingIPC`, `Topspot/macOS/RouteTrial.swift` | Native Mac routing, narrow IPC and Connect lifecycle (D33); legacy timed trial is historical. `swift test --package-path Packages/TopspotCore --filter RoutingSafetyTests` tests policy, not Darwin cleanup. |
 | [Homepage](../README.md) · [Plan](../ROADMAP.md) | Live states, checks and history · dependencies and stop rules. |
 | [Board](BOARD.md) · [Rules](../AGENTS.md) · [Work log](WORKLOG.md) · [Claude entry point](../CLAUDE.md) | Ownership, permissions and handoff; append-only handoffs; required reading for coding agents. This page indexes paths. |

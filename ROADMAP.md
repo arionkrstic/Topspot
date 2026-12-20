@@ -36,6 +36,8 @@ Validate the session layer against simulated links first. Implement real BLE for
 
 **Deliver:** repeatable fake-clock and fault tests, ordered-stream proofs, bounded memory observations, expired-datagram counts, handoff interruptions and failed migration rollback.
 
+**R1 update:** The [corrected build and test handoff](evidence/MAC-LOCAL-ETHERNET-HANDOFF.md) records offline fixed-destination TCP/UDP and ordinary Apple builds, not deployed Ethernet. The [Mac-local Ethernet decision](docs/ETHERNET-CANDIDATE.md) supersedes the earlier remote-frame design. The iPhone stays a stock socket relay. Require documented supported Mac ingress, effective signing, and Mac-local Ethernet-to-stock-SOCKS translation before requesting a physical network test. Until then, only independent sender/relay/resolver and offline boundary checks run.
+
 ## 5 · Daily use — W1 + S1 → R1; T1 + P1 + verified modes → I1; all advertised paths → Q1
 
 Move from per-app proof to reversible Mac routing. Test privilege denial, partial install and cleanup before automatic reconnect. Keep transport selection independent from closed-lid power consent. Drive every UI surface from observed session state. Finish the security review before wider use.
