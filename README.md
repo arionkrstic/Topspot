@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · B2.1 — Rate-limit repeated idle demotion attempts that fail after acceptance.
+
 - 2026-12-19 · W1.2 — Reject late peer readiness against the current candidate and setup deadlines.
 
 - 2026-12-19 · R1.1 — Require fresh relay proof before helper registration and enforce a shared hard trial ceiling; default stays off.

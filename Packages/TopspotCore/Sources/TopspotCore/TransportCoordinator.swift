@@ -18,7 +18,8 @@ import Foundation
 ///   data path fails or misses its setup deadline (D1.5) before it becomes ready, is a failed
 ///   promotion and backs off in the policy. A working path that fails is a link failure the
 ///   machine handles at once; it is not a failed promotion.
-/// - A demotion to BLE in Auto that the gateway rejects or never answers (D1.6) backs off here,
+/// - A demotion to BLE in Auto that is rejected, unanswered (D1.6), or accepted but fails
+///   or times out before readiness (D1.5) backs off here,
 ///   with the policy's promotion backoff bounds, until the active transport next changes. The
 ///   policy itself has no demotion backoff, so without this a lost decision would be followed by
 ///   a new demotion at the next sample, every proposal deadline, for as long as demand stays low.
@@ -50,7 +51,7 @@ public struct TransportCoordinator<Random: RandomSource> {
     public private(set) var activationCount = 0
     /// Peer Wi-Fi attempts in Auto that were rejected or failed before becoming ready.
     public private(set) var failedPromotionCount = 0
-    /// Demotions to BLE in Auto that the gateway rejected or never answered (D1.6).
+    /// Demotions to BLE in Auto that were rejected, unanswered or failed before readiness.
     public private(set) var failedDemotionCount = 0
     /// No demotion is forwarded before this time; `-infinity` when none failed since the active
     /// transport last changed, `infinity` once the backoff budget is spent.
@@ -194,9 +195,10 @@ public struct TransportCoordinator<Random: RandomSource> {
             && (machine.pendingProposal?.transport == .peerWiFi || machine.candidate == .peerWiFi)
     }
 
-    /// A demotion to BLE is being proposed in Auto while peer Wi-Fi carries data.
+    /// A demotion to BLE is being proposed or brought up in Auto while peer Wi-Fi carries data.
     private var demotionInProgress: Bool {
-        machine.mode == .auto && machine.active == .peerWiFi && machine.pendingProposal?.transport == .bluetooth
+        machine.mode == .auto && machine.active == .peerWiFi
+            && (machine.pendingProposal?.transport == .bluetooth || machine.candidate == .bluetooth)
     }
 
     private mutating func apply(_ event: SessionEvent, now: TimeInterval) -> [SessionEffect] {
@@ -207,15 +209,15 @@ public struct TransportCoordinator<Random: RandomSource> {
         let effects = machine.handle(event, now: now)
         // A candidate that missed its setup deadline, or a proposal that missed its answer
         // deadline (D1.6), ends on a tick, not on a failure event.
-        let timedOut = machine.dataSetupTimeouts != timeoutsBefore && machine.lastDataSetupTimeout == .peerWiFi
+        let timedOut = machine.dataSetupTimeouts != timeoutsBefore ? machine.lastDataSetupTimeout : nil
         let unanswered = machine.proposalTimeouts != unansweredBefore ? machine.lastProposalTimeout : nil
         if wasAttempting, !peerWiFiAttemptInProgress, machine.active != .peerWiFi,
-           Self.endsAttemptAsFailure(event) || timedOut || unanswered == .peerWiFi {
+           Self.endsAttemptAsFailure(event, for: .peerWiFi) || timedOut == .peerWiFi || unanswered == .peerWiFi {
             failedPromotionCount += 1
             policy.promotionFailed(at: now, random: &random)
         }
         if wasDemoting, !demotionInProgress, machine.active == .peerWiFi, machine.candidate == nil,
-           Self.endsAttemptAsFailure(event) || unanswered == .bluetooth {
+           Self.endsAttemptAsFailure(event, for: .bluetooth) || timedOut == .bluetooth || unanswered == .bluetooth {
             // D1.6: the next demotion waits for the backoff; once its budget is spent, demotions
             // wait until the active transport changes.
             failedDemotionCount += 1
@@ -226,11 +228,11 @@ public struct TransportCoordinator<Random: RandomSource> {
     }
 
     /// Control loss, a mode change or a disconnect also end an attempt, but say nothing
-    /// about whether peer Wi-Fi works, so they do not back off.
-    private static func endsAttemptAsFailure(_ event: SessionEvent) -> Bool {
+    /// about whether the proposed path works, so they do not back off.
+    private static func endsAttemptAsFailure(_ event: SessionEvent, for transport: TransportKind) -> Bool {
         switch event {
         case .received(.modeDecision(let decision)): return !decision.accepted
-        case .dataFailed(.peerWiFi): return true
+        case .dataFailed(let kind): return kind == transport
         default: return false
         }
     }

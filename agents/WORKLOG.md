@@ -833,3 +833,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: 28 scoped Linux candidate and path tests passed after a reproduced late-ready ordering failure.
 - Blockers: Apple event ordering and actual peer traffic remain untested.
 - Next: Compare a timely versus delayed ready in an attended transport recovery trial. Revert this commit to roll back.
+
+## 2026-12-19 · B2.1 · BLE policy · feature/topspot-overnight-reliability · active
+- Work: Rate-limit repeated idle demotion attempts that fail after acceptance.
+- Evidence: Two new tests failed on the original retry and all 56 scoped scheduler or deadline tests now pass.
+- Blockers: No real BLE transport or contention evidence; the alternative initial preference remains unshipped.
+- Next: Verify recovery after repeated failures with a controlled transfer. Revert this commit to roll back.
