@@ -108,6 +108,19 @@ func wire(_ kind: TransportKind, for phone: Phone = phone) -> (RecordByteStream,
     return (client, gateway)
 }
 
+func rebind(_ kind: TransportKind, _ next: (RecordByteStream, RecordByteStream), phone: Phone, mac: Mux) {
+    phone.install(kind, next.1) { positions in
+        guard let states = try? ResumeRecord.decode(positions) else {
+            require(false, "gateway did not send a real positions record"); return
+        }
+        mac.resume(on: next.0, peerStreams: states.map(\.muxState)) { states in
+            let answer = try! ResumeRecord.encode(states.map(StreamPosition.init))
+            DispatchQueue.main.async { phone.bytes(answer, on: kind) }
+        }
+    }
+}
+
+// FIXTURE SCENARIOS
 let first = wire(.peerWiFi)
 phone.install(.peerWiFi, first.1) { _ in require(false, "fresh stream sent resume positions") }
 mac = Mux(transport: first.0, isOpener: true, queue: macQueue, sessionID: phone.mux!.sessionID, resumable: true)
@@ -142,15 +155,7 @@ awaitUntil("both ends actually suspended", { phone.mux?.isSuspended == true && m
 application.send(suffix, isComplete: true) { require($0 == nil, "queued data not accepted") }
 macQueue.sync {}
 let next = wire(.bluetooth)
-phone.install(.bluetooth, next.1) { positions in
-    guard let states = try? ResumeRecord.decode(positions) else {
-        require(false, "gateway did not send a real positions record"); return
-    }
-    mac.resume(on: next.0, peerStreams: states.map(\.muxState)) { states in
-        let answer = try! ResumeRecord.encode(states.map(StreamPosition.init))
-        DispatchQueue.main.async { phone.bytes(answer, on: .bluetooth) }
-    }
-}
+rebind(.bluetooth, next, phone: phone, mac: mac)
 awaitUntil("handoff did not deliver exact EOF", { receipt.state.1 })
 let result = receipt.state
 require(!result.2 && result.0 == prefix + inGrace + suffix, "handoff lost or duplicated bytes")
@@ -223,3 +228,55 @@ awaitUntil("production handshake watchdog did not release stalled session", { ex
 require(expired.state.0.isEmpty && parser.prefixes.count == 2, "expired greeting reported progress")
 gc.close(); greetingPhone.stop()
 print("PASS: production SOCKS registration and greeting: fragmented/coalesced, method refusal, short EOF and watchdog cleanup; no CONNECT/egress")
+
+// Stage-specific normal radio churn: move the stream after the production parser's
+// first byte read, not before OPEN or after the greeting has already been answered.
+final class ReadMarker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var bytes: Int { lock.withLock { count } }
+    func add(_ n: Int) { lock.withLock { count += n } }
+}
+final class Marked: ByteStream, @unchecked Sendable {
+    let base: ByteStream, marker: ReadMarker
+    init(_ base: ByteStream, _ marker: ReadMarker) { self.base = base; self.marker = marker }
+    var onTerminated: (@Sendable (Error?) -> Void)? {
+        get { base.onTerminated }
+        set { base.onTerminated = newValue }
+    }
+    func cancel() { base.cancel() }
+    func receive(maximumLength: Int, completion: @escaping @Sendable (Data?, Bool, Error?) -> Void) {
+        base.receive(maximumLength: maximumLength) { [marker] data, eof, error in
+            if let data { marker.add(data.count) }; completion(data, eof, error)
+        }
+    }
+    func send(_ bytes: Data?, isComplete: Bool, completion: @escaping @Sendable (Error?) -> Void) {
+        base.send(bytes, isComplete: isComplete, completion: completion)
+    }
+}
+let cutoverPhone = Phone(), cutoverServer = SOCKS5Server(handshakeTimeout: 5), marker = ReadMarker()
+cutoverPhone.socks.perform = { cutoverServer.accept(Marked($0, marker)) }
+let before = wire(.peerWiFi, for: cutoverPhone)
+cutoverPhone.install(.peerWiFi, before.1) { _ in require(false, "expected a fresh session") }
+let cutoverClient = Mux(transport: before.0, isOpener: true, queue: macQueue,
+                        sessionID: cutoverPhone.mux!.sessionID, resumable: true)
+cutoverClient.start()
+let midway = cutoverClient.open(port: MuxSession.socksPort), greeting = Receipt()
+greeting.scan(midway)
+midway.send(Data([5]), isComplete: false) { require($0 == nil, "initial greeting byte not accepted") }
+awaitUntil("gateway parser did not read first byte", { marker.bytes == 1 })
+require(greeting.state.0.isEmpty, "greeting answered before methods were offered")
+cutoverPhone.drop(.peerWiFi); before.0.terminate(DataLinkClosed())
+awaitUntil("greeting test did not reach two suspended muxes", { cutoverClient.isSuspended && cutoverPhone.mux?.isSuspended == true })
+midway.send(Data([1, 0]) + tail, isComplete: false) { require($0 == nil, "remaining greeting not accepted") }
+macQueue.sync {}
+let after = wire(.bluetooth, for: cutoverPhone)
+rebind(.bluetooth, after, phone: cutoverPhone, mac: cutoverClient)
+awaitUntil("partial greeting did not complete across handoff", { greeting.state.0.count >= 2 && !cutoverServer.prefixes.isEmpty })
+require(greeting.state.0 == Data([5, 0]) && !greeting.state.2 && cutoverServer.prefixes == [tail]
+        && marker.bytes == 5 && cutoverPhone.socks.admissions == 1 && cutoverServer.activeSessions == 1,
+        "greeting was lost, duplicated or a second handler answered")
+midway.cancel()
+awaitUntil("handed-off SOCKS session not released", { cutoverServer.activeSessions == 0 })
+cutoverClient.close(); cutoverPhone.stop()
+print("PASS: active SOCKS parser consumed exactly one byte before link loss; 05 00 and intact next bytes after resume without a second handler")

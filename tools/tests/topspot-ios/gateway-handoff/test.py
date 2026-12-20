@@ -8,18 +8,33 @@ import tempfile
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-root = here.parents[3]
-legacy = root / "Packages/PassthroughCore/Sources/PassthroughCore"
-core = root / "Packages/TopspotCore/Sources/TopspotCore"
-ios = (root / "Topspot/iOS/GatewayController.swift").read_text()
+DEFAULT_REPOSITORY = here.parents[3]
 
 
 def between(s, start, end):
     return s[s.index(start):s.index(end, s.index(start))]
 
 
-with tempfile.TemporaryDirectory(prefix="topspot-handoff-") as tmp:
-    work = Path(tmp)
+def preamble(main):
+    """Reusable phone, real admission, bounded receipt and paired-wire helpers (no scenario)."""
+    helper, marker, _ = main.partition("// FIXTURE SCENARIOS")
+    if not marker:
+        raise ValueError("gateway fixture missing scenario boundary")
+    return helper
+
+
+def build(work, *, main_transform=None, extra_sources=(), repository=None):
+    """Compile the same source into an isolated directory; return the executable, don't run it.
+
+    A cross-fixture supplies main_transform(assembled_main) and optional additional Swift
+    files. It can use preamble(assembled_main) for the exact gateway, without copied code.
+    The caller owns its temporary directory and must give each concurrent build its own.
+    """
+    work = Path(work)
+    root = DEFAULT_REPOSITORY if repository is None else Path(repository)
+    legacy = root / "Packages/PassthroughCore/Sources/PassthroughCore"
+    core = root / "Packages/TopspotCore/Sources/TopspotCore"
+    ios = (root / "Topspot/iOS/GatewayController.swift").read_text()
     # Use exact portable source, removing only unavailable module imports and Apple-only adapters.
     byte = (legacy / "ByteStream.swift").read_text()
     data = (root / "Topspot/Shared/RecordByteStream.swift").read_text()
@@ -40,12 +55,19 @@ with tempfile.TemporaryDirectory(prefix="topspot-handoff-") as tmp:
                  between(socks, "    public var activeSessions:", "    fileprivate func authenticate"))
         .replace("// PRODUCTION START, READ, WRITE AND GREETING", production_greeting))
     # The production controller uses its own mux queue in these methods.
-    (work / "main.swift").write_text((here / "Fixture.swift").read_text()
+    main = ((here / "Fixture.swift").read_text()
         .replace("// PRODUCTION MUX METHODS", between(ios, "    private func startMux(", "    private func close("))
         .replace("// PRODUCTION DELIVER", between(ios, "    private func deliver(", "    /// A data link failed")))
+    (work / "main.swift").write_text(main if main_transform is None else main_transform(main))
     exe = work / "check"
     subprocess.run(["swiftc", "-swift-version", "5", "-module-cache-path", str(work / "cache"),
                     str(core / "ResumeRecord.swift"), str(legacy / "Mux.swift"),
-                    str(work / "Adapter.swift"), str(work / "Greeting.swift"), str(work / "main.swift"), "-o", str(exe)],
+                    str(work / "Adapter.swift"), str(work / "Greeting.swift"), str(work / "main.swift"),
+                    *map(str, extra_sources), "-o", str(exe)],
                    check=True, timeout=120)
-    subprocess.run([str(exe)], check=True, timeout=15)
+    return exe
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="topspot-handoff-") as tmp:
+        subprocess.run([str(build(Path(tmp)))], check=True, timeout=15)

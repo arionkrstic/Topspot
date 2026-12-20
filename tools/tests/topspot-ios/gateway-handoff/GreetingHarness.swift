@@ -9,7 +9,10 @@ enum PassthroughProtocol { static let identifier = "fixture" }
 
 final class SOCKS5Server: @unchecked Sendable {
     struct Configuration { let maxSessions: Int; let handshakeTimeout: TimeInterval }
-    let configuration = Configuration(maxSessions: 4, handshakeTimeout: 0.5)
+    let configuration: Configuration
+    init(handshakeTimeout: TimeInterval = 0.5) {
+        configuration = Configuration(maxSessions: 4, handshakeTimeout: handshakeTimeout)
+    }
     let queue = DispatchQueue(label: "fixture.greeting.work", attributes: .concurrent)
     fileprivate let stateQueue = DispatchQueue(label: "fixture.greeting.state")
     fileprivate var isRunning = true

@@ -1007,3 +1007,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Fifteen Python smoke fixtures pass, including exact generic destination, no provisioning and app/widget SDK checks.
 - Blockers: Actual integrated Apple compile still waits for the Apple executor; fixture does not prove device run.
 - Next: Run python3 tools/apple-smoke.py --device-sdk from clean HEAD when a Mac reconnects.
+
+## 2026-12-19 · W1.1 · Gateway · feature/topspot-overnight-reliability · active
+- Work: Exercise the real SOCKS method negotiation through an interrupted partial greeting.
+- Evidence: Controlled interruption after one byte resumed the original handler, selected once and preserved following bytes. Shared source extraction can build a second local fixture.
+- Blockers: No CONNECT, RF, carrier, or actual OS path claim.
+- Next: Rerun the shared-source fixture and Apple local controlled path before paired W1; revert these fixture changes to roll back.
