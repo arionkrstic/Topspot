@@ -136,12 +136,20 @@ public struct PeerCandidates<ID: Hashable> {
         var retryAt: TimeInterval?
     }
 
+    private struct RetryMemory {
+        let attempts: Int
+        let retryAt: TimeInterval
+    }
+
     public let configuration: PeerCandidateConfiguration
     public let startedAt: TimeInterval
     public private(set) var attemptsMade = 0
     /// Failures recorded so far, for traces. No endpoint details.
     public private(set) var failureCounts: [PeerCandidateFailure: Int] = [:]
     private var entries: [ID: Entry] = [:]
+    // Dormant targets that were actually dialed, bounded by maximumAttempts.
+    // Withdrawal must not reset their backoff or occupy a live advertisement slot.
+    private var dormantRetries: [ID: RetryMemory] = [:]
     private var rejected: [ID] = []
     private var rejectedSet: Set<ID> = []
     private var nextOrder = 0
@@ -160,6 +168,7 @@ public struct PeerCandidates<ID: Hashable> {
     public mutating func discoveryFailed() {
         guard outcome == nil, !discoveryEnded else { return }
         discoveryEnded = true
+        dormantRetries.removeAll()
         entries = entries.filter { $0.value.inFlightSince != nil }
         for id in entries.keys { entries[id]?.advertised = false }
     }
@@ -197,7 +206,12 @@ public struct PeerCandidates<ID: Hashable> {
         }
         for (id, var entry) in entries where current[id] == nil {
             entry.advertised = false
-            entries[id] = entry.inFlightSince == nil ? nil : entry
+            if entry.inFlightSince == nil {
+                entries[id] = nil
+                rememberDormantRetry(entry)
+            } else {
+                entries[id] = entry
+            }
         }
         for id in arrival where !rejectedSet.contains(id) {
             let scope = current[id]!
@@ -206,7 +220,9 @@ public struct PeerCandidates<ID: Hashable> {
                 entry.scope = min(entry.scope, scope)
                 entries[id] = entry
             } else if entries.count < configuration.maximumTracked {
-                entries[id] = Entry(id: id, scope: scope, order: nextOrder)
+                let retry = dormantRetries.removeValue(forKey: id)
+                entries[id] = Entry(id: id, scope: scope, order: nextOrder,
+                                    attempts: retry?.attempts ?? 0, retryAt: retry?.retryAt)
                 nextOrder += 1
             }
         }
@@ -279,9 +295,18 @@ public struct PeerCandidates<ID: Hashable> {
         guard var entry = entries[id] else { return }
         failureCounts[failure, default: 0] += 1
         if failure.isPermanent || entry.attempts >= configuration.attemptsPerCandidate { return reject(id) }
-        // A retryable failure waits `retryDelay`; one no longer advertised is dropped.
         (entry.inFlightSince, entry.retryAt) = (nil, now + configuration.retryDelay)
-        entries[id] = entry.advertised ? entry : nil
+        if entry.advertised {
+            entries[id] = entry
+        } else {
+            entries[id] = nil
+            rememberDormantRetry(entry)
+        }
+    }
+
+    private mutating func rememberDormantRetry(_ entry: Entry) {
+        guard !discoveryEnded, let retryAt = entry.retryAt else { return }
+        dormantRetries[entry.id] = RetryMemory(attempts: entry.attempts, retryAt: retryAt)
     }
 
     private mutating func reject(_ id: ID) {

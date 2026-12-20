@@ -905,3 +905,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Three baseline adapter assertions failed and then passed after gating on current live stream and mux.
 - Blockers: A resume trace does not prove remote application bytes, egress, or a physical uninterrupted connection.
 - Next: Verify numbered controlled data across an approved foreground handoff; revert this fix to roll back.
+
+## 2026-12-19 · W1.2 · Peer Wi-Fi · feature/topspot-overnight-reliability · active
+- Work: Retain bounded retry history across peer discovery withdrawal and reappearance.
+- Evidence: 192 deterministic runs found four seeds exceeding per-target budget before the fix. All 32 scoped candidate tests and five callback replay cases passed after.
+- Blockers: No physical peer stability or discovery cause claimed.
+- Next: Start with one controlled matched HTTPS transfer before running the graded peer matrix; revert this patch to roll back.
