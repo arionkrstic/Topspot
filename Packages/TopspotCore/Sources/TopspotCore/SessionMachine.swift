@@ -216,6 +216,9 @@ public struct SessionMachine<Random: RandomSource> {
     public private(set) var localTransports: Set<TransportKind>
     public let configuration: SessionConfiguration
 
+    /// Changes only when an explicit Connect starts a new session; not on automatic
+    /// control/data recovery or a repeated Connect that the machine ignores.
+    private(set) var userSessionGeneration: UInt64 = 0
     public private(set) var target: PeerID?
     public private(set) var bluetooth: BluetoothAvailability = .unknown
     public private(set) var controlUp = false {
@@ -446,6 +449,7 @@ public struct SessionMachine<Random: RandomSource> {
         // recovery budget is spent, or the gateway stopped): then Connect starts it over.
         if target == peer, offline != .controlLost, offline != .gatewayStopped { return [] }
         var effects: [SessionEffect] = target == nil ? [] : stop()
+        userSessionGeneration &+= 1
         target = peer
         authFailed = false
         offline = nil

@@ -100,7 +100,14 @@ public struct TransportCoordinator<Random: RandomSource> {
             default: break
             }
         }
+        let oldSession = machine.userSessionGeneration
         let effects = apply(event, now: now)
+        if machine.userSessionGeneration != oldSession {
+            // Prior-peer failures or demand history say nothing about a new user session.
+            // Keep lifetime counters. Ordinary control reconnection never refreshes this budget.
+            policy = TransportPolicy(configuration: policy.configuration)
+            lastRecommendation = .stay
+        }
         if !machine.peerMessagesAccepted {
             meter.forgetControlMeasurements()
             probe.reset()

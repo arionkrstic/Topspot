@@ -989,3 +989,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Portable Activity fixtures passed the cold registry, timeout, late completion, protected current token and all mode/transport combinations.
 - Blockers: No strict-mode enforcement claim or Lock Screen integration pass.
 - Next: Verify no stuck refresh on Apple and do not present old-path traffic as the requested forced path; revert this patch to roll back.
+
+## 2026-12-19 · B2.1 · BLE policy · feature/topspot-overnight-reliability · active
+- Work: Reset spent promotion budget only when a genuinely new user session starts.
+- Evidence: Three fresh-session reproducers failed before and 106 targeted tests passed after; duplicate Connect, mode change and automatic reconnect preserve live-session backoff.
+- Blockers: No carrier, battery or actual handoff timing claim.
+- Next: Audit fresh Connect on the signed foreground pair after W1 success; revert this policy fix to roll back.
