@@ -59,6 +59,7 @@ final class RouteTrial: ObservableObject {
         (connection?.remoteObjectProxy as? RouteIPC)?.stop()
         connection?.invalidate(); connection = nil
     }
+    #if TOPSPOT_ROUTING_TRIAL
     func remove() {
         stop()
         let daemon = service
@@ -68,19 +69,12 @@ final class RouteTrial: ObservableObject {
         }
     }
     func start() {
-        #if TOPSPOT_ROUTING_TRIAL
         guard !running, ready, !conflict else { message = "Check relay and existing proxies first."; return }
-        do {
-            if service.status == .notRegistered { try service.register() }
-            guard service.status == .enabled else {
-                message = "Approve Topspot in Login Items, then retry."; return
-            }
-        } catch { message = "Helper registration failed. No routes added."; return }
         running = true; message = "Checking relay before routing…"
         let id = UUID(); token = id
         probe(id, preflight: true)
-        #endif
     }
+    #endif
     private func current(_ id: UUID) -> Bool { running && id == token }
     private func probe(_ id: UUID, preflight: Bool) {
         guard current(id) else { return }
@@ -90,6 +84,7 @@ final class RouteTrial: ObservableObject {
         if preflight {
             config.connectionProxyDictionary = ["SOCKSEnable":1, "SOCKSProxy":"127.0.0.1", "SOCKSPort":17890]
         } else { config.connectionProxyDictionary = [:] }
+        let probeStarted = ContinuousClock.now
         let metrics = TrialMetrics(preflight)
         let session = URLSession(configuration: config, delegate: metrics, delegateQueue: nil)
         let endpoint = URL(string: "https://example.org/")!
@@ -98,8 +93,27 @@ final class RouteTrial: ObservableObject {
                 data.map { String(decoding: $0, as: UTF8.self).contains("Example Domain") } == true
             DispatchQueue.main.async {
                 guard let self, self.current(id) else { return }
-                guard RoutingLease.permits(consent: self.running, ready: self.ready, healthy: ok, conflict: self.conflict)
+                guard RoutingLease.permits(consent: self.running, ready: self.ready, healthy: ok, conflict: self.conflict,
+                                           probeAge: probeStarted.duration(to: .now))
                 else { self.stop("Health check failed. Routing stopped."); return }
+                if preflight {
+                    #if TOPSPOT_ROUTING_TRIAL
+                    // Do not register a persistent Login Item until this session's
+                    // bounded, explicit relay preflight passed. Approval may require a retry.
+                    do {
+                        if self.service.status == .notRegistered { try self.service.register() }
+                        guard self.service.status == .enabled else {
+                            self.stop("Approve Topspot in Login Items, then retry."); return
+                        }
+                    } catch { self.stop("Helper registration failed. No routes added."); return }
+                    guard RoutingLease.permits(consent: self.current(id), ready: self.ready, healthy: ok,
+                                               conflict: self.conflict, probeAge: probeStarted.duration(to: .now)) else {
+                        self.stop("Relay check expired or network changed. Retry."); return
+                    }
+                    #else
+                    return
+                    #endif
+                }
                 self.request(id, first: preflight)
             }
         }

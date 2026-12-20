@@ -2,11 +2,17 @@ import Foundation
 
 /// Single use. Neither a delayed heartbeat nor a later session can revive a trial.
 public struct RoutingLease: Sendable {
+    /// The independent process watchdog is armed before any trial side effect.
+    public static let hardLimitSeconds: UInt32 = 60
     private var started: TimeInterval?
+    private var lastObservation: TimeInterval = 0
+    private var ended = false
     private var last: TimeInterval = 0
     public init() {}
-    public static func permits(consent: Bool, ready: Bool, healthy: Bool, conflict: Bool) -> Bool {
-        consent && ready && healthy && !conflict
+    public static func permits(consent: Bool, ready: Bool, healthy: Bool, conflict: Bool,
+                               probeAge: Duration = .zero) -> Bool {
+        // Include time spent waiting on the main queue and on ServiceManagement.
+        consent && ready && healthy && !conflict && probeAge >= .zero && probeAge < .seconds(6)
     }
     public static func accepts(preflight: Bool, proxy: Bool, local: String?, remote: String?, port: Int?) -> Bool {
         if preflight { return proxy && remote == "127.0.0.1" && port == 17890 }
@@ -14,11 +20,17 @@ public struct RoutingLease: Sendable {
     }
     public mutating func begin(at now: TimeInterval) -> Bool {
         guard started == nil, now.isFinite else { return false }
-        started = now; last = now; return true
+        started = now; last = now; lastObservation = now; return true
     }
-    public func expired(at now: TimeInterval) -> Bool {
-        guard let start = started, now.isFinite, now >= last else { return true }
-        return now - start >= 60 || now - last >= 12
+    public mutating func expired(at now: TimeInterval) -> Bool {
+        guard let start = started, !ended else { return true }
+        guard now.isFinite, now >= lastObservation,
+              now - start < TimeInterval(Self.hardLimitSeconds), now - last < 12 else {
+            ended = true
+            return true
+        }
+        lastObservation = now  // a poll observes time but never renews a lease
+        return false
     }
     public mutating func renew(at now: TimeInterval) -> Bool {
         guard !expired(at: now) else { return false }

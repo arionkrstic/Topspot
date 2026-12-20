@@ -7,7 +7,13 @@ final class Trial: NSObject, RouteIPC, NSXPCListenerDelegate {
     let queue = DispatchQueue(label: "Topspot.trial")
     private var owner: NSXPCConnection?
     private var lease = RoutingLease()
-    private var now: Double { ProcessInfo.processInfo.systemUptime }
+    // ContinuousClock includes time spent asleep. A delayed wake cannot renew
+    // an expired lease, even if no timer on the helper queue ran during sleep.
+    private let origin = ContinuousClock.now
+    private var now: TimeInterval {
+        let d = origin.duration(to: .now).components
+        return Double(d.seconds) + Double(d.attoseconds) * 1e-18
+    }
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection c: NSXPCConnection) -> Bool {
         guard let base = Bundle.main.object(forInfoDictionaryKey: "TopspotBase") as? String,
               let requirement = RouteIdentity.requirement(for: base + ".mac"),
@@ -53,7 +59,7 @@ final class Trial: NSObject, RouteIPC, NSXPCListenerDelegate {
 signal(SIGALRM, SIG_DFL)
 var signals = sigset_t(); sigemptyset(&signals); sigaddset(&signals, SIGALRM)
 pthread_sigmask(SIG_UNBLOCK, &signals, nil)
-alarm(65)
+alarm(RoutingLease.hardLimitSeconds)
 DispatchQueue.global().asyncAfter(deadline: .now() + 12) { if geteuid() == 0 { _exit(1) } }
 guard getuid() == 0, let service = Bundle.main.bundleIdentifier, service.hasSuffix(".routing") else { exit(1) }
 let delegate = Trial()

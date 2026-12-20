@@ -821,3 +821,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Swift Linux production-linked gateway seam and NotificationCenter fixtures passed; Apple sources parsed. The queued OPEN and old data defects reproduced in the fixtures.
 - Blockers: No device lock, lifecycle or physical greeting claim.
 - Next: Build the iPhone target and test the real greeting after a controlled reconnect. Revert this commit to roll back.
+
+## 2026-12-19 · R1.1 · Routing safety · feature/topspot-overnight-reliability · active
+- Work: Require fresh relay proof before helper registration and enforce a shared hard trial ceiling; default stays off.
+- Evidence: Scoped Linux lease tests and static disabled-build gates pass; Swift helper sources parse.
+- Blockers: Crash cleanup, signing, actual routes, DNS, UDP, and restoration remain unverified; activation prohibited.
+- Next: Verify the inert Apple build only, then design attended rollback checks. Revert this commit to roll back.
