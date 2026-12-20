@@ -887,3 +887,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Linux loopback regression showed two stale greeting bytes before the change and none after; resumed delivery and sixteen admission interleavings passed.
 - Blockers: No proof of the cause of the original incident; integrated Apple controlled path not run.
 - Next: Run the Mac SOCKS fixture with local controlled echo or HTTP; revert this commit to roll back.
+
+## 2026-12-19 · N1.1 · Apple packaging · feature/topspot-overnight-reliability · active
+- Work: Require the expected inert helper payload and session URL metadata in Apple product checks.
+- Evidence: Platform-independent product fixtures now reject missing helper and incorrect session registration. Static synthetic binaries are not run.
+- Blockers: Real integrated unsigned bundle, signatures, launch trust, and route cleanup are not verified.
+- Next: Run the read-only product checker on disposable macOS and iOS SDK builds; revert this commit to roll back.

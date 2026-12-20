@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from routing_bundle import RoutingBundleError, check_routing_bundle
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = {
@@ -110,10 +111,17 @@ def check_product(app, source, platform, *, ios_sdk="iPhoneSimulator"):
     check_app_permissions(info, source, platform)
     if platform == "macOS":
         check(info.get("LSUIElement") is True, "macOS: missing menu-bar app declaration")
+        try:
+            check_routing_bundle(app, source.parent)
+        except RoutingBundleError as exc:
+            raise CheckFailed("macOS: " + str(exc)) from exc
         return
     check(info.get("NSSupportsLiveActivities") is True and
           info.get("UIBackgroundModes") == ["bluetooth-peripheral"],
           "iOS: unexpected activity/background declarations")
+    check(info.get("CFBundleURLTypes") == [{
+        "CFBundleURLName": info["PassthroughID"] + ".session", "CFBundleURLSchemes": ["topspot"]
+    }], "iOS: unexpected Topspot session URL registration")
     plugins = sorted((app / "PlugIns").glob("*.appex"))
     check(len(plugins) == 1 and plugins[0].name == "TopspotWidgets.appex",
           "iOS: expected exactly one embedded Topspot widget")

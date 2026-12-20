@@ -12,6 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "tests"))
+from test_overnight_l5_routing_bundle import add_fixture
 spec = importlib.util.spec_from_file_location("apple_smoke", HERE / "apple-smoke.py")
 smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
@@ -33,6 +35,9 @@ class Fixtures(unittest.TestCase):
             dest = self.source.parent / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(smoke.ROOT / name, dest)
+        engine = self.source.parent / "Vendor/HevSocks5Tunnel/LICENSES.md"
+        engine.parent.mkdir(parents=True)
+        shutil.copyfile(smoke.ROOT / "Vendor/HevSocks5Tunnel/LICENSES.md", engine)
         for platform in ("macOS", "iOS", "Widgets"):
             dest = self.source / platform
             dest.mkdir(parents=True)
@@ -55,7 +60,9 @@ class Fixtures(unittest.TestCase):
         elif widget:
             info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}
         else:
-            info.update({"NSSupportsLiveActivities": True, "UIBackgroundModes": ["bluetooth-peripheral"]})
+            info.update({"NSSupportsLiveActivities": True, "UIBackgroundModes": ["bluetooth-peripheral"],
+                         "CFBundleURLTypes": [{"CFBundleURLName": "org.example.topspot.session",
+                                              "CFBundleURLSchemes": ["topspot"]}]})
         if not mac:
             info.update({"MinimumOSVersion": "17.5", "UIDeviceFamily": [1]})
         if not widget:
@@ -82,12 +89,24 @@ class Fixtures(unittest.TestCase):
             self.bundle(app, platform)
             if platform == "iOS":
                 self.bundle(app / "PlugIns" / "TopspotWidgets.appex", "Widgets")
+            else:
+                add_fixture(app, self.source.parent)
             apps[platform] = app
         return apps
 
     def test_products_and_cross_format_plists(self):
         for platform, app in self.products().items():
             smoke.check_product(app, self.source, platform)
+
+    def test_missing_helper_and_wrong_session_scheme_are_visible(self):
+        apps = self.products()
+        (apps["macOS"] / "Contents/MacOS/TopspotRouting").unlink()
+        with self.assertRaisesRegex(smoke.CheckFailed, "TopspotRouting"):
+            smoke.check_product(apps["macOS"], self.source, "macOS")
+        phone = apps["iOS"] / "Info.plist"
+        write(phone, {**smoke.plist(phone), "CFBundleURLTypes": [{"CFBundleURLSchemes": ["wrong"]}]})
+        with self.assertRaisesRegex(smoke.CheckFailed, "session URL registration"):
+            smoke.check_product(apps["iOS"], self.source, "iOS")
 
     def test_bad_deployment_and_platform_metadata(self):
         apps = self.products()
