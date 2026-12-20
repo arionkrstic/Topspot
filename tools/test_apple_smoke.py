@@ -216,6 +216,24 @@ class Fixtures(unittest.TestCase):
         for scheme in smoke.TARGETS:
             self.assertFalse((self.work / scheme).exists())
 
+    def test_generic_device_sdk_uses_separate_unsigned_product(self):
+        with patch.object(smoke.subprocess, "run") as run, \
+                patch.object(smoke, "verify_mac_inert"), \
+                patch.object(smoke, "compile_command") as compile, \
+                patch.object(smoke, "check_product") as product, \
+                contextlib.redirect_stdout(io.StringIO()):
+            failed = smoke.run_builds(self.work, self.source.parent, include_device_sdk=True)
+        self.assertEqual(failed, [])
+        self.assertEqual(run.call_args_list[-1].args[0], ["xcrun", "--sdk", "iphoneos", "--show-sdk-version"])
+        cmd = compile.call_args_list[-1].args[0]
+        self.assertEqual(cmd[cmd.index("-destination") + 1], "generic/platform=iOS")
+        self.assertNotIn("-allowProvisioningUpdates", cmd)
+        self.assertIn("CODE_SIGNING_REQUIRED=NO", cmd)
+        self.assertIn("CODE_SIGNING_ALLOWED=NO", cmd)
+        self.assertEqual(product.call_args_list[-1].kwargs, {"ios_sdk": "iPhoneOS"})
+        self.assertEqual(product.call_args_list[-1].args[0].parent.name, "Debug-iphoneos")
+        self.assertNotEqual(compile.call_args_list[-1].args[0], compile.call_args_list[-2].args[0])
+
     def test_inert_check_fails_if_resolved_build_enables_trial_or_signing(self):
         def raw(settings, target="TopspotRouting"):
             return json.dumps([{"target": target, "buildSettings": settings}])

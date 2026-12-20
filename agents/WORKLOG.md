@@ -1001,3 +1001,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Controlled real loopback tests reproduced a timed-out preconnect and expired allocation; all named cases and deadline interleavings then passed.
 - Blockers: Defaults are not calibrated against Safari or iPhone hardware; no claim of physical cause.
 - Next: Run the Apple local fixture and measure one actual attended handshake; revert this patch to restore the previous greeting deadline.
+
+## 2026-12-19 · N1.1 · Apple packaging · feature/topspot-overnight-reliability · active
+- Work: Make the generic iPhoneOS SDK a selectable unsigned build gate with separate output.
+- Evidence: Fifteen Python smoke fixtures pass, including exact generic destination, no provisioning and app/widget SDK checks.
+- Blockers: Actual integrated Apple compile still waits for the Apple executor; fixture does not prove device run.
+- Next: Run python3 tools/apple-smoke.py --device-sdk from clean HEAD when a Mac reconnects.

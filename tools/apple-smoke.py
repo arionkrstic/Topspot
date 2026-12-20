@@ -10,6 +10,7 @@ are shared between schemes. A best-effort guard stops the build group below
 2 GiB free; this is not a disk quota. A bounded diagnostic summary is printed
 before scratch cleanup even when compilation fails.
 """
+import argparse
 from collections import deque
 import json
 import os
@@ -254,28 +255,34 @@ def verify_mac_inert(cmd, source):
     print("Mac app and helper: resolved unsigned compiler settings omit the routing trial flag.", flush=True)
 
 
-def run_builds(work, source):
+def run_builds(work, source, *, include_device_sdk=False):
     failed = []
-    for scheme, (destination, products, platform) in TARGETS.items():
-        derived = work / scheme
+    targets = [(scheme, scheme, destination, products, platform, "iPhoneSimulator")
+               for scheme, (destination, products, platform) in TARGETS.items()]
+    if include_device_sdk:
+        targets.append(("TopspotPhone / iPhoneOS", "TopspotPhone", "generic/platform=iOS",
+                        "Debug-iphoneos", "iOS", "iPhoneOS"))
+    for label, scheme, destination, products, platform, ios_sdk in targets:
+        derived = work / label.replace(" / ", "-")
         try:
-            sdk = "macosx" if platform == "macOS" else "iphonesimulator"
+            sdk = ("macosx" if platform == "macOS" else
+                   "iphoneos" if ios_sdk == "iPhoneOS" else "iphonesimulator")
             subprocess.run(["xcrun", "--sdk", sdk, "--show-sdk-version"], check=True)
             command = ["xcodebuild", "-quiet", "-jobs", "2", "-project", "Topspot.xcodeproj",
                        "-scheme", scheme, "-configuration", "Debug", "-destination",
                        destination, "-derivedDataPath", str(derived),
                        "-clonedSourcePackagesDirPath", str(work / "packages"),
-                       "CODE_SIGNING_ALLOWED=NO", "build"]
+                       "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "build"]
             if platform == "macOS":
                 verify_mac_inert(command, source)
             compile_command(command, source, work)
             check_product(derived / "Build" / "Products" / products / "Topspot.app",
-                          source / "Topspot", platform)
-            print(scheme + ": unsigned build and bundle checks passed", flush=True)
+                          source / "Topspot", platform, ios_sdk=ios_sdk)
+            print(label + ": unsigned build and bundle checks passed", flush=True)
         except (CheckFailed, subprocess.CalledProcessError) as exc:
             # Still attempt the other platform and show both outcomes in a single run.
-            failed.append(scheme)
-            print(scheme + ": " + (str(exc) if isinstance(exc, CheckFailed) else
+            failed.append(label)
+            print(label + ": " + (str(exc) if isinstance(exc, CheckFailed) else
                   exc.cmd[0] + " exited " + str(exc.returncode)), file=sys.stderr, flush=True)
             if isinstance(exc, LowDisk):
                 print("Remaining builds skipped to preserve disk space.", file=sys.stderr)
@@ -287,6 +294,10 @@ def run_builds(work, source):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Compile and inspect committed Topspot products unsigned.")
+    parser.add_argument("--device-sdk", action="store_true",
+                        help="also build the generic iPhoneOS target; never installs or requires an attached phone")
+    args = parser.parse_args()
     check(sys.platform == "darwin", "requires macOS with Xcode and an iOS Simulator SDK")
     for name in ("git", "tar", "xcodegen", "xcodebuild", "xcrun"):
         check(shutil.which(name), "missing required tool: " + name)
@@ -315,9 +326,9 @@ def main():
         if drift:
             print("Generated metadata differs semantically: " + ", ".join(drift),
                   file=sys.stderr, flush=True)
-        failed = run_builds(work, source)
+        failed = run_builds(work, source, include_device_sdk=args.device_sdk)
         check(not (failed or drift), "unsigned smoke check failed")
-    print("Both products passed. Signing, launch, radio and device behavior were not tested.")
+    print("Selected products passed. Signing, launch, radio and device behavior were not tested.")
 
 
 if __name__ == "__main__":
