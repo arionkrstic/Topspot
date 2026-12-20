@@ -650,6 +650,7 @@ final class GatewayController: ObservableObject {
         let attended = gateway.client != nil
         traffic.set(GatewayTraffic(downloadRate: attended ? meter.downRate : 0, uploadRate: attended ? meter.upRate : 0,
                                    downloaded: snapshot.rx, uploaded: snapshot.tx, openConnections: snapshot.active))
+        if attended { activity.observeTraffic(down: meter.downRate, up: meter.upRate, now: now) }
         // Reports what only the gateway sees (D18): cumulative bytes from the Internet and the
         // queue toward the Mac, read only while BLE carries data (peer Wi-Fi and USB socket
         // buffers are not visible here). The machine reports only to the authenticated client

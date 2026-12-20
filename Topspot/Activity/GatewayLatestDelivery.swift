@@ -5,7 +5,7 @@ import Foundation
 /// A superseded tap gets no acknowledgment for an observation that never left the app.
 final class GatewayLatestDelivery<Value> {
     typealias Receipt = (Bool) -> Void
-    typealias Send = (Value, @escaping () -> Void) -> Void
+    typealias Send = (Value, @escaping (Bool) -> Void) -> Void
     private let send: Send
     private var active: (id: UUID, receipt: Receipt?)?
     private var queued: (value: Value, receipt: Receipt?)?
@@ -33,16 +33,16 @@ final class GatewayLatestDelivery<Value> {
     private func start(_ value: Value, _ receipt: Receipt?) {
         let id = UUID()
         active = (id, receipt)
-        send(value) { [weak self] in self?.finished(id) }
+        send(value) { [weak self] submitted in self?.finished(id, submitted: submitted) }
     }
 
-    private func finished(_ id: UUID) {
+    private func finished(_ id: UUID, submitted: Bool) {
         guard let old = active, old.id == id, !retired else { return }
         let next = queued
         active = nil; queued = nil
         // Detach the currently queued item before invoking callbacks; they can re-enter.
         if let next { start(next.value, next.receipt) }
-        old.receipt?(true)
+        old.receipt?(submitted)
     }
 }
 

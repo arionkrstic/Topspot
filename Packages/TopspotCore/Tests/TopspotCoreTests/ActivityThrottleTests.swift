@@ -26,6 +26,14 @@ final class ActivityThrottleTests: XCTestCase {
     }
 
     func testBucketsAndStaleness() {
+        for invalid: Double in [.nan, .infinity, -.infinity, -1, 1e18] {
+            XCTAssertEqual(GatewaySummary.bucket(invalid), "Unavailable")
+        }
+        var throttle = ActivityThrottle()
+        XCTAssertFalse(throttle.shouldPush(summary(), now: .nan))
+        XCTAssertTrue(throttle.shouldPush(summary(), now: 10))
+        XCTAssertFalse(throttle.shouldPush(summary(.reconnecting), now: 9))
+        XCTAssertTrue(throttle.shouldPush(summary(.reconnecting), now: 11))
         XCTAssertEqual(GatewaySummary.bucket(0), "Idle")
         XCTAssertEqual(GatewaySummary.bucket(999), "Idle")
         XCTAssertEqual(GatewaySummary.bucket(1_000), "Light")

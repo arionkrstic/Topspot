@@ -23,6 +23,7 @@ public struct GatewaySummary: Equatable, Sendable {
     public var throughputBucket: String { Self.bucket(bytesPerSecond) }
 
     public static func bucket(_ rate: Double) -> String {
+        guard rate.isFinite && rate >= 0 && rate < 1e18 else { return "Unavailable" }
         switch rate {
         case ..<1_000: return "Idle"
         case ..<50_000: return "Light"
@@ -48,6 +49,7 @@ public struct ActivityThrottle: Sendable {
 
     /// Returns true when `summary` should be pushed now, and records it as pushed.
     public mutating func shouldPush(_ summary: GatewaySummary, now: TimeInterval) -> Bool {
+        guard now.isFinite, now >= lastPushAt else { return false }
         // The first summary and any change of clients, transport or health go out at once.
         if let last = lastPushed, last.clients == summary.clients, last.transport == summary.transport,
            last.health == summary.health {

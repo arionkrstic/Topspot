@@ -2,7 +2,7 @@ import Foundation
 
 /// The widget presents the gateway's last observation, not Internet, routing, or Mac reachability.
 struct GatewayActivityReadout {
-    enum Phase: Equatable { case relay, waiting, recovering, unavailable, stale, unknown }
+    enum Phase: Hashable { case relay, waiting, recovering, unavailable, stale, unknown }
     let phase: Phase
     let status: String
     let compact: String
@@ -10,6 +10,8 @@ struct GatewayActivityReadout {
     let clients: String?
     let path: String?
     let rate: String?
+    let down: String?
+    let up: String?
     let total: String?
     var canRefresh: Bool { phase != .stale && phase != .unknown }
     /// The minimal mark has no room for text; assistive users still get meaningful
@@ -21,7 +23,7 @@ struct GatewayActivityReadout {
     var hasMetrics: Bool { phase == .relay }
 
     init(stale: Bool, health: String, clients: Int, transport: String,
-         rateBytesPerSecond: Int64?, sessionBytes: Int64) {
+         rateBytesPerSecond: Int64?, sessionBytes: Int64, down: Int64? = nil, up: Int64? = nil) {
         let name: String?
         switch transport {
         case "Peer-to-peer Wi-Fi": name = "Peer Wi-Fi"
@@ -47,6 +49,12 @@ struct GatewayActivityReadout {
         // Do not present the previous transport or an old transfer rate in a recovery state.
         self.path = phase == .relay ? name : nil
         self.rate = phase == .relay ? rateBytesPerSecond.flatMap(Self.rateText) : nil
+        if phase == .relay, self.rate != nil, let down, let up,
+           let validDown = Self.rateText(down), let validUp = Self.rateText(up) {
+            self.down = validDown; self.up = validUp
+        } else {
+            self.down = nil; self.up = nil
+        }
         self.total = fresh && sessionBytes >= 0 ? Self.amount(sessionBytes) : nil
         switch phase {
         case .relay: (status, compact, symbol) = ("Relay ready", rate ?? "Ready", "arrow.left.arrow.right")

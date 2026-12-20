@@ -14,7 +14,7 @@ struct GatewayLiveActivity: Widget {
     fileprivate static func readout(_ c: Context) -> GatewayActivityReadout {
         .init(stale: c.isStale, health: c.state.health, clients: c.state.clients,
               transport: c.state.transport, rateBytesPerSecond: c.state.rateBytesPerSecond,
-              sessionBytes: c.state.sessionBytes)
+              sessionBytes: c.state.sessionBytes, down: c.state.downBytesPerSecond, up: c.state.upBytesPerSecond)
     }
 
     var body: some WidgetConfiguration {
@@ -27,9 +27,9 @@ struct GatewayLiveActivity: Widget {
                     Spacer()
                     if let total = m.total { Text(total + " total").font(.caption).monospacedDigit() }
                 }
-                RelayHeadline(m: m)
+                RelayHeadline(m: m, showDirections: true)
                 ViewThatFits(in: .horizontal) {
-                    HStack { metadata(c, m); Spacer(); action(c, m) }
+                    HStack { metadata(c, m); Spacer(); action(c, m) }.fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 4) { metadata(c, m); action(c, m) }
                 }
             }
@@ -80,7 +80,8 @@ struct GatewayLiveActivity: Widget {
             VStack(alignment: .leading, spacing: 1) {
                 Text([m.path, clients].compactMap { $0 }.joined(separator: " · "))
                 Text(c.attributes.startedAt, style: .timer).monospacedDigit()
-                    .accessibilityLabel(Text("Session elapsed"))
+                    .accessibilityLabel("Session elapsed")
+                    .accessibilityValue(Text(c.attributes.startedAt, style: .timer))
             }.font(.caption).accessibilityElement(children: .combine)
         } else {
             Label("Open for current status", systemImage: "arrow.up.right").font(.caption)
@@ -101,6 +102,7 @@ struct GatewayLiveActivity: Widget {
 
 private struct RelayHeadline: View {
     let m: GatewayActivityReadout
+    var showDirections = false
     @Environment(\.redactionReasons) private var redaction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isLuminanceReduced) private var dimmed
@@ -110,8 +112,12 @@ private struct RelayHeadline: View {
                 Text("Refreshing…").font(.headline).unredacted()
             } else {
                 Text(m.status).font(.headline)
-                if let rate = m.rate {
-                    Text(rate).font(.system(.callout, design: .rounded).weight(.medium))
+                if showDirections, let down = m.down, let up = m.up {
+                    Text("Last sample: ↓ \(down)  ↑ \(up)").font(.caption)
+                        .monospacedDigit().contentTransition(reduceMotion || dimmed ? .identity : .numericText())
+                        .accessibilityLabel("Last sample: download " + down + ", upload " + up)
+                } else if let rate = m.rate {
+                    Text("Last sample: \(rate)").font(.system(.callout, design: .rounded).weight(.medium))
                         .monospacedDigit().contentTransition(reduceMotion || dimmed ? .identity : .numericText())
                         .accessibilityLabel("Sampled transfer rate: " + rate)
                 }
@@ -125,7 +131,13 @@ private struct RelayHeadline: View {
 private struct RelayMark: View {
     let phase: GatewayActivityReadout.Phase
     var shape: RelayGlyphGeometry.Direction = .arc
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isLuminanceReduced) private var dimmed
     var body: some View {
+        ZStack { canvas.id(phase).transition(reduceMotion || dimmed ? .identity : .opacity) }
+            .animation(reduceMotion || dimmed ? nil : .easeInOut(duration: 0.16), value: phase)
+    }
+    private var canvas: some View {
         Canvas { context, size in
             let g = RelayGlyphGeometry(width: size.width, height: size.height, direction: shape)
             let color: Color
@@ -186,6 +198,14 @@ private struct RelayMarkComparison: PreviewProvider {
         .padding().background(Color.black).foregroundStyle(Color.white)
         .transaction { $0.disablesAnimations = true }
         .previewDisplayName("Actual-size marks / stale / unsupported")
+
+        RelayHeadline(m: .init(stale: false, health: "Reconnecting", clients: 1, transport: "USB",
+                               rateBytesPerSecond: nil, sessionBytes: 20))
+            .environment(\.layoutDirection, .rightToLeft)
+            .dynamicTypeSize(.accessibility3)
+            .frame(width: 125, alignment: .leading)
+            .previewDisplayName("Narrow RTL, accessibility type")
+
     }
 }
 #endif

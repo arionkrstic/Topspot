@@ -16,6 +16,8 @@ final class GatewayActivity {
     private var throttle = ActivityThrottle()
     private var gate = GatewayRefreshGate()
     private var control = GatewayControlEpoch<PeerID>()
+    private var observed = GatewayRateObservation<TransportKind>()
+    private var publishedRate = false
     /// Main-queue reader; no transport, routing, trust, or power side effects.
     var currentSummary: (() -> GatewaySummary?)?
     /// When content was last pushed (uptime).
@@ -26,21 +28,27 @@ final class GatewayActivity {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, activity == nil else { return }
         throttle = ActivityThrottle()
         lastPushAt = ProcessInfo.processInfo.systemUptime
-        let initial = GatewaySummary(clients: 0, transport: nil, health: .waiting, bytesPerSecond: 0, sessionBytes: 0)
+        let initial = currentSummary?() ?? GatewaySummary(clients: 0, transport: nil, health: .waiting,
+                                                         bytesPerSecond: 0, sessionBytes: 0)
         // P2.5: the throttle counts the requested content as pushed, so the first update with
         // the same state (the effects pass right after Start) is not sent to ActivityKit again.
         _ = throttle.shouldPush(initial, now: lastPushAt)
         let id = UUID()
         control = GatewayControlEpoch()
         gate.start(id)
-        let state = content(initial, at: lastPushAt)
+        observed = GatewayRateObservation()
+        publishedRate = false
+        _ = prepareSample(initial, at: lastPushAt)
+        let state = content(initial, at: lastPushAt, rates: nil)
         activity = try? Activity.request(attributes: GatewayActivityAttributes(startedAt: Date(), session: id),
                                          content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(throttle.staleAfter)))
         guard let created = activity else { gate.end(); return }
-        publisher = GatewayLatestDelivery { content, finish in
+        publisher = GatewayLatestDelivery { [weak self] content, finish in
             Task { @MainActor in
+                guard self?.activity?.id == created.id, created.activityState != .ended,
+                      created.activityState != .dismissed else { finish(false); return }
                 await created.update(content)
-                finish()
+                finish(true)
             }
         }
         register(id)
@@ -57,6 +65,20 @@ final class GatewayActivity {
         throttle = ActivityThrottle()
     }
 
+    /// No new timer: only the existing traffic-meter callback calls this method.
+    func observeTraffic(down: Double, up: Double, now: TimeInterval) {
+        guard activity != nil, let summary = currentSummary?() else { return }
+        _ = prepareSample(summary, at: now)
+        observed.record(down: down, up: up, now: now)
+    }
+
+    private func prepareSample(_ summary: GatewaySummary, at now: TimeInterval)
+        -> GatewayRateObservation<TransportKind>.Value? {
+        let path = summary.health == .serving && summary.clients > 0 ? summary.transport : nil
+        observed.setScope(gate.session, path)
+        return observed.current(now: now)
+    }
+
     private func register(_ id: UUID) {
         GatewayRefreshRegistry.shared.install(id) { [weak self] id, ticket, receipt in
             self?.refresh(session: id, ticket: ticket, receipt: receipt) ?? false
@@ -71,7 +93,8 @@ final class GatewayActivity {
         // an idle but running gateway does not read as stale; stale then means updates
         // really stopped (the process is suspended or gone).
         let changed = throttle.shouldPush(summary, now: now)
-        guard changed || now - lastPushAt >= throttle.staleAfter / 2 else { return }
+        let hasSample = prepareSample(summary, at: now) != nil
+        guard changed || hasSample != publishedRate || now - lastPushAt >= throttle.staleAfter / 2 else { return }
         push(summary, into: activity, now: now)
     }
 
@@ -93,7 +116,11 @@ final class GatewayActivity {
             receipt?(false); return
         }
         lastPushAt = now
-        let content = ActivityContent(state: content(summary, at: now), staleDate: Date().addingTimeInterval(throttle.staleAfter))
+        let sample = prepareSample(summary, at: now)
+        publishedRate = sample != nil
+        let lifetime = min(throttle.staleAfter, sample?.displayRemaining ?? throttle.staleAfter)
+        let content = ActivityContent(state: content(summary, at: now, rates: sample),
+                                     staleDate: Date().addingTimeInterval(lifetime))
         publisher.offer(content, receipt: receipt)
     }
 
@@ -125,7 +152,8 @@ final class GatewayActivity {
         return name.prefix(1).uppercased() + name.dropFirst()
     }
 
-    private func content(_ summary: GatewaySummary, at now: TimeInterval) -> GatewayActivityAttributes.ContentState {
+    private func content(_ summary: GatewaySummary, at now: TimeInterval,
+                         rates: GatewayRateObservation<TransportKind>.Value?) -> GatewayActivityAttributes.ContentState {
         let transport = summary.transport.map(Self.title) ?? "None"
         let health: String
         switch summary.health {
@@ -135,9 +163,9 @@ final class GatewayActivity {
         case .offline: health = "Offline"
         }
         return .init(clients: summary.clients, transport: transport, health: health,
-                     throughput: summary.throughputBucket, sessionBytes: summary.sessionBytes,
-                     rateBytesPerSecond: summary.health == .serving && summary.bytesPerSecond.isFinite && summary.bytesPerSecond >= 0 && summary.bytesPerSecond < 1e18 ? Int64(summary.bytesPerSecond) : nil,
-                     refreshTicket: currentSummary == nil ? nil : gate.issue(now: now, span: throttle.staleAfter),
-                     controlGeneration: gate.session)
+                     throughput: rates.map { GatewaySummary.bucket(Double($0.sum)) } ?? "Unavailable",
+                     sessionBytes: summary.sessionBytes, rateBytesPerSecond: rates?.sum,
+                     refreshTicket: currentSummary == nil ? nil : gate.issue(now: now, span: min(throttle.staleAfter, rates?.displayRemaining ?? throttle.staleAfter)),
+                     controlGeneration: gate.session, downBytesPerSecond: rates?.down, upBytesPerSecond: rates?.up)
     }
 }

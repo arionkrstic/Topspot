@@ -11,7 +11,8 @@ private enum GatewaySamples {
     static func state(_ path: String, _ health: String = "Serving", _ count: Int = 1,
                       _ rate: Int64? = 8200) -> GatewayActivityAttributes.ContentState {
         .init(clients: count, transport: path, health: health, throughput: "Light", sessionBytes: 902_001,
-              rateBytesPerSecond: rate, refreshTicket: UUID(uuidString: "12345678-1111-2222-3333-123456789def"))
+              rateBytesPerSecond: rate, refreshTicket: UUID(uuidString: "12345678-1111-2222-3333-123456789def"),
+              downBytesPerSecond: rate.map { $0 * 3 / 4 }, upBytesPerSecond: rate.map { $0 - $0 * 3 / 4 })
     }
 }
 

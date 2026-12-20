@@ -935,3 +935,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Three synthetic minimum-version cases failed before the validator change; fourteen smoke and six helper bundle tests now pass.
 - Blockers: Real arm64 helper deployment metadata awaits Apple inspection.
 - Next: Run the bundle validator on the actual unsigned helper; revert validation-only change if necessary.
+
+## 2026-12-19 · I1.2 · Live Activity · feature/topspot-overnight-reliability · active
+- Work: Publish only measured current-link rates and refuse a skipped ActivityKit refresh receipt.
+- Evidence: Production rate and publisher fixtures passed expiry, invalid and unchanged samples, duplicated completion and skipped SDK writes. No additional radio or timers.
+- Blockers: Actual App Intent host process and widget rendering are not verified.
+- Next: On the real signed iPhone confirm a fresh authenticated refresh and an expired tap; revert this change to roll back.

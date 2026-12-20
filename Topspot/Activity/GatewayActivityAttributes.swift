@@ -13,6 +13,8 @@ struct GatewayActivityAttributes: ActivityAttributes {
         var rateBytesPerSecond: Int64?
         var refreshTicket: UUID?
         var controlGeneration: UUID?
+        var downBytesPerSecond: Int64?
+        var upBytesPerSecond: Int64?
     }
 
     var startedAt: Date
