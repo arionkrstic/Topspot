@@ -839,3 +839,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Two new tests failed on the original retry and all 56 scoped scheduler or deadline tests now pass.
 - Blockers: No real BLE transport or contention evidence; the alternative initial preference remains unshipped.
 - Next: Verify recovery after repeated failures with a controlled transfer. Revert this commit to roll back.
+
+## 2026-12-19 · W1.1 · Mac relay · feature/topspot-overnight-reliability · active
+- Work: Refuse fresh clients on suspended mux and bound unfinished SOCKS method negotiation.
+- Evidence: A real Linux loopback client and production Mux reproduced the stall. Patched production proxy passed suspended, stalled, partial and healthy fixture cases with no retained splices.
+- Blockers: Apple round-trip still pending; this does not establish the cause of the physical greeting failure.
+- Next: Run the macOS controlled SOCKS/HTTP/digest fixture; revert this commit to roll back.

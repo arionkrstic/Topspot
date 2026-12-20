@@ -1,0 +1,156 @@
+"""Exercise real loopback sockets against the production Mac proxy, mux and SOCKS server."""
+import concurrent.futures
+import contextlib
+import hashlib
+import http.server
+import os
+import selectors
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+FIX = Path(__file__).resolve().parent
+ROOT = FIX.parents[2]
+BODY = bytes(range(256)) * 2048 + b'body-end'
+DIGEST = hashlib.sha256(BODY).digest()
+
+
+def exact(sock, n):
+    data = bytearray()
+    while len(data) < n:
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            raise AssertionError(f"EOF after {len(data)} of {n} expected bytes")
+        data += chunk
+    return bytes(data)
+
+
+class Origin(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(BODY)))
+        self.end_headers()
+        self.wfile.write(BODY)
+
+
+@contextlib.contextmanager
+def fixture(exe, mode):
+    with socket.socket() as lease:
+        lease.bind(('127.0.0.1', 0))
+        port = lease.getsockname()[1]
+    proc = subprocess.Popen([str(exe), str(port), mode], stdout=subprocess.PIPE, text=True)
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            if not selector.select(8) or proc.stdout.readline().strip() != 'READY':
+                raise RuntimeError(f'{mode} fixture did not report a ready bind')
+        yield port
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+
+
+def fetch(port, origin, *, split=False, idle=False):
+    request = b'\x05\x01\x00\x01\x7f\x00\x00\x01' + struct.pack('!H', origin)
+    with socket.create_connection(('127.0.0.1', port), timeout=5) as sock:
+        if split:
+            for b in b'\x05\x01\x00':
+                sock.sendall(bytes([b]))
+                time.sleep(.01)
+            assert exact(sock, 2) == b'\x05\x00'
+            sock.sendall(request)
+        else:
+            sock.sendall(b'\x05\x01\x00' + request)
+            assert exact(sock, 2) == b'\x05\x00'
+        reply = exact(sock, 4)
+        assert reply[:3] == b'\x05\x00\x00', 'CONNECT rejected'
+        n = {1: 4, 4: 16}.get(reply[3])
+        if n is None:
+            assert reply[3] == 3
+            n = exact(sock, 1)[0]
+        exact(sock, n + 2)
+        if idle:
+            # The initial-method watchdog must NOT kill established idle streams.
+            time.sleep(1.2)
+        sock.sendall(b'GET /fixture HTTP/1.0\r\nHost: localhost\r\n\r\n')
+        with sock.makefile('rb') as response:
+            assert response.readline().split()[1] == b'200'
+            while True:
+                line = response.readline()
+                assert line, 'EOF in response headers'
+                if line == b'\r\n':
+                    break
+            assert hashlib.sha256(response.read()).digest() == DIGEST
+
+
+def negative(exe, mode):
+    with fixture(exe, mode) as port, socket.create_connection(('127.0.0.1', port), timeout=3) as sock:
+        start = time.monotonic()
+        seen = bytearray()
+        try:
+            sock.sendall(b'\x05\x01\x00')
+            while chunk := sock.recv(2):
+                seen += chunk
+                if len(seen) >= 2:
+                    raise AssertionError('received a fabricated complete method selection')
+        except (ConnectionResetError, BrokenPipeError):
+            pass  # EOF or reset is valid; timeout is NOT.
+        assert bytes(seen) == (b'\x05' if mode == 'partial' else b''), (mode, len(seen))
+        elapsed = time.monotonic() - start
+        # Suspension must fail before even the ordinary (500 ms fixture) watchdog.
+        # Scheduler jitter can exceed 500 ms, so don't confuse time with causality.
+        assert elapsed < 2.5, f'{mode} took {elapsed:.2f}s to close'
+        print(f'PASS {mode}: prompt close ({elapsed:.3f}s), no local success')
+
+
+def build(dest):
+    src = dest / 'Sources'
+    probe = src / 'Probe'
+    probe.mkdir(parents=True)
+    shutil.copy2(FIX / 'Package.swift', dest)
+    for source in ['CResolv', 'PassthroughCore']:
+        shutil.copytree(ROOT / 'Packages/PassthroughCore/Sources' / source, src / source)
+    shutil.copytree(ROOT / 'Packages/TopspotCore/Sources/TopspotCore', src / 'TopspotCore')
+    for source in [FIX / 'main.swift', ROOT / 'Topspot/macOS/LocalProxy.swift',
+                   ROOT / 'Topspot/macOS/LoopbackProxyListener.swift', ROOT / 'Topspot/Shared/ResumeBridge.swift']:
+        shutil.copy2(source, probe)
+    cmd = ['xcrun', 'swift', 'build', '--package-path', str(dest), '-j', '2']
+    if os.environ.get('TOPSPOT_TEST_BASELINE') == '1':
+        cmd += ['-Xswiftc', '-DFIXTURE_BASELINE']
+    subprocess.run(cmd + ['--product', 'Probe'], check=True, timeout=300)
+    path = subprocess.check_output(cmd + ['--show-bin-path'], text=True).strip()
+    return Path(path) / 'Probe'
+
+
+if __name__ == '__main__':
+    if sys.platform != 'darwin':
+        print('SKIP: macOS Network.framework required', file=sys.stderr)
+        sys.exit(77)
+    with tempfile.TemporaryDirectory(prefix='topspot-proxy-roundtrip-') as tmp:
+        exe = build(Path(tmp))
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin) as origin, fixture(exe, 'healthy') as port:
+            threading.Thread(target=origin.serve_forever, daemon=True).start()
+            try:
+                origin_port = origin.server_port
+                fetch(port, origin_port, split=True, idle=True)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    list(pool.map(lambda _: fetch(port, origin_port), range(8)))
+            finally:
+                origin.shutdown()
+            print(f'PASS production method/CONNECT/local HTTP/EOF/digest: nine streams, {len(BODY)} bytes each')
+        for mode in ('suspended', 'stalled', 'partial'):
+            negative(exe, mode)

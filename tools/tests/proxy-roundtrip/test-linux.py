@@ -1,0 +1,118 @@
+"""Reproduce admission/timeout behavior on Linux: actual LocalProxy, Mux and Splice;
+real client-side TCP; synthetic listener, Apple connection adapter and downstream.
+NOT a test of Apple's listener, the phone SOCKS parser or end-to-end egress.
+"""
+import argparse
+import contextlib
+import pathlib
+import selectors
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+
+
+def build(tmp, baseline):
+    core = ROOT / 'Packages/PassthroughCore/Sources/PassthroughCore'
+    proxy = pathlib.Path(baseline) if baseline else ROOT / 'Topspot/macOS/LocalProxy.swift'
+    parts = [(core / 'ByteStream.swift').read_text().split('/// A TCP connection as a')[0],
+             (core / 'Mux.swift').read_text(), (core / 'Splice.swift').read_text(),
+             proxy.read_text(), (HERE / 'LinuxFixture.swift').read_text()]
+    source = '\n'.join(line for p in parts for line in p.splitlines()
+                       if line not in ('import Network', 'import PassthroughCore'))
+    (tmp / 'main.swift').write_text(source)
+    exe = tmp / 'fixture'
+    subprocess.run(['swiftc', '-module-cache-path', str(tmp / 'modulecache'), '-swift-version', '5', *(['-DFIXTURE_BASELINE'] if baseline else []),
+                    str(tmp / 'main.swift'), '-o', str(exe)], timeout=90, check=True)
+    return exe
+
+
+def line(p):
+    with selectors.DefaultSelector() as selector:
+        selector.register(p.stdout, selectors.EVENT_READ)
+        if not selector.select(3):
+            raise TimeoutError('fixture control read timed out')
+    return p.stdout.readline().strip()
+
+
+@contextlib.contextmanager
+def open_fixture(exe, mode):
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        client = socket.create_connection(listener.getsockname(), timeout=1)
+        server, _ = listener.accept()
+    with client, server:
+        p = subprocess.Popen([str(exe), mode, str(server.fileno())], pass_fds=(server.fileno(),),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        server.close()
+        try:
+            assert line(p) == 'READY'
+            yield p, client
+        finally:
+            p.stdin.close()
+            try:
+                p.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            p.stdout.close()
+
+
+def check(exe, mode):
+    with open_fixture(exe, mode) as (p, client):
+        observed = bytearray()
+        try:
+            client.sendall(bytes([5, 1, 0]))
+            if mode == 'healthy':
+                while len(observed) < 2:
+                    part = client.recv(2 - len(observed))
+                    assert part, 'early EOF'
+                    observed.extend(part)
+                assert observed == bytes([5, 0])
+                time.sleep(.35)
+                client.sendall(b'?')
+                assert client.recv(1) == b'!'
+                p.stdin.write('STOP\n')
+                p.stdin.flush()
+            else:
+                while data := client.recv(2):
+                    observed.extend(data)
+                    assert len(observed) < 2
+        except (BrokenPipeError, ConnectionResetError):
+            if mode == 'healthy':
+                raise
+        if mode == 'one':
+            assert observed == bytes([5])
+        elif mode != 'healthy':
+            assert not observed
+        until = time.monotonic() + .8
+        while True:
+            p.stdin.write('STATS\n')
+            p.stdin.flush()
+            tag, opened, active, up, down = line(p).split()
+            assert tag == 'STATS'
+            if active == '0':
+                break
+            assert time.monotonic() < until, 'admission did not release'
+            time.sleep(.01)
+        assert int(opened) == (0 if mode == 'suspended' else 1)
+        print(f'PASS {mode}: {opened} mux opens, {active} active splices remain')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy'])
+    args = parser.parse_args()
+    if sys.platform != 'linux' or not shutil.which('swiftc'):
+        sys.exit(77)
+    with tempfile.TemporaryDirectory(prefix='topspot-linux-admission-') as t:
+        exe = build(pathlib.Path(t), args.baseline_source)
+        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy']):
+            check(exe, name)
