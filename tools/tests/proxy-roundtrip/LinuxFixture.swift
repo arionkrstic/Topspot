@@ -11,7 +11,13 @@ enum MuxSession { static let socksPort: UInt16 = 7890 }
 final class NWConnection: @unchecked Sendable {
     let fd: Int32
     init(_ fd: Int32) { self.fd = fd }
-    func cancel() { _ = Glibc.shutdown(fd, Int32(SHUT_RDWR)) }
+    private let lock = NSLock()
+    private var cancellations = 0
+    var cancelCount: Int { lock.withLock { cancellations } }
+    func cancel() {
+        lock.withLock { cancellations += 1 }
+        _ = Glibc.shutdown(fd, Int32(SHUT_RDWR))
+    }
     deinit { _ = Glibc.close(fd) }
 }
 final class LoopbackProxyListener {
@@ -55,12 +61,27 @@ final class Peer: ByteStream, @unchecked Sendable {
     var buffered = Data()
     var opened = 0
     let mode: String
-    init(_ mode: String) { self.mode = mode }
+    let queue: DispatchQueue
+    init(_ mode: String, queue: DispatchQueue) { self.mode = mode; self.queue = queue }
+    private func reply(_ data: Data, for id: UInt32) {
+        buffered.append(MuxFrame(.data, stream: id, payload: data).encoded)
+        pump()
+    }
     func send(_ data: Data?, isComplete: Bool, completion: @escaping @Sendable (Error?) -> Void) {
         var data = data ?? Data()
         for frame in (try? MuxFrame.parse(&data)) ?? [] {
             if frame.kind == .open { opened += 1 }
-            if frame.kind == .data, mode == "one" || mode == "healthy" {
+            if frame.kind == .data, mode.hasPrefix("delay:"),
+               let ms = Int(mode.dropFirst(6)) {
+                if frame.payload == Data([0x3f]) { reply(Data([0x21]), for: frame.stream) }
+                else {
+                    // Deliver the second method byte close to the local deadline.
+                    reply(Data([5]), for: frame.stream)
+                    queue.asyncAfter(deadline: .now() + .milliseconds(ms)) { [self] in
+                        reply(Data([0]), for: frame.stream)
+                    }
+                }
+            } else if frame.kind == .data, mode == "one" || mode == "healthy" {
                 for byte: UInt8 in frame.payload == Data([0x3f]) ? [0x21] : mode == "one" ? [5] : [5, 0] {
                     buffered.append(MuxFrame(.data, stream: frame.stream, payload: Data([byte])).encoded)
                 }
@@ -84,8 +105,8 @@ final class Peer: ByteStream, @unchecked Sendable {
 }
 
 let mode = CommandLine.arguments[1], fd = Int32(CommandLine.arguments[2])!
-let client = NWConnection(fd), peer = Peer(mode)
 let q = DispatchQueue(label: "fixture.mux")
+let client = NWConnection(fd), peer = Peer(mode, queue: q)
 let mux = Mux(transport: peer, isOpener: true, queue: q, resumable: true)
 mux.start()
 q.sync {}
@@ -104,9 +125,11 @@ proxy.endpoint.onConnection?(client)
 print("READY"); fflush(stdout)
 while let command = readLine() {
     if command == "STATS" {
-        let n = q.sync { peer.opened }, c = proxy.counters
-        print("STATS \(n) \(c.openConnections) \(c.bytesUp) \(c.bytesDown)")
-        fflush(stdout)
+        mux.streamStates { states in
+            let c = proxy.counters
+            print("STATS \(peer.opened) \(c.openConnections) \(c.bytesUp) \(c.bytesDown) \(client.cancelCount) \(states.count)")
+            fflush(stdout)
+        }
     } else if command == "STOP" { proxy.stop() }
     else if command == "END" { exit(0) }
 }

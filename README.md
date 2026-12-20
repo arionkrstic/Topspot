@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1.1 — Exercise real loopback admission at the SOCKS greeting deadline.
+
 - 2026-12-19 · W1.1 — Refuse fresh clients on suspended mux and bound unfinished SOCKS method negotiation.
 
 - 2026-12-19 · B2.1 — Rate-limit repeated idle demotion attempts that fail after acceptance.

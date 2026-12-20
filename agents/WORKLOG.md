@@ -845,3 +845,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: A real Linux loopback client and production Mux reproduced the stall. Patched production proxy passed suspended, stalled, partial and healthy fixture cases with no retained splices.
 - Blockers: Apple round-trip still pending; this does not establish the cause of the physical greeting failure.
 - Next: Run the macOS controlled SOCKS/HTTP/digest fixture; revert this commit to roll back.
+
+## 2026-12-19 · W1.1 · Mac relay · feature/topspot-overnight-reliability · active
+- Work: Exercise real loopback admission at the SOCKS greeting deadline.
+- Evidence: Sixteen concurrent Linux fixture admissions drained underlying sockets and splices exactly once after reply or timeout.
+- Blockers: No physical phone or Mac socket proof on this fixture.
+- Next: Repeat on Apple using the production transport and bound port. Revert this fixture if needed.

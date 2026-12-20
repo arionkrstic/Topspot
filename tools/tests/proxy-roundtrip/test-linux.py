@@ -4,6 +4,7 @@ NOT a test of Apple's listener, the phone SOCKS parser or end-to-end egress.
 """
 import argparse
 import contextlib
+import concurrent.futures
 import pathlib
 import selectors
 import shutil
@@ -95,24 +96,66 @@ def check(exe, mode):
         while True:
             p.stdin.write('STATS\n')
             p.stdin.flush()
-            tag, opened, active, up, down = line(p).split()
+            tag, opened, active, up, down, cancellations, streams = line(p).split()
             assert tag == 'STATS'
-            if active == '0':
+            if active == streams == '0':
                 break
             assert time.monotonic() < until, 'admission did not release'
             time.sleep(.01)
+        assert cancellations == '1', f'local socket cancelled {cancellations} times'
         assert int(opened) == (0 if mode == 'suspended' else 1)
         print(f'PASS {mode}: {opened} mux opens, {active} active splices remain')
+
+
+def raced(exe, delay_ms):
+    with open_fixture(exe, f'delay:{delay_ms}') as (p, client):
+        client.sendall(bytes([5, 1, 0]))
+        assert client.recv(1) == bytes([5])
+        response_won = client.recv(1) == bytes([0])
+        if delay_ms == 35:
+            assert response_won, 'on-time method selection was dropped'
+        elif delay_ms == 240:
+            assert not response_won, 'late method selection resurrected the stream'
+        if response_won:
+            time.sleep(.18)
+            client.sendall(b'?')
+            assert client.recv(1) == b'!', 'completed greeting still expired'
+        # stop() must be harmless both after timeout and for an established peer,
+        # including multiple stop requests near an already queued close.
+        p.stdin.write('STOP\nSTOP\n'); p.stdin.flush()
+        # Allow any delayed selection to hit the already removed stream.
+        time.sleep(.16)
+        until = time.monotonic() + .6
+        while True:
+            p.stdin.write('STATS\n'); p.stdin.flush()
+            tag, opened, active, up, down, cancellations, streams = line(p).split()
+            assert tag == 'STATS' and opened == '1'
+            if active == streams == '0':
+                assert cancellations == '1', f'socket cancelled {cancellations} times'
+                break
+            assert time.monotonic() < until, 'stale local or remote admission'
+            time.sleep(.01)
+        return int(response_won)
+
+
+def race_suite(exe):
+    # Fixed ordering checks at the ends, and iterations straddling the same
+    # deadline. Near the boundary either ordering is valid, never both.
+    delays = [35, 240] + [145, 148, 149, 150, 151, 152, 155] * 2
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        won = sum(pool.map(lambda d: raced(exe, d), delays))
+    print(f'PASS {len(delays)} deadline interleavings: {won} replies won, '
+          f'{len(delays)-won} deadlines won; all sockets cancelled exactly once and both sides drained')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
-    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy'])
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race'])
     args = parser.parse_args()
     if sys.platform != 'linux' or not shutil.which('swiftc'):
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-linux-admission-') as t:
         exe = build(pathlib.Path(t), args.baseline_source)
-        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy']):
-            check(exe, name)
+        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race']):
+            race_suite(exe) if name == 'race' else check(exe, name)
