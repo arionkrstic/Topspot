@@ -571,6 +571,41 @@ final class GatewayDriverTests: XCTestCase {
 
     // MARK: Trace status
 
+    /// Drive the same machine-state-to-trace entry point the iPhone calls after each event.
+    private func gatewayTrace(_ extra: [(TimeInterval, GatewayEvent)]) -> [TraceEntry] {
+        let driver = GatewayDriver(machine: gatewayDriverMachine(), scheduler: GatewayDriverApp(), clock: { self.now })
+        var trace = TraceRecorder(origin: 0)
+        driver.onEffects = { [unowned driver] _ in
+            trace.recordGatewayStatus(of: driver.machine, now: self.now)
+        }
+        runSteps(driver, gatewayDriverServingSteps(at: 1) + extra)
+        // Exercise the JSON Lines that Diagnostics > Share diagnostics exports.
+        let screened = TraceReport.screen(jsonLines: trace.exportJSONLines())
+        XCTAssertEqual(screened.rejectedCount, 0)
+        let parsed = TraceAnalysis.parse(jsonLines: screened.acceptedJSONLines)
+        XCTAssertEqual(parsed.malformedLines, 0)
+        return parsed.entries
+    }
+
+    func testExpiredGatewayGraceDoesNotTurnANewClientIntoARecovery() {
+        let deadline = 2 + gatewayDriverMachine().controlLossGrace
+        let entries = gatewayTrace([(2, .controlLost), (deadline, .tick),
+                                    (deadline + 1, .controlConnected), (deadline + 2, .clientAuthenticated(otherMac))])
+        XCTAssertTrue(entries.contains { $0.value.hasPrefix("controlRecovering(") })
+        XCTAssertEqual(entries.last?.value, "controlConnected")
+        XCTAssertFalse(entries.contains { $0.kind == "controlRecovered" })
+    }
+
+    func testRestoredGatewayControlIsRecordedOnceWithoutCellularInternet() {
+        let entries = gatewayTrace([(2, .controlLost), (3, .cellularChanged(false)),
+                                    (4, .controlConnected), (5, .clientAuthenticated(mac)),
+                                    (6, .cellularChanged(true)), (7, .tick)])
+        XCTAssertEqual(entries.filter { $0.kind == "controlRecovered" },
+                       [TraceEntry(t: 5, kind: "controlRecovered", value: "3.0 s")])
+        XCTAssertTrue(entries.contains { $0.t == 5 && $0.value == "offline(noCellular)" })
+        XCTAssertEqual(entries.filter { $0.kind == "status" }.last?.t, 6, "unchanged status is not repeated")
+    }
+
     func testTraceStatusSpeaksTheClientsVocabulary() {
         var machine = gatewayDriverMachine()
         func status(cellular: Bool = true) -> SessionStatus { GatewayDriver.traceStatus(of: machine, cellular: cellular) }

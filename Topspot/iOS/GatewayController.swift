@@ -120,7 +120,6 @@ final class GatewayController: ObservableObject {
     private var bluetoothResetPending = false
 
     private var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
-    private var tracedStatus: SessionStatus?
     private var lifecycle: LifecycleTracer?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -295,7 +294,7 @@ final class GatewayController: ObservableObject {
     /// names, identifiers, keys or payload bytes.
     func diagnosticsText() -> String { trace.exportJSONLines() }
 
-    var diagnosticsEntryCount: Int { trace.all.count }
+    var diagnosticsEntryCount: Int { trace.count }
     var diagnosticsDropped: Int { trace.dropped }
 
     /// Wires `LifecycleTracer` into the trace. Call once from the main actor; repeated
@@ -960,11 +959,7 @@ final class GatewayController: ObservableObject {
     }
 
     private func recordStatusIfChanged() {
-        // The client's `SessionStatus` vocabulary, so `TraceAnalysis` reads both traces the same way.
-        let current = GatewayDriver.traceStatus(of: gateway, cellular: cellularAvailable)
-        guard current != tracedStatus else { return }
-        tracedStatus = current
-        trace.record(status: current, now: now)
+        trace.recordGatewayStatus(of: gateway, now: now)
     }
 
     // MARK: Pairing

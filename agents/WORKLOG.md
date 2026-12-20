@@ -1073,3 +1073,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: The old unsupported title failed the new assertion; all three production presenter tests passed with the fix.
 - Blockers: Mac UI on hardware was not exercised.
 - Next: Verify the actual menu if this state occurs; no need to change radio settings for W1.
+
+## 2026-12-20 · T1.1 · Gateway review · feature/topspot-overnight-reliability · done
+- Work: Attribute iPhone control recovery only to the retained client and count trace entries without copying the ring.
+- Evidence: Two driver-to-JSON regressions proved the false/missing recovery events; 29 trace and gateway tests passed including wrapped count checks.
+- Blockers: Apple runtime diagnostics and physical control recovery were not exercised.
+- Next: If W1 passes, observe standard reconnect and diagnostics against the recorded grace behavior; revert this commit for the prior trace bookkeeping.

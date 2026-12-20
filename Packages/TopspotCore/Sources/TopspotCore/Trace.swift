@@ -69,6 +69,7 @@ public struct TraceRecorder: Sendable {
     private var entries: [TraceEntry] = []
     private var head = 0
     private var controlLostAt: TimeInterval?
+    private var lastGatewayStatus: SessionStatus?
     public private(set) var dropped = 0
 
     public init(capacity: Int = 4096, origin: TimeInterval) {
@@ -76,6 +77,9 @@ public struct TraceRecorder: Sendable {
         self.capacity = capacity
         self.origin = origin
     }
+
+    /// Retained entries, without copying a wrapped ring just to count it.
+    public var count: Int { entries.count }
 
     /// Oldest first.
     public var all: [TraceEntry] { head == 0 ? entries : Array(entries[head...] + entries[..<head]) }
@@ -90,6 +94,25 @@ public struct TraceRecorder: Sendable {
         }
     }
 
+    /// Record the iPhone timeline in the same vocabulary as the Mac, but time recovery from
+    /// the gateway's own retained-client state. A fresh client is not a recovery and an
+    /// authenticated control link can recover even without cellular Internet.
+    public mutating func recordGatewayStatus(of machine: GatewayMachine, now: TimeInterval) {
+        let status = GatewayDriver.traceStatus(of: machine, cellular: machine.cellularAvailable)
+        guard status != lastGatewayStatus else { return }
+        lastGatewayStatus = status
+        record(.status(status), now: now)
+        switch machine.status {
+        case .controlRecovering:
+            if controlLostAt == nil { controlLostAt = now }
+        case .serving, .clientConnected:
+            finishControlRecovery(now: now)
+        case .stopped, .waitingForClient, .authenticating:
+            // Reauthentication *within* grace still reports .controlRecovering above.
+            controlLostAt = nil
+        }
+    }
+
     /// Records status and derives control-recovery durations from status changes.
     public mutating func record(status: SessionStatus, now: TimeInterval) {
         record(.status(status), now: now)
@@ -97,15 +120,18 @@ public struct TraceRecorder: Sendable {
         case .controlRecovering:
             if controlLostAt == nil { controlLostAt = now }
         case .online, .controlConnected, .establishingData:
-            if let lost = controlLostAt {
-                controlLostAt = nil
-                record(.controlRecovered(after: now - lost), now: now)
-            }
+            finishControlRecovery(now: now)
         case .stopped, .offline:
             controlLostAt = nil
         default:
             break
         }
+    }
+
+    private mutating func finishControlRecovery(now: TimeInterval) {
+        guard let lost = controlLostAt else { return }
+        controlLostAt = nil
+        record(.controlRecovered(after: now - lost), now: now)
     }
 
     /// JSON Lines, for an export the user chooses to share.

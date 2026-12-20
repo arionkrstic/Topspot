@@ -94,9 +94,13 @@ final class TraceTests: XCTestCase {
 
     func testBLEFlowEventsCountTowardsCapacity() {
         var trace = TraceRecorder(capacity: 3, origin: 0)
+        XCTAssertEqual(trace.count, 0)
         trace.record(.cellular(true), now: 1)
+        XCTAssertEqual(trace.count, 1)
         trace.record(.bleFlow(BLEFlowSample(dataBytesSent: 1)), now: 2)
+        XCTAssertEqual(trace.count, 3, "a flow sample takes two entries")
         trace.record(.bleFlow(BLEFlowSample(dataBytesSent: 2)), now: 3)
+        XCTAssertEqual(trace.count, 3, "the ring wrapped, but the retained count did not grow")
         XCTAssertEqual(trace.all.map(\.kind), ["bleGrants", "bleFlow", "bleGrants"])
         XCTAssertEqual(trace.dropped, 2)
     }
