@@ -983,3 +983,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Split and coalesced greetings got exactly the expected two-byte selection and preserved following bytes. Rejected or incomplete greetings did not report success.
 - Blockers: Post-greeting sink is inert; CONNECT, egress, and physical incident cause are still open.
 - Next: Use the actual Apple fixture on a disposable Mac then one signed peer trial; revert only this fixture to roll back.
+
+## 2026-12-19 · I1.2 · Live Activity · feature/topspot-overnight-reliability · active
+- Work: Show selected versus active transport and verify the actual refresh registry.
+- Evidence: Portable Activity fixtures passed the cold registry, timeout, late completion, protected current token and all mode/transport combinations.
+- Blockers: No strict-mode enforcement claim or Lock Screen integration pass.
+- Next: Verify no stuck refresh on Apple and do not present old-path traffic as the requested forced path; revert this patch to roll back.

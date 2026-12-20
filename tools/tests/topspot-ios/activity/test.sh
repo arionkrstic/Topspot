@@ -16,7 +16,8 @@ run() {
     "$build/$fixture"
 }
 run overnight-l6 Topspot/Activity/GatewayActivityTicket.swift
-run refresh-delivery Topspot/Activity/GatewayLatestDelivery.swift
+run refresh-delivery Topspot/Activity/GatewayLatestDelivery.swift Topspot/Activity/GatewayRefreshRegistry.swift \
+    Topspot/Activity/GatewayActivityTicket.swift
 run widget-readout Topspot/Widgets/GatewayActivityReadout.swift
 run relay-mark Topspot/Widgets/RelayGlyphGeometry.swift
 run rate-provenance Topspot/Activity/GatewayRateObservation.swift Topspot/Widgets/GatewayActivityReadout.swift

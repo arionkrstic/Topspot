@@ -45,6 +45,19 @@ public struct StatusPresentation: Equatable, Sendable {
         }
     }
 
+    /// Requested policy and actual relay path are distinct while a handoff is in flight.
+    /// Never call a proposed path, or a control-only/recovering-without-data link, "in use".
+    public static func transportMismatch(requested: DataMode, observed: SessionStatus) -> String? {
+        let actual: TransportKind?
+        switch observed {
+        case .online(let path): actual = path
+        case .controlRecovering(let flowing, _): actual = flowing
+        default: actual = nil
+        }
+        guard let actual, !requested.allowedTransports.contains(actual) else { return nil }
+        return "Requested: " + modeName(requested) + "; currently using " + name(actual) + "."
+    }
+
     /// A missing rate is not proof of idle; an observed numeric zero is. Bound before
     /// conversion so an invalid source never traps or presents a fabricated measurement.
     public static func measuredBytesPerSecond(_ value: Double) -> Int64? {

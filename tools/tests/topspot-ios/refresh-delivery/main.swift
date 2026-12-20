@@ -32,3 +32,44 @@ maySkip.offer(10, receipt: receipt("skipped active")); maySkip.offer(11, receipt
 external[0](false); external[1](true)
 precondition(acks["skipped active"] == [false] && acks["next submitted"] == [true])
 print("Skipped SDK submission cannot acknowledge success or leave a later receipt waiting.")
+
+// This is the actual process registry invoked by the App Intent. Only the OS invocation
+// and the ActivityKit sink are substituted; stale/dropped replies cannot imply success.
+@MainActor func checkProcessContract() async {
+    let registry = GatewayRefreshRegistry { expire in DispatchQueue.main.async(execute: expire) }
+    let id = UUID(), other = UUID()
+    let cold = await registry.refresh(id, UUID()); precondition(!cold)
+
+    var gate = GatewayRefreshGate()
+    gate.start(id)
+    let first = gate.issue(now: 6, span: 30)!
+    var localReads = 0
+    let sdk = GatewayLatestDelivery<Int> { _, done in done(true) }
+    registry.install(id) { sid, observation, reply in
+        guard gate.take(session: sid, ticket: observation, now: 7) else { return false }
+        localReads += 1
+        sdk.offer(localReads, receipt: reply)
+        return true
+    }
+    let wrongSession = await registry.refresh(other, first)
+    let wrongTicket = await registry.refresh(id, UUID())
+    precondition(!wrongSession && !wrongTicket && localReads == 0)
+    let handled = await registry.refresh(id, first)
+    let replayed = await registry.refresh(id, first)
+    precondition(handled && !replayed && localReads == 1)
+
+    var late: ((Bool) -> Void)?
+    registry.install(other) { _, _, reply in late = reply; return true }
+    let old = await registry.refresh(id, first)
+    let timedOut = await registry.refresh(other, UUID())
+    precondition(!old && !timedOut); late?(true)
+    registry.install(other) { _, _, reply in registry.remove(other); reply(true); return true }
+    let retired = await registry.refresh(other, UUID())
+    precondition(!retired)
+    print("Real app-process registry → gate → publisher: only current authorized observation acknowledged; retired, cold, timeout and replay rejected.")
+}
+
+// Hard fail if a future regression drops a checked continuation, without waiting forever.
+DispatchQueue.global().asyncAfter(deadline: .now() + 5) { print("FAIL: no registry outcome"); exit(1) }
+Task { @MainActor in await checkProcessContract(); exit(0) }
+dispatchMain()

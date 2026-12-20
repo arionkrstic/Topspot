@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1.2 — Show selected versus active transport and verify the actual refresh registry.
+
 - 2026-12-19 · W1.1 — Run the inherited SOCKS greeting parser over the production gateway mux fixture.
 
 - 2026-12-19 · I1.2 — Make gateway lifetime totals explicit and consolidate portable presentation checks.

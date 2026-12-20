@@ -28,6 +28,11 @@ struct MenuView: View {
                 }
             }
 
+            if let mismatch = StatusPresentation.transportMismatch(requested: client.mode, observed: client.status) {
+                Label(mismatch, systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).accessibilityElement(children: .combine)
+            }
+
             if client.status != .stopped && (!presentation.relayLinkReady || client.proxyIsUsable) {
                 TrafficView(traffic: client.traffic)
             }
