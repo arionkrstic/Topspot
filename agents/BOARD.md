@@ -143,3 +143,5 @@
 **Done:** P0 per-commit work logging and BLE-first control policy; fork, baseline, source map, roadmap, test protocol and handoff. Last verified upstream: `c5096ae`. No runtime claims.
 
 Claim format: `ID | owner | branch | paths | last verified | next check | blocker`. Leave precise resume instructions on interruption.
+
+- R1.1 | Passthrough integration | main | Active: restore the original child-backed tunnel to normal Connect in the direct-distribution build. Integration owns build graph, records and device handoff; engine, helper, DNS, transport and independent acceptance have separate owners. Baseline 8237b9d. Next: build the exact direct helper and verify disabled sandboxed defaults.

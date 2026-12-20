@@ -1127,3 +1127,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Existing and new control syntax cross-decoded in both directions; package tests passed, and discovery churn preserved 259200 exact bytes while candidates failed.
 - Blockers: Physical cause of peer interface ambiguity and fallback latency not established; unknown paths remain rejected.
 - Next: Test the same revision on both devices with one controlled relay request and compare event order without changing system settings.
+
+## 2026-12-20 · R1.1 · Passthrough integration · main · active
+- Work: Restore original tunnel execution, not the Ethernet prototype; keep existing secure phone relay and transport selection. Integration owns manifests, build verification and documentation.
+- Evidence: Source SHA-256 for the original TunnelEngine matches the fork baseline; Topspot.yml and RouteService on current main select the custom TrialTunnel. No runtime activation.
+- Blockers: Signed, owner-approved physical connectivity and independent rollback evidence are outstanding.
+- Next: Wire one engine owner, distinguish sandboxed and direct distribution, verify owner-scoped teardown, then compile all Apple application targets.

@@ -524,3 +524,4 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 ## Origin and licensing
 
 Topspot is an independent fork of [Passthrough by Dweej Patel](https://github.com/Dweej-Patel/passthrough). This README replaces the upstream project overview for Topspot. See the [original guide](https://github.com/Dweej-Patel/passthrough/blob/c5096aef10e6503a26e3ed9f977a47b51f412022/README.md), [Apache-2.0 license](LICENSE), [NOTICE](NOTICE) and [third-party terms](THIRD_PARTY_NOTICES.md). Inherited documentation, support channels and release instructions describe upstream, not a Topspot release.
+- 2026-12-20 · R1.1 — Began the Passthrough restoration from main. The upstream engine exists at the baseline digest, but the Mac target still dispatches the custom tunnel at this checkpoint.
