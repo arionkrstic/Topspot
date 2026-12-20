@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1.1 — Exercise a real in-process gateway mux through fragmented open, suspension and resume.
+
 - 2026-12-19 · W1.1 — Constrain the Mac proxy fixture to one owned loopback origin and cover exhausted greeting slots.
 
 - 2026-12-19 · I1.2 — Publish only measured current-link rates and refuse a skipped ActivityKit refresh receipt.

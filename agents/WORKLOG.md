@@ -947,3 +947,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: The Linux shared-proxy fixture admits and drains six real sockets. Thirty synthetic allowlist checks and the echo driver self-test passed.
 - Blockers: Apple socket fixture and SOCKS stack still await actual Mac execution.
 - Next: Run the fixture only in a disposable Apple checkout; revert this change to roll back.
+
+## 2026-12-19 · I1.1 · Gateway · feature/topspot-overnight-reliability · active
+- Work: Exercise a real in-process gateway mux through fragmented open, suspension and resume.
+- Evidence: Production mux, record stream and gateway callbacks carried 339802 deterministic bytes and exact EOF. Terminal OPEN failed before the lifecycle fix.
+- Blockers: Authorized transport and echo handler are controlled doubles; no actual radios or egress measured.
+- Next: Rerun this production-source fixture before the attended signed W1 probe; revert this fixture to roll back.

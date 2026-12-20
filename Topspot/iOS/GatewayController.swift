@@ -826,7 +826,7 @@ final class GatewayController: ObservableObject {
             awaitingResume = kind
             mux.streamStates { [weak self, weak mux] states in
                 guard let record = try? ResumeRecord.encode(states.map(StreamPosition.init)) else { return }
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self, weak mux] in
                     // Only on the link this resume is for: a later link of the same kind sends its
                     // own positions, and a second record there would reach the Mac's mux as data.
                     guard let self, let mux, self.mux === mux, !mux.isClosed,
