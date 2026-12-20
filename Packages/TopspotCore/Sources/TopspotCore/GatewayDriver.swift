@@ -110,7 +110,9 @@ public final class GatewayDriver {
         case .authenticating: return .authenticating
         case .clientConnected: return machine.armed.map { .establishingData($0) } ?? .controlConnected
         case .serving(_, let kind): return cellular ? .online(kind) : .offline(.noCellular)
-        case .controlRecovering: return .controlRecovering(dataStillFlowing: machine.active, attempt: 0)
+        case .controlRecovering:
+            // The local transport can remain bound in grace with no cellular egress.
+            return .controlRecovering(dataStillFlowing: cellular ? machine.active : nil, attempt: 0)
         }
     }
 

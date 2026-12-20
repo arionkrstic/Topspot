@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1.1 — Require proof before labeling replacement Bluetooth control authenticated.
+
 - 2026-12-19 · R1.1 — Do not report routing off when helper cleanup is unverified.
 
 - 2026-12-19 · W1.2 — Reject expired incoming link readiness before adopting the socket.

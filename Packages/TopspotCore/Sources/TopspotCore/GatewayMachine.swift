@@ -176,7 +176,7 @@ public struct GatewayMachine: Sendable {
         case .userStop:
             guard running else { return [] }
             defer { running = false }
-            let goodbye: [GatewayEffect] = controlUp && client != nil ? [.send(.goodbye)] : []
+            let goodbye: [GatewayEffect] = acceptsClientMessages ? [.send(.goodbye)] : []
             return goodbye + dropClient() + [.stopAdvertising]
         case .controlConnected:
             guard running else { return [.disconnectControl] }

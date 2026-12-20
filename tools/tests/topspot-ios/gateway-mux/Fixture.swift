@@ -31,9 +31,19 @@ enum Trace { case pathObserved(Path, for: TransportKind) }
 
 final class Gateway {
     var running = true
-    var gateway = (client: Optional(1), active: Optional(TransportKind.peerWiFi))
+    var gateway = (client: Optional(1), active: Optional(TransportKind.peerWiFi),
+                   armed: Optional<TransportKind>.none, status: 0, controlUp: true)
+    var status = 0, activeClient: Int?, activeTransport: TransportKind?, controlConnected = false
+    var controlProven = false
+    final class Peripheral { var prefersLowLatency = false }
+    let peripheral = Peripheral()
+    func assignIfChanged<T: Equatable>(_ key: ReferenceWritableKeyPath<Gateway, T>, _ value: T) {
+        if self[keyPath: key] != value { self[keyPath: key] = value }
+    }
+    func refresh() { refreshPublished() }
+    // EXTRACT REFRESH
     var secure: Identity? = Identity()
-    struct Identity { let sessionHash: Int? = 3 }
+    struct Identity { let sessionHash: Int? = 3; let isEstablished = true }
     let socks = Socks(), muxQueue = DispatchQueue(label: "fixture-mux")
     var mux: Mux?, muxTransport: TransportKind?, muxOwner: Int?, awaitingResume: TransportKind?
     var streams = [TransportKind: RecordByteStream](), dataLinks = [TransportKind: SecureConnection]()
@@ -54,6 +64,13 @@ final class Gateway {
 var failures: [String] = []
 func expect(_ condition: Bool, _ why: String) { if !condition { failures.append(why) } }
 let c = Gateway(), old = SecureConnection(), fresh = SecureConnection()
+// The transport handshake completed, but a returning control link during grace has
+// not yet proved the current client. The screen must not call it connected yet.
+c.refresh()
+expect(!c.controlConnected, "unproven control claimed connected")
+c.controlProven = true
+c.refresh()
+expect(c.controlConnected, "authenticated control not shown connected")
 c.bind(old)
 let oldEvent = c.dataLinks[.peerWiFi]!.onEvent!, oldMux = c.mux!
 let valid = Channel(), wrong = Channel(), queued = Channel(), retired = Channel()

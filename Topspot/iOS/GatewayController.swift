@@ -591,7 +591,7 @@ final class GatewayController: ObservableObject {
         assignIfChanged(\.status, gateway.status)
         assignIfChanged(\.activeClient, gateway.client)
         assignIfChanged(\.activeTransport, gateway.active)
-        assignIfChanged(\.controlConnected, gateway.controlUp && gateway.client != nil && secure?.isEstablished == true)
+        assignIfChanged(\.controlConnected, controlProven && gateway.controlUp && gateway.client != nil && secure?.isEstablished == true)
         // P2.4 (docs/RADIO.md): low connection latency while the link is being set up or BLE
         // carries data, power-saving latency when BLE only carries control.
         peripheral.prefersLowLatency = !controlProven || gateway.armed == .bluetooth || gateway.active == .bluetooth

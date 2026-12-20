@@ -14,7 +14,9 @@ with tempfile.TemporaryDirectory(prefix="topspot-gateway-mux-") as temp:
     main = Path(temp, "main.swift")
     main.write_text((here / "Fixture.swift").read_text()
                     .replace("// EXTRACT ADOPT", method("adopt(", "linkReady("))
-                    .replace("// EXTRACT STARTMUX", method("startMux(", "resume(")))
+                    .replace("// EXTRACT STARTMUX", method("startMux(", "resume("))
+                    .replace("// EXTRACT REFRESH", source[source.index("    private func refreshPublished("):
+                                                        source.index("    var readout: GatewayReadout")]))
     exe = Path(temp, "check")
     subprocess.run(["swiftc", "-swift-version", "5", "-module-cache-path", temp + "/cache",
                     str(main), "-o", str(exe)], check=True, timeout=90)

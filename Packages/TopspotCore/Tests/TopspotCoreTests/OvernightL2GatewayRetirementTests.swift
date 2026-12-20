@@ -21,6 +21,26 @@ final class OvernightL2GatewayRetirementTests: XCTestCase {
         XCTAssertEqual(g.handle(.cellularChanged(true), now: 6), [])
     }
 
+    func testRecoveryCannotTraceAFlowingPathWhileCellularIsDown() {
+        var g = authenticatedGateway(cellular: true, servingPeerWiFi: true)
+        _ = g.handle(.controlLost, now: 2)
+        XCTAssertEqual(GatewayDriver.traceStatus(of: g, cellular: g.cellularAvailable),
+                       .controlRecovering(dataStillFlowing: .peerWiFi, attempt: 0))
+        _ = g.handle(.cellularChanged(false), now: 3)
+        XCTAssertEqual(g.active, .peerWiFi, "the local link can still be held for recovery")
+        XCTAssertEqual(GatewayDriver.traceStatus(of: g, cellular: g.cellularAvailable),
+                       .controlRecovering(dataStillFlowing: nil, attempt: 0))
+    }
+
+    func testStopDuringControlRecoveryDoesNotSendToUnprovenLink() {
+        var g = authenticatedGateway(cellular: true, servingPeerWiFi: true)
+        _ = g.handle(.controlLost, now: 2)
+        _ = g.handle(.controlConnected, now: 3)
+        XCTAssertEqual(g.handle(.userStop, now: 4),
+                       [.closeData(.peerWiFi), .disconnectControl, .stopAdvertising])
+        XCTAssertEqual(g.status, .stopped)
+    }
+
     func testUSBDetachWithMatchingActiveAndRearmClosesExactlyOnce() {
         var g = authenticatedGateway()
         _ = g.handle(.usbAttachment(true), now: 0)

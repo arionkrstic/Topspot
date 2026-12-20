@@ -869,3 +869,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Seven scoped Swift policy checks and four static build wiring guards passed.
 - Blockers: Real process death, kernel route cleanup, and rollback remain unverified; routing is inactive.
 - Next: Keep disabled and document independent cleanup observation before any attended trial. Revert this commit to roll back.
+
+## 2026-12-19 · I1.1 · Gateway · feature/topspot-overnight-reliability · active
+- Work: Require proof before labeling replacement Bluetooth control authenticated.
+- Evidence: Three pre-fix assertions reproduced; 530 Foundation cases and dedicated adapter simulation passed after.
+- Blockers: Phone UI receiving real control proof remains a device test.
+- Next: Run a controlled reconnect and compare handset and Mac status; revert this commit to roll back.
