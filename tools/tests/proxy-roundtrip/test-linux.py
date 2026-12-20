@@ -42,19 +42,22 @@ def line(p):
 
 
 @contextlib.contextmanager
-def open_fixture(exe, mode):
-    with socket.socket() as listener:
-        listener.bind(('127.0.0.1', 0))
-        listener.listen(1)
-        client = socket.create_connection(listener.getsockname(), timeout=1)
-        server, _ = listener.accept()
-    with client, server:
-        p = subprocess.Popen([str(exe), mode, str(server.fileno())], pass_fds=(server.fileno(),),
+def open_fixtures(exe, mode, count):
+    with contextlib.ExitStack() as stack, socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0)); listener.listen(count)
+        clients, servers = [], []
+        for _ in range(count):
+            clients.append(stack.enter_context(socket.create_connection(listener.getsockname(), timeout=2)))
+            server, _ = listener.accept()
+            servers.append(stack.enter_context(server))
+        fds = tuple(s.fileno() for s in servers)
+        p = subprocess.Popen([str(exe), mode, *map(str, fds)], pass_fds=fds,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        server.close()
+        for s in servers: s.close()
+        listener.close()
         try:
             assert line(p) == 'READY'
-            yield p, client
+            yield p, clients
         finally:
             p.stdin.close()
             try:
@@ -63,6 +66,12 @@ def open_fixture(exe, mode):
                 p.kill()
                 p.wait()
             p.stdout.close()
+
+
+@contextlib.contextmanager
+def open_fixture(exe, mode):
+    with open_fixtures(exe, mode, 1) as (p, clients):
+        yield p, clients[0]
 
 
 def phases(p, mode, reply_won):
@@ -224,21 +233,71 @@ def drop_at_open(exe):
         print('PASS drop-at-open: local admission raced loss; no stranded stream or method wait')
 
 
+def capacity_recovery(exe):
+    with open_fixtures(exe, 'budget', 6) as (p, sockets):
+        def command(msg):
+            p.stdin.write(msg + '\n'); p.stdin.flush()
+            return line(p)
+        def admit(n):
+            if n:
+                assert command(f'ACCEPT {n}') == 'SCHEDULED'
+            try:
+                sockets[n].sendall(bytes([5, 1, 0]))
+            except (BrokenPipeError, ConnectionResetError):
+                if n != 4:
+                    raise
+        def method(n):
+            data = bytearray()
+            while len(data) < 2:
+                chunk = sockets[n].recv(2-len(data))
+                assert chunk, 'healthy slot closed before selection'
+                data.extend(chunk)
+            assert data == bytes([5, 0])
+        def eof(n):
+            try:
+                assert not sockets[n].recv(1), 'silent/over-budget client got a reply'
+            except ConnectionResetError:
+                pass
+        def stats(opened, active):
+            end = time.monotonic() + .4
+            while True:
+                v = command('STATS').split()
+                if (v[1], v[2], v[6]) == (str(opened), str(active), str(active)):
+                    return
+                assert time.monotonic() < end, f'slot counts did not settle: {v}'
+                time.sleep(.005)
+        admit(0); method(0)
+        for n in (1, 2, 3): admit(n)
+        stats(4, 4)  # the healthy peer does not count toward three pending admissions
+        admit(4); eof(4); stats(4, 4)
+        for n in (1, 2, 3): eof(n)
+        stats(4, 1)
+        admit(5); method(5); stats(5, 2)
+        for n in (0, 5):
+            sockets[n].sendall(b'?'); assert sockets[n].recv(1) == b'!'
+        p.stdin.write('STOP\nSTOP\n'); p.stdin.flush()
+        stats(5, 0)
+        assert command('CANCELS') == '1 1 1 1 1 1'
+        print('PASS same proxy: 3 stalled + 1 healthy, excess refused; released slots reused, both healthy clients usable')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
-    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open'])
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget'])
     args = parser.parse_args()
     if sys.platform != 'linux' or not shutil.which('swiftc'):
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-linux-admission-') as t:
         exe = build(pathlib.Path(t), args.baseline_source)
-        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open']):
+        for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget']):
             if name == 'race':
                 race_suite(exe)
             elif name == 'handoff':
                 handoff(exe)
             elif name == 'drop-at-open':
                 drop_at_open(exe)
+            elif name == 'budget':
+                capacity_recovery(exe)
             else:
                 check(exe, name, not args.baseline_source)

@@ -55,6 +55,7 @@ final class LocalProxy {
     }
     private var greetings: [ObjectIdentifier: Greeting] = [:]
     private let greetingTimeout: DispatchTimeInterval
+    private let maximumPendingGreetings: Int
     private let queue = DispatchQueue(label: "topspot.proxy")
     private let muxLock = NSLock()
     private var currentMux: Mux?
@@ -70,7 +71,9 @@ final class LocalProxy {
     }
 
     init(port: UInt16 = LocalProxy.defaultPort, greetingTimeout: DispatchTimeInterval = .seconds(8),
-         observe: (@Sendable (Phase) -> Void)? = nil) {
+         maximumPendingGreetings: Int = 128, observe: (@Sendable (Phase) -> Void)? = nil) {
+        precondition(maximumPendingGreetings > 0)
+        self.maximumPendingGreetings = maximumPendingGreetings
         self.observe = observe
         self.greetingTimeout = greetingTimeout
         endpoint = LoopbackProxyListener(port: port)
@@ -123,7 +126,7 @@ final class LocalProxy {
     private func accept(_ connection: NWConnection, over mux: Mux, mark: Mark?) {
         // Limit only clients which have not received the method selection. An
         // established (possibly idle) browser stream does not occupy this budget.
-        guard greetings.count < 128 else { mark?(.limited, nil); return connection.cancel() }
+        guard greetings.count < maximumPendingGreetings else { mark?(.limited, nil); return connection.cancel() }
         let key = ObjectIdentifier(connection)
         let client = ConnectionStream(connection, queue: queue)
         let remote = mux.open(port: MuxSession.socksPort, requireActiveTransport: true)

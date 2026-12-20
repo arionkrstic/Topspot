@@ -941,3 +941,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Production rate and publisher fixtures passed expiry, invalid and unchanged samples, duplicated completion and skipped SDK writes. No additional radio or timers.
 - Blockers: Actual App Intent host process and widget rendering are not verified.
 - Next: On the real signed iPhone confirm a fresh authenticated refresh and an expired tap; revert this change to roll back.
+
+## 2026-12-19 · W1.1 · Mac relay · feature/topspot-overnight-reliability · active
+- Work: Constrain the Mac proxy fixture to one owned loopback origin and cover exhausted greeting slots.
+- Evidence: The Linux shared-proxy fixture admits and drains six real sockets. Thirty synthetic allowlist checks and the echo driver self-test passed.
+- Blockers: Apple socket fixture and SOCKS stack still await actual Mac execution.
+- Next: Run the fixture only in a disposable Apple checkout; revert this change to roll back.

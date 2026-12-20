@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import http.server
 import os
+import random
 import selectors
 import shutil
 import socket
@@ -35,6 +36,19 @@ class Origin(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_POST(self):
+        try:
+            size = int(self.headers.get('Content-Length', ''))
+        except ValueError:
+            size = -1
+        if self.path != '/echo' or not 0 <= size <= 768*1024 + 64:
+            self.send_error(400); return
+        payload = self.rfile.read(size)
+        if len(payload) != size:
+            self.send_error(400); return
+        self.send_response(200); self.send_header('Content-Length', str(size)); self.end_headers()
+        self.wfile.write(payload)
+
     def do_GET(self):
         self.send_response(200)
         self.send_header('Content-Length', str(len(BODY)))
@@ -43,11 +57,11 @@ class Origin(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def fixture(exe, mode):
+def fixture(exe, mode, origin_port=0):
     with socket.socket() as lease:
         lease.bind(('127.0.0.1', 0))
         port = lease.getsockname()[1]
-    proc = subprocess.Popen([str(exe), str(port), mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen([str(exe), str(port), mode, str(origin_port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
@@ -63,6 +77,28 @@ def fixture(exe, mode):
             proc.wait()
         proc.stdout.close()
         proc.stdin.close()
+
+
+def refuse_other_origin(port):
+    # A second socket owned solely by this test; never use another local
+    # service or external destination to evaluate the harness boundary.
+    with socket.socket() as bait, socket.create_connection(('127.0.0.1', port), timeout=3) as client:
+        bait.bind(('127.0.0.1', 0)); bait.listen(1)
+        client.sendall(bytes([5, 1, 0]))
+        assert exact(client, 2) == bytes([5, 0])
+        target = b'\x05\x01\x00\x01\x7f\x00\x00\x01' + struct.pack('!H', bait.getsockname()[1])
+        client.sendall(target)
+        try:
+            assert not client.recv(1), 'fixture allowed an unapproved target'
+        except ConnectionResetError:
+            pass
+        bait.settimeout(.08)
+        try:
+            incoming, _ = bait.accept()
+        except socket.timeout:
+            return
+        with incoming:
+            raise AssertionError('test gateway reached a non-allowlisted origin')
 
 
 def fetch(port, origin, *, split=False, idle=False):
@@ -96,6 +132,42 @@ def fetch(port, origin, *, split=False, idle=False):
                 if line == b'\r\n':
                     break
             assert hashlib.sha256(response.read()).digest() == DIGEST
+
+
+def echo(port, origin, seed):
+    """Pipelined client: deterministic split points, bidirectional payload,
+    backpressure and explicit TCP half-close before reading the echo."""
+    r = random.Random(seed)
+    payload = r.randbytes(768 * 1024 + seed % 61)
+    header = (f'POST /echo HTTP/1.0\r\nHost: localhost\r\nContent-Length: {len(payload)}\r\n\r\n').encode()
+    prelude = bytes([5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1]) + struct.pack('!H', origin)
+    wire = memoryview(prelude + header + payload)
+    with socket.create_connection(('127.0.0.1', port), timeout=8) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+        # Force small splits around both protocol boundaries; larger nonuniform
+        # chunks afterwards cross mux frame and credit-window boundaries.
+        n = 0
+        while n < len(wire):
+            size = r.randrange(1, 6) if n < len(prelude) + 3 else r.randrange(1, 24577)
+            sock.sendall(wire[n:n+size]); n += size
+        sock.shutdown(socket.SHUT_WR)
+        assert exact(sock, 2) == bytes([5, 0])
+        reply = exact(sock, 4)
+        assert reply == bytes([5, 0, 0, 1]), f'unexpected CONNECT reply: {reply[:3]!r}'
+        exact(sock, 6)
+        time.sleep(.04)
+        with sock.makefile('rb') as response:
+            assert response.readline().split()[1] == b'200'
+            while True:
+                h = response.readline()
+                assert h, 'incomplete echo headers'
+                if h == b'\r\n': break
+            digest = hashlib.sha256()
+            received = 0
+            while chunk := response.read(r.randrange(1024, 10241)):
+                digest.update(chunk); received += len(chunk)
+                if received < 65536: time.sleep(.001)
+            assert received == len(payload) and digest.digest() == hashlib.sha256(payload).digest()
 
 
 def negative(exe, mode):
@@ -143,13 +215,14 @@ if __name__ == '__main__':
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-proxy-roundtrip-') as tmp:
         exe = build(Path(tmp))
-        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin) as origin, fixture(exe, 'healthy') as (port, process):
+        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin) as origin, fixture(exe, 'healthy', origin.server_port) as (port, process):
             threading.Thread(target=origin.serve_forever, daemon=True).start()
             try:
                 origin_port = origin.server_port
                 fetch(port, origin_port, split=True, idle=True)
                 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
                     list(pool.map(lambda _: fetch(port, origin_port), range(8)))
+                    list(pool.map(lambda seed: echo(port, origin_port, seed), [31, 197, 4091]))
             finally:
                 origin.shutdown()
             if os.environ.get('TOPSPOT_TEST_BASELINE') != '1':
@@ -157,8 +230,10 @@ if __name__ == '__main__':
                 with selectors.DefaultSelector() as selector:
                     selector.register(process.stdout, selectors.EVENT_READ)
                     assert selector.select(3), 'phase snapshot timed out'
-                    assert process.stdout.readline().strip() == 'MATCHED 9', 'gateway/Mac stages failed to match'
-                print('PASS 9 matched Mac admissions, gateway reads and gateway writes')
-            print(f'PASS production method/CONNECT/local HTTP/EOF/digest: nine streams, {len(BODY)} bytes each')
+                    assert process.stdout.readline().strip() == 'MATCHED 12', 'gateway/Mac stages failed to match'
+                print('PASS 12 matched Mac admissions, gateway reads and gateway writes')
+            refuse_other_origin(port)
+            print('PASS fixture egress restricted to its single controlled origin')
+            print(f'PASS nine local HTTP downloads of {len(BODY)} bytes; three seeded bidirectional 768 KiB echoes, half-close and EOF')
         for mode in ('suspended', 'stalled', 'partial'):
             negative(exe, mode)

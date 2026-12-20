@@ -7,9 +7,50 @@ import Foundation
 import Network
 import PassthroughCore
 
-guard CommandLine.arguments.count == 3, let port = UInt16(CommandLine.arguments[1]),
-      let mode = Mode(rawValue: CommandLine.arguments[2]) else { exit(2) }
+guard CommandLine.arguments.count == 4, let port = UInt16(CommandLine.arguments[1]),
+      let mode = Mode(rawValue: CommandLine.arguments[2]), let origin = UInt16(CommandLine.arguments[3]),
+      mode != .healthy || origin != 0 else { exit(2) }
 enum Mode: String { case healthy, stalled, suspended, partial }
+/// Guard the test harness itself: another process discovering its ephemeral
+/// loopback port must not be able to use the test gateway as a general proxy.
+/// Exact comparison only until the fixed test origin request; never generate
+/// replies or alter bytes. The real SOCKS parser interprets the full request.
+final class OriginOnlyStream: ByteStream, @unchecked Sendable {
+    private let stream: ByteStream
+    private let prefix: [UInt8]
+    private let lock = NSLock()
+    private var consumed = 0
+    private var refused = false
+    init(_ stream: ByteStream, port: UInt16) {
+        self.stream = stream
+        prefix = [5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1, UInt8(port >> 8), UInt8(truncatingIfNeeded: port)]
+    }
+    var onTerminated: (@Sendable (Error?) -> Void)? {
+        get { stream.onTerminated } set { stream.onTerminated = newValue }
+    }
+    func receive(maximumLength: Int, completion: @escaping @Sendable (Data?, Bool, Error?) -> Void) {
+        stream.receive(maximumLength: maximumLength) { [self] data, end, error in
+            let allowed = lock.withLock {
+                guard !refused else { return false }
+                if let data {
+                    let n = min(data.count, prefix.count - consumed)
+                    guard data.prefix(n).elementsEqual(prefix[consumed ..< consumed+n]) else {
+                        refused = true; return false
+                    }
+                    consumed += n
+                }
+                return true
+            }
+            if allowed { completion(data, end, error) }
+            else { stream.cancel(); completion(nil, true, MuxError.linkClosed) }
+        }
+    }
+    func send(_ data: Data?, isComplete: Bool, completion: @escaping @Sendable (Error?) -> Void) {
+        stream.send(data, isComplete: isComplete, completion: completion)
+    }
+    func cancel() { stream.cancel() }
+}
+
 #if FIXTURE_BASELINE
 let proxy = LocalProxy(port: port)
 #else
@@ -46,10 +87,10 @@ let proxy = LocalProxy(port: port, greetingTimeout: .milliseconds(500), observe:
 /// Transparent around the production gateway stream. Tracks the first nonempty
 /// read and first >=2-byte successful write (or split writes); never inspects payloads.
 final class ObservedPhoneStream: ByteStream, @unchecked Sendable {
-    let stream: MuxStream, id: UInt32, trace: BoundaryTrace
+    let stream: ByteStream, id: UInt32, trace: BoundaryTrace
     private let lock = NSLock()
     private var read = false, sent = 0
-    init(_ stream: MuxStream, id: UInt32, trace: BoundaryTrace) {
+    init(_ stream: ByteStream, id: UInt32, trace: BoundaryTrace) {
         self.stream = stream; self.id = id; self.trace = trace
     }
     var onTerminated: (@Sendable (Error?) -> Void)? {
@@ -88,6 +129,7 @@ DispatchQueue.global().async {
 var config = SOCKS5Server.Configuration()
 config.listens = false
 config.logsDestinations = false
+config.allowUDP = false
 // A controlled test origin on loopback, never live cellular egress. This
 // flag is fixture-only; production retains its private-destination policy.
 config.refuseLocalDestinations = false
@@ -108,12 +150,13 @@ func activate() {
         guard port == MuxSession.socksPort else { return stream.cancel() }
         switch mode {
         case .healthy:
+            let guarded = OriginOnlyStream(stream, port: origin)
             #if FIXTURE_BASELINE
-            socks.accept(stream)
+            socks.accept(guarded)
             #else
             stream.observeStreamID { id in
                 trace.note(id, .admitted)
-                socks.accept(ObservedPhoneStream(stream, id: id, trace: trace))
+                socks.accept(ObservedPhoneStream(guarded, id: id, trace: trace))
             }
             #endif
         case .partial: stream.send(Data([5]), isComplete: false) { _ in }

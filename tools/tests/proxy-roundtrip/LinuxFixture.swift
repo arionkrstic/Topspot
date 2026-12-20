@@ -82,7 +82,8 @@ final class Peer: ByteStream, @unchecked Sendable {
                         reply(Data([0]), for: frame.stream)
                     }
                 }
-            } else if frame.kind == .data, mode == "one" || mode == "healthy" {
+            } else if frame.kind == .data,
+                      mode == "one" || mode == "healthy" || (mode == "budget" && (frame.stream == 1 || frame.stream >= 9)) {
                 for byte: UInt8 in frame.payload == Data([0x3f]) ? [0x21] : mode == "one" ? [5] : [5, 0] {
                     buffered.append(MuxFrame(.data, stream: frame.stream, payload: Data([byte])).encoded)
                 }
@@ -108,6 +109,7 @@ final class Peer: ByteStream, @unchecked Sendable {
 let mode = CommandLine.arguments[1], fd = Int32(CommandLine.arguments[2])!
 let q = DispatchQueue(label: "fixture.mux")
 let client = NWConnection(fd), peer = Peer(mode, queue: q)
+let clients = [client] + CommandLine.arguments.dropFirst(3).map { NWConnection(Int32($0)!) }
 let mux = Mux(transport: peer, isOpener: true, queue: q, resumable: true)
 mux.start()
 q.sync {}
@@ -143,13 +145,23 @@ final class TraceCheck: @unchecked Sendable {
     }
 }
 let trace = TraceCheck()
-let proxy = LocalProxy(port: 0, greetingTimeout: .milliseconds((mode == "handoff" || mode == "drop-at-open") ? 1500 : 150), observe: { trace.note($0) })
+let ms = (mode == "budget") ? 650 : ((mode == "handoff" || mode == "drop-at-open") ? 1500 : 150)
+let proxy = LocalProxy(port: 0, greetingTimeout: .milliseconds(ms),
+                       maximumPendingGreetings: mode == "budget" ? 3 : 128, observe: { trace.note($0) })
 #endif
 proxy.mux = mux
 proxy.endpoint.onConnection?(client)
 print("READY"); fflush(stdout)
 var deferredRead: (@Sendable (Data?, Bool, Error?) -> Void)?
 while let command = readLine() {
+    if mode == "budget" {
+        if command.hasPrefix("ACCEPT "), let index = Int(command.dropFirst(7)), clients.indices.contains(index) {
+            proxy.endpoint.onConnection?(clients[index]); print("SCHEDULED"); fflush(stdout)
+        }
+        if command == "CANCELS" {
+            print(clients.map { String($0.cancelCount) }.joined(separator:" ")); fflush(stdout)
+        }
+    }
     if mode == "drop-at-open", command == "RELEASE" {
         let end = DispatchTime.now() + .milliseconds(500)
         while proxy.counters.openConnections == 0, DispatchTime.now() < end { usleep(1000) }
