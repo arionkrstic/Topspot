@@ -1013,3 +1013,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Controlled interruption after one byte resumed the original handler, selected once and preserved following bytes. Shared source extraction can build a second local fixture.
 - Blockers: No CONNECT, RF, carrier, or actual OS path claim.
 - Next: Rerun the shared-source fixture and Apple local controlled path before paired W1; revert these fixture changes to roll back.
+
+## 2026-12-19 · W1.1 · Mac relay · feature/topspot-overnight-reliability · active
+- Work: Join a real local client, production Mac relay and the real gateway method parser in one repeatable check.
+- Evidence: Four Linux TCP connections verified split/coalesced negotiation, refusal and EOF; all sessions and splices closed.
+- Blockers: Controlled transport and post-greeting sink are local. Ordinary app Internet, Apple CONNECT and physical handshake remain unverified.
+- Next: Run the confined Mac fixture before one attended same-build paired object; revert this fixture to roll back.

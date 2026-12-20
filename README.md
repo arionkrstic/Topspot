@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · W1.1 — Join a real local client, production Mac relay and the real gateway method parser in one repeatable check.
+
 - 2026-12-19 · W1.1 — Exercise the real SOCKS method negotiation through an interrupted partial greeting.
 
 - 2026-12-19 · N1.1 — Make the generic iPhoneOS SDK a selectable unsigned build gate with separate output.

@@ -5,6 +5,7 @@ NOT a test of Apple's listener, the phone SOCKS parser or end-to-end egress.
 import argparse
 import contextlib
 import concurrent.futures
+import runpy
 import pathlib
 import selectors
 import shutil
@@ -23,7 +24,7 @@ def build(tmp, baseline):
     proxy = pathlib.Path(baseline) if baseline else ROOT / 'Topspot/macOS/LocalProxy.swift'
     parts = [(core / 'ByteStream.swift').read_text().split('/// A TCP connection as a')[0],
              (core / 'Mux.swift').read_text(), (core / 'Splice.swift').read_text(),
-             proxy.read_text(), (HERE / 'LinuxFixture.swift').read_text()]
+             proxy.read_text(), (HERE / 'LoopbackSocket.swift').read_text(), (HERE / 'LinuxFixture.swift').read_text()]
     source = '\n'.join(line for p in parts for line in p.splitlines()
                        if line not in ('import Network', 'import PassthroughCore'))
     (tmp / 'main.swift').write_text(source)
@@ -316,14 +317,69 @@ def phase_limits(exe, mode):
             print(f'PASS registration ended at {elapsed:.3f}s; no delayed OPEN when mux recovered')
 
 
+def build_gateway(work):
+    # Use the gateway's existing source assembler. Its controller/parser methods
+    # and no-egress post-greeting sentinel stay identical in both fixtures.
+    gateway_path = HERE.parent / 'topspot-ios/gateway-handoff/test.py'
+    gateway = runpy.run_path(str(gateway_path))
+    proxy = (ROOT / 'Topspot/macOS/LocalProxy.swift').read_text()
+    portable_proxy = work / 'CrossLocalProxy.swift'
+    portable_proxy.write_text('\n'.join(line for line in proxy.splitlines()
+            if line not in ('import Network', 'import PassthroughCore')))
+    splice = ROOT / 'Packages/PassthroughCore/Sources/PassthroughCore/Splice.swift'
+    entry = (HERE / 'OvernightL1GatewayEntry.swift').read_text()
+    return gateway['build'](work, main_transform=lambda main: gateway['preamble'](main) + '\n' + entry,
+                         extra_sources=(portable_proxy, splice, HERE / 'LoopbackSocket.swift'),
+                         repository=ROOT)
+
+
+def gateway_hello(exe):
+    from run import exact  # same real TCP reader the Apple fixture uses
+
+    with open_fixtures(exe, 'gateway', 4) as (p, c):
+        def command(word):
+            p.stdin.write(word + '\n'); p.stdin.flush()
+            return line(p)
+        def state(expected):
+            until = time.monotonic() + 1
+            while command('STATE') != expected:
+                assert time.monotonic() < until, f'gateway did not settle at {expected}'
+                time.sleep(.005)
+        def closed(sock):
+            try:
+                assert not sock.recv(1), 'unexpected trailing byte'
+            except ConnectionResetError:
+                pass
+        # Read the selected method over real client TCP, not a stream/timer flag.
+        for part in (bytes([5]), bytes([1]), bytes([0, 0xa9, 0x37])):
+            c[0].sendall(part); time.sleep(.005)
+        assert exact(c[0], 2) == bytes([5, 0])
+        c[1].sendall(bytes([5, 1, 0, 0xa9, 0x37]))
+        assert exact(c[1], 2) == bytes([5, 0])
+        c[2].sendall(bytes([5, 1, 2]))
+        assert exact(c[2], 2) == bytes([5, 0xff]); closed(c[2])
+        c[3].sendall(bytes([5])); c[3].shutdown(socket.SHUT_WR); closed(c[3])
+        state('STATE 2 2 2 4')  # sentinel prefixes / active SOCKS / active proxy / admissions
+        assert command('STOP') == 'STOPPED'
+        state('STATE 2 0 0 4')
+        print('PASS integrated real TCP -> LocalProxy/Splice -> both Mux/RecordByteStreams -> '
+              'production iPhone admission/SOCKS greeting: fragmented/coalesced, exact trailing bytes, '
+              'refusal, EOF and cleanup. No CONNECT, external egress or device.')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline-source', help='exact old LocalProxy.swift for a genuine red run')
-    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration'])
+    parser.add_argument('--case', choices=['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration', 'gateway'])
     args = parser.parse_args()
     if sys.platform != 'linux' or not shutil.which('swiftc'):
         sys.exit(77)
     with tempfile.TemporaryDirectory(prefix='topspot-linux-admission-') as t:
+        if args.case == 'gateway':
+            if args.baseline_source:
+                parser.error('--baseline-source applies to local-admission cases, not --case gateway')
+            gateway_hello(build_gateway(pathlib.Path(t)))
+            sys.exit(0)
         exe = build(pathlib.Path(t), args.baseline_source)
         for name in ([args.case] if args.case else ['suspended', 'stalled', 'one', 'healthy', 'race', 'handoff', 'drop-at-open', 'budget', 'preconnect', 'idle', 'registration']):
             if name == 'race':
