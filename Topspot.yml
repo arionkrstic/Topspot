@@ -114,6 +114,7 @@ targets:
     info:
       path: Topspot/macOS/Info.plist
       properties:
+        CFBundlePackageType: 'APPL'
         CFBundleDisplayName: Topspot
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -200,6 +201,7 @@ targets:
     info:
       path: Topspot/iOS/Info.plist
       properties:
+        CFBundlePackageType: 'APPL'
         CFBundleDisplayName: Topspot
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -244,6 +246,7 @@ targets:
     info:
       path: Topspot/Widgets/Info.plist
       properties:
+        CFBundlePackageType: 'XPC!'
         CFBundleDisplayName: Topspot
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

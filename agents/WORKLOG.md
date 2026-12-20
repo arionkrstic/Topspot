@@ -1097,3 +1097,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Starting commit a6c32d0, 797 Linux package tests and exact Core CI passed; six disjoint review lanes use independent checkouts.
 - Blockers: Native routed browsing and restoration not yet verified. No live device changes authorized.
 - Next: Fix generated metadata first; integrate the engine, helper, planner, transport, lifecycle and UI against controlled tests.
+
+## 2026-12-20 · N1.1 · Dot integrator · main · done
+- Work: Match checked-in app and widget metadata to XcodeGen and restore the iPhone session URL scheme.
+- Evidence: All three plist files parse with exact product types and expected URL registration; all 17 unsigned-smoke tooling fixtures passed.
+- Blockers: Actual regeneration and compile on Apple SDKs have not yet run in this workspace.
+- Next: Run the unchanged unsigned SDK checks before installing; revert this commit only to roll back the metadata correction.

@@ -1,6 +1,7 @@
 # Topspot · work board · 2026-12-20
 
 **Native routing review**
+- `N1.1 | Dot integrator | main | Match checked-in app and widget metadata to XcodeGen and restore the iPhone session URL scheme. | All three plist files parse with exact product types and expected URL registration; all 17 unsigned-smoke tooling fixtures passed. | Run the unchanged unsigned SDK checks before installing; revert this commit only to roll back the metadata correction. | Actual regeneration and compile on Apple SDKs have not yet run in this workspace.`
 - `R1.1 | Dot integrator | main | Start native routing integration from the latest already-published relay fixes. | Starting commit a6c32d0, 797 Linux package tests and exact Core CI passed; six disjoint review lanes use independent checkouts. | Fix generated metadata first; integrate the engine, helper, planner, transport, lifecycle and UI against controlled tests. | Native routed browsing and restoration not yet verified. No live device changes authorized.`
 - R1.1: engine ownership and teardown; supported helper/IPC; route and DNS coexistence; authorized transport continuity; connection orchestration; UI and integration tests. All isolated at a6c32d0. Integrator owns shared config and documentation; main receives only verified work.
 
