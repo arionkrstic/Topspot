@@ -212,24 +212,19 @@ public struct GatewayMachine: Sendable {
             return received(message, now: now)
         case .localTransportsChanged(let transports):
             localTransports = transports
-            guard controlUp, client != nil else { return [] }
-            var effects: [GatewayEffect] = [.send(.capabilities(CapabilityAdvert(dataTransports: transports)))]
-            if let armed, !transports.contains(armed) {
-                effects.append(.closeData(armed))
-                self.armed = nil
-            }
-            return effects
+            // The retained client during grace is not proof on the new control link.
+            // Local loss still takes effect while control is absent or being authenticated.
+            let publish: [GatewayEffect] = acceptsClientMessages
+                ? [.send(.capabilities(CapabilityAdvert(dataTransports: transports)))] : []
+            return publish + retireData { !transports.contains($0) }
         case .usbAttachment(let attached):
             usbAttached = attached
             guard !attached else { return [] }
-            var effects: [GatewayEffect] = []
-            if armed == .usb { effects.append(.closeData(.usb)); armed = nil }
-            if active == .usb { effects.append(.closeData(.usb)); active = nil }
-            return effects
+            return retireData { $0 == .usb }
         case .cellularChanged(let available):
             guard available != cellularAvailable else { return [] }
             cellularAvailable = available
-            guard controlUp, client != nil else { return [] }
+            guard acceptsClientMessages else { return [] }
             return [.send(.gatewayStatus(GatewayStatus(cellularAvailable: available)))]
         case .dataLinkBound(let kind):
             guard controlUp, authenticated, client != nil, armed == kind else { return [.closeData(kind)] }
@@ -367,13 +362,21 @@ public struct GatewayMachine: Sendable {
         return nil
     }
 
-    private mutating func closeAll() -> [GatewayEffect] {
+    /// Local path loss is authoritative even without control. A same-kind re-arm and
+    /// live link occupy the same physical slot; retire both roles but close it only once.
+    private mutating func retireData(where matches: (TransportKind) -> Bool) -> [GatewayEffect] {
+        let retiredArm = armed.flatMap { matches($0) ? $0 : nil }
         var effects: [GatewayEffect] = []
-        if let armed { effects.append(.closeData(armed)) }
-        if let active, active != armed { effects.append(.closeData(active)) }
-        armed = nil
-        active = nil
-        controlLostAt = nil
+        if let retiredArm { effects.append(.closeData(retiredArm)); armed = nil }
+        if let active, matches(active) {
+            if active != retiredArm { effects.append(.closeData(active)) }
+            self.active = nil
+        }
         return effects
+    }
+
+    private mutating func closeAll() -> [GatewayEffect] {
+        controlLostAt = nil
+        return retireData { _ in true }
     }
 }

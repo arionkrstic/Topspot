@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-19 · I1.1 — Retire terminal gateway mux generations and report capabilities only on authenticated control.
+
 - 2026-12-19 · W1.1 — Exercise real loopback admission at the SOCKS greeting deadline.
 
 - 2026-12-19 · W1.1 — Refuse fresh clients on suspended mux and bound unfinished SOCKS method negotiation.

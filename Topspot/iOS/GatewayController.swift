@@ -818,12 +818,13 @@ final class GatewayController: ObservableObject {
         if let mux, !mux.isClosed, muxOwner == client {
             if let old = muxTransport, old != kind { detach(old) }
             awaitingResume = kind
-            mux.streamStates { [weak self] states in
+            mux.streamStates { [weak self, weak mux] states in
                 guard let record = try? ResumeRecord.encode(states.map(StreamPosition.init)) else { return }
                 DispatchQueue.main.async {
                     // Only on the link this resume is for: a later link of the same kind sends its
                     // own positions, and a second record there would reach the Mac's mux as data.
-                    guard let self, self.streams[kind] === stream else { return }
+                    guard let self, let mux, self.mux === mux, !mux.isClosed,
+                          self.awaitingResume == kind, self.streams[kind] === stream else { return }
                     if kind == .bluetooth { self.sendBluetoothData(record) } else { self.dataLinks[kind]?.send(record) }
                 }
             }
@@ -837,7 +838,7 @@ final class GatewayController: ObservableObject {
             // OPEN arrives on the mux queue. Commit handler creation on the same queue
             // as stop/revoke/adoption so a queued OPEN cannot outlive its own session.
             DispatchQueue.main.async {
-                guard let self, let newMux, self.running, self.mux === newMux,
+                guard let self, let newMux, !newMux.isClosed, self.running, self.mux === newMux,
                       self.muxOwner == client, self.gateway.client == client else {
                     muxStream.cancel()
                     return
@@ -847,10 +848,16 @@ final class GatewayController: ObservableObject {
         }
         newMux.onClose = { [weak self, weak newMux] _ in
             DispatchQueue.main.async {
-                guard let self, self.mux === newMux else { return }
+                guard let self, let newMux, self.mux === newMux else { return }
+                // Its old transport may already have closed while a new authenticated
+                // link awaits this mux's positions. Nothing can resume a terminal mux.
+                // Retire that candidate rather than leaving a bound link with no reader.
+                let kind = self.awaitingResume ?? self.muxTransport
                 self.mux = nil
                 self.muxTransport = nil
                 self.muxOwner = nil
+                self.awaitingResume = nil
+                if let kind, self.streams[kind] != nil { self.linkFailed(kind) }
             }
         }
         newMux.start()

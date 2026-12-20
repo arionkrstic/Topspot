@@ -851,3 +851,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Sixteen concurrent Linux fixture admissions drained underlying sockets and splices exactly once after reply or timeout.
 - Blockers: No physical phone or Mac socket proof on this fixture.
 - Next: Repeat on Apple using the production transport and bound port. Revert this fixture if needed.
+
+## 2026-12-19 · I1.1 · Gateway · feature/topspot-overnight-reliability · active
+- Work: Retire terminal gateway mux generations and report capabilities only on authenticated control.
+- Evidence: Fortified lifecycle seam reproducers and sixty focused Linux core cases passed.
+- Blockers: No physical egress or lock evidence.
+- Next: Repeat reconnect with control and cellular lost independently; revert this commit to roll back.

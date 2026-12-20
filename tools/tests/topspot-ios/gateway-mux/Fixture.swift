@@ -9,7 +9,8 @@ final class SecureConnection {
     var onEvent: ((Event) -> Void)?
     var acceptedPath: Path? = .peer
     func cancel() {}
-    func send(_ bytes: Data) {}
+    var sent = 0
+    func send(_ bytes: Data) { sent += 1 }
 }
 final class RecordByteStream { init(link: SecureConnection) {} }
 struct StreamPosition { init(_ state: Int) {} }
@@ -21,7 +22,8 @@ final class Mux {
     var onOpen: ((UInt16, Channel) -> Void)?
     var onClose: ((Error?) -> Void)?
     init(transport: RecordByteStream, isOpener: Bool, queue: DispatchQueue, sessionID: String, resumable: Bool) {}
-    func streamStates(_ complete: @escaping ([Int]) -> Void) { complete([]) }
+    var pendingPositions: (([Int]) -> Void)?
+    func streamStates(_ complete: @escaping ([Int]) -> Void) { pendingPositions = complete }
     func start() {}
 }
 final class Socks { var accepts = 0; func accept(_ stream: Channel) { accepts += 1 } }
@@ -40,7 +42,8 @@ final class Gateway {
     func detach(_ kind: TransportKind) {}
     func sendBluetoothData(_ data: Data) {}
     func record(_ trace: Trace) {}
-    func linkFailed(_ kind: TransportKind) { losses.append(kind) }
+    func linkFailed(_ kind: TransportKind) { losses.append(kind); streams[kind] = nil; dataLinks[kind] = nil }
+    func waitForReply(_ kind: TransportKind) { startMux(on: kind) }
     func endMux() { mux = nil; muxOwner = nil; muxTransport = nil; awaitingResume = nil }
     func linkReady(_ kind: TransportKind, path: Path?) { startMux(on: kind) }
     func bind(_ link: SecureConnection) { adopt(link, kind: .peerWiFi) }
@@ -82,9 +85,25 @@ DispatchQueue.main.async {
         expect(c.socks.accepts == 2 && current.cancelled == 0, "only valid opens may start sessions")
         expect(c.records == [Data([1]), Data([3])], "retired data reached replacement stream")
         expect(c.losses.isEmpty, "retired close reached replacement link")
-        if !failures.isEmpty { for f in failures { print("FAIL: " + f) }; exit(1) }
-        print("PASS: current/retired gateway OPEN, data, close and wrong-port callbacks")
-        exit(0)
+        // Terminal expiry happens on the mux queue. A new data link can already be
+        // bound and awaiting resume when those terminal callbacks reach the main queue.
+        let ending = c.mux!, duringClose = Channel()
+        c.waitForReply(.peerWiFi)
+        expect(c.awaitingResume == .peerWiFi, "fixture entered resume")
+        ending.onOpen?(MuxSession.socksPort, duringClose)
+        ending.isClosed = true
+        ending.pendingPositions?([1])
+        ending.onClose?(nil)
+        ending.onClose?(nil)  // harmless even if teardown is delivered twice
+        DispatchQueue.main.async {
+            expect(duringClose.cancelled == 1, "terminal mux created a handler")
+            expect(fresh.sent == 0, "terminal mux sent a stale resume record")
+            expect(c.mux == nil && c.awaitingResume == nil, "terminal mux left a pending resume")
+            expect(c.losses == [.peerWiFi] && c.streams.isEmpty, "terminal candidate retired exactly once")
+            if !failures.isEmpty { for f in failures { print("FAIL: " + f) }; exit(1) }
+            print("PASS: gateway OPEN/data/close + terminal mux during resume")
+            exit(0)
+        }
     }
 }
 dispatchMain()
