@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-21 · R1.1 — The phone rejected an unavailable peer path during a stall. A separate cellular-scoped system query worked while raw DNS to the default resolver timed out.
+
 - 2026-12-20 · R1.1 — The peer connection reset before the Mac closed it. A separate Bluetooth-only trial reproduced the phone DNS timeout.
 
 - 2026-12-20 · R1.1 — Installed the signed Mac update. In an isolated peer session, DNS over both public address families led to verified HTTPS pages. A phone-resolver timeout and later stalls still block normal use.

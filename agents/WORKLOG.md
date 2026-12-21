@@ -1379,3 +1379,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Bluetooth returned a matching answer from the explicit control resolver but timed out through the device resolver over UDP and TCP. In a paced peer run all 108 submitted writes completed locally; the Mac then received a reset on the established peer path. Control accepted the next proposal.
 - Blockers: The reset source is not yet known. The peer trial also failed the immediate network snapshot check. A subsequent check matched the original DNS, default interface and helper launch count, with system SOCKS off and ordinary HTTPS working.
 - Next: Correlate the first phone-side link event with the Mac reset, classify device resolvers without recording addresses and repeat the isolated trials. Retain the previous signed apps for rollback.
+
+## 2026-12-21 · R1.1 · Relay egress · fix/mac-route-election-26713f4 · active
+- Work: Resumed isolated testing from bc8979a with private instrumentation on both endpoints. No route takeover.
+- Evidence: The phone received A, AAAA and SOA results using its system resolver scoped to cellular. Its only enumerated default resolver was private IPv4. Direct UDP and TCP through the relay timed out; the established phone path was rejected as unavailable before the control session ended. Restoration checks passed.
+- Blockers: Need to distinguish discovery lifetime from transport loss and test the scoped API through the relay itself. No system-wide acceptance.
+- Next: Compare explicit-resolver traffic and peer discovery lifetime. Preserve the paired signed apps for rollback; never relax the path gate.
