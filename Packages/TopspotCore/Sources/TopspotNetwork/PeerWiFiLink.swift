@@ -136,6 +136,7 @@ public final class SecureConnection {
     private let queue: DispatchQueue
     private var announcedReady = false
     private var stopped = false
+    private var heldBrowser: NWBrowser?
     private let expected: TransportKind
     private let readyTimeout: TimeInterval?
     private let clock: () -> TimeInterval
@@ -221,6 +222,29 @@ public final class SecureConnection {
     /// Ends the connection without reporting an event: for an attempt the caller gave up.
     public func cancel() { finish(nil, stopping: connection.cancel) }
 
+    /// Keeps the originating peer browser alive (handlers cleared) until this link
+    /// finishes or deallocates; a stopped link cancels the browser at once.
+    func holdDiscovery(_ browser: NWBrowser) {
+        browser.browseResultsChangedHandler = nil
+        browser.stateUpdateHandler = nil
+        guard !stopped else {
+            browser.cancel()
+            return
+        }
+        guard heldBrowser !== browser else { return }
+        let previous = heldBrowser
+        heldBrowser = browser
+        previous?.cancel()
+    }
+
+    private func releaseDiscovery() {
+        let browser = heldBrowser
+        heldBrowser = nil
+        browser?.cancel()
+    }
+
+    deinit { releaseDiscovery() }
+
     private func armDeadline() {
         guard !session.isEstablished, !session.hasFailed, deadlineTimer == nil else { return }
         if session.readyDeadline == nil, let readyTimeout { session.readyDeadline = clock() + readyTimeout }
@@ -268,6 +292,7 @@ public final class SecureConnection {
         let report = onEvent
         onEvent = nil
         stopping()
+        releaseDiscovery()
         if let event { report?(event) }
     }
 
@@ -745,12 +770,16 @@ public final class PeerWiFiDialer {
         browser.start(queue: queue)
     }
 
-    private func stopBrowsing() {
+    private func detachBrowser() -> NWBrowser? {
         let retired = browser
         browser = nil
         retired?.browseResultsChangedHandler = nil
         retired?.stateUpdateHandler = nil
-        retired?.cancel()
+        return retired
+    }
+
+    private func stopBrowsing() {
+        detachBrowser()?.cancel()
     }
 
     private func resultsChanged(_ results: Set<NWBrowser.Result>, tag wanted: String) {
@@ -811,10 +840,16 @@ public final class PeerWiFiDialer {
                     link.cancel()
                     return self.evaluate()
                 }
-                // `stop()` cancels every other attempt and the browser before the hand-over.
-                let report = self.onBound
+                // `stop()` cancels every other attempt and wakeup before the hand-over;
+                // only an accepted link keeps the detached browser alive until it finishes.
+                guard let report = self.onBound else {
+                    self.stop()
+                    link.cancel()
+                    return
+                }
+                if let retainedBrowser = self.detachBrowser() { link.holdDiscovery(retainedBrowser) }
                 self.stop()
-                report?(link)
+                report(link)
             case .failed(let failure, let observed):
                 self.candidates?.failed(target, failure, now: self.clock())
                 self.onAttemptFailed?(failure, observed)

@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-21 · R1.1 — The accepted peer link now keeps discovery alive until disconnect. Two instrumented trials passed all 16 checks each, including HTTPS after 15 idle seconds. The signed build without test switches still needs its own paired run.
+
 - 2026-12-21 · R1.1 — Phone DNS answered over UDP and TCP on forced peer Wi-Fi. HTTPS stalled after idle with normal discovery teardown. Keeping discovery open in a test build passed the same idle check. The app change and longer tests are pending.
 
 - 2026-12-21 · R1.1 — Redirected DNS now asks iOS for records on cellular instead of sending packets to the Wi-Fi router. Mac controls passed, including a restart with a query pending; [phone DNS and sustained peer traffic](docs/ROUTING.md) still need a paired run.
