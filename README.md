@@ -4,7 +4,7 @@
 
 [Current work](agents/BOARD.md) · [Engineering log](agents/WORKLOG.md) · [Mandatory recording rules](AGENTS.md)
 
-**An explicit relay transfer worked in an owner-run device test; system-wide routing is not yet verified.** A SOCKS handshake and separate HTTPS requests succeeded on the test pair, but ordinary traffic still used the Mac’s normal route during the reported test. That does not establish standalone radio reliability or cellular egress. Use the current revision’s [native Mac checks](docs/NATIVE-MAC-CHECK.md) and do not infer a device result from an unsigned build. The [direct-distribution candidate](evidence/PASSTHROUGH-RESTORE-HANDOFF.md) now uses the original Passthrough engine; the standard sandboxed build deliberately stays relay-only. Neither the upstream installer nor a successful build proves system-wide access.
+**Peer Wi-Fi carried DNS and HTTPS on a real Mac and iPhone. System-wide routing is still unverified.** The normal signed iPhone app and a routing-disabled Mac test client passed 48 checks across three connections, including a page load after 45 seconds idle. Only test requests used the relay. The Mac stayed connected to Wi-Fi; these runs do not establish operation without an access point or independently verify carrier egress. Use the current revision’s [native Mac checks](docs/NATIVE-MAC-CHECK.md) and do not infer a device result from an unsigned build. The [direct-distribution candidate](evidence/PASSTHROUGH-RESTORE-HANDOFF.md) now uses the original Passthrough engine; the standard sandboxed build deliberately stays relay-only. Neither the upstream installer nor a successful build proves system-wide access.
 
 [Execution plan](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Design](docs/DESIGN.md) · [Upstream audit](docs/UPSTREAM.md) · [Test plan](evidence/README.md) · [Board](agents/BOARD.md) · [Map](agents/MAP.md) · [Contributor rules](AGENTS.md)
 
@@ -68,6 +68,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **S1.2** Test denied permissions, wrong peers, stale resumes, invalid lengths and quotas. No proxy beyond loopback without an authenticated channel.
 
 ### W1 · First usable connection
+
+- [x] **W1.2 · Isolated peer test** — Start sharing, authenticate, use phone DNS over TCP and command 5, load verified pages after idle, then disconnect cleanly. See the [device record](agents/WORKLOG.md).
 
 - [ ] **W1.1** Use public Bonjour and peer-to-peer networking. Check actual interface, path and cellular egress for both address families; reject ambiguous paths in strict mode.
 - [ ] **W1.2** Start with loopback SOCKS and a foreground phone. Test explicit Wi-Fi only, USB only when secured, Connect, Stop, cellular loss and clean disconnect.
@@ -142,6 +144,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-21 · R1.1 — After Start on the phone, three forced peer Wi-Fi sessions passed 16/16, 19/19 and 13/13 checks with clean teardown. Phone DNS, verified HTTPS, IPv4 and IPv6 worked. System routing stayed off.
 
 - 2026-12-21 · R1.1 — The normal signed phone build installed and launched wirelessly. Three Mac attempts timed out during Bluetooth authentication, before peer Wi-Fi or DNS. Confirm the gateway is running before repeating the idle test.
 

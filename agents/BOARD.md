@@ -3,13 +3,13 @@
 - `W1.2 | Trace integration | fix/mac-route-election-26713f4 | Phone peer labels and recorder regression | done: 70689c4 passed the export test and all 809 portable tests. No filter change.`
 
 - `R1.1 | DNS integration | fix/mac-route-election-26713f4 | Direct Mac setting, versioned start and resolver checks | done: signed and installed 70689c4, launch and unchanged networking verified. VPN default still takes precedence.`
-- `R1.1 | Relay egress | fix/mac-route-election-26713f4 | Phone SOCKS, CellularDNS and egress tests | active: PeerWiFiLink.swift now retains discovery for the accepted link. Two instrumented idle trials passed; 12 replay scenarios and 122 peer/trace checks passed. Normal build installed; blocked at Bluetooth authentication. Confirm Start on the phone before repeating isolated tests.`
+- `R1.1 | Relay egress | fix/mac-route-election-26713f4 | Phone SOCKS, CellularDNS and egress tests | done: signed phone build 371ab6a passed 48/48 checks with the routing-disabled Mac client after Start. Ordinary Mac routing remains a separate test.`
 
-- `W1.2 | Peer startup | fix/mac-route-election-26713f4 | PeerWiFiLink.swift and pending-links replay | Peer accepted on hardware. | paused: verify forced peer browsing after DNS recovery.`
+- `W1.2 | Peer startup | fix/mac-route-election-26713f4 | PeerWiFiLink.swift and pending-links replay | done: forced peer Wi-Fi carried verified pages after idle, including a 45-second pause. Background operation not tested.`
 
 - `R1.1 | Peer DNS | fix/mac-route-election-26713f4 | RoutingHelper and DNS replay | Temporary failure recovery tested, signed Mac build installed. | blocked: verify VPN DNS with no access point and check restoration.`
 
-- `R1.1 | Relay isolation | fix/mac-route-election-26713f4 | Mac diagnostic build and DNS checks | Physical peer DNS verified with isolated IPv6; irregular intervals stalled. | paused: preserve VPN policy and investigate numeric IPv4 egress and peer liveness.`
+- `R1.1 | Relay isolation | fix/mac-route-election-26713f4 | Mac diagnostic build and DNS checks | done: numeric IPv4 and IPv6 HTTPS passed twice each; all three isolated sessions ended by request, with VPN DNS inventory unchanged.`
 
 **Native routing review**
 - `R1.1 | Mac route election | fix/mac-route-election-26713f4 | Retain failed-start receipts and permit narrow link scope transitions. | 115 policy assertions; signed direct build | Awaiting attended verification of actual transition and traffic.`
