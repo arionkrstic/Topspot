@@ -3,7 +3,7 @@
 - `W1.2 | Trace integration | fix/mac-route-election-26713f4 | Phone peer labels and recorder regression | done: 70689c4 passed the export test and all 809 portable tests. No filter change.`
 
 - `R1.1 | DNS integration | fix/mac-route-election-26713f4 | Direct Mac setting, versioned start and resolver checks | done: signed and installed 70689c4, launch and unchanged networking verified. VPN default still takes precedence.`
-- `R1.1 | Relay egress | fix/mac-route-election-26713f4 | Phone SOCKS, CellularDNS and egress tests | active: PeerWiFiLink.swift now retains discovery for the accepted link. Two instrumented idle trials passed; 12 replay scenarios and 122 peer/trace checks passed. Pending: signed normal phone build on the pair, routing off.`
+- `R1.1 | Relay egress | fix/mac-route-election-26713f4 | Phone SOCKS, CellularDNS and egress tests | active: PeerWiFiLink.swift now retains discovery for the accepted link. Two instrumented idle trials passed; 12 replay scenarios and 122 peer/trace checks passed. Normal build installed; blocked at Bluetooth authentication. Confirm Start on the phone before repeating isolated tests.`
 
 - `W1.2 | Peer startup | fix/mac-route-election-26713f4 | PeerWiFiLink.swift and pending-links replay | Peer accepted on hardware. | paused: verify forced peer browsing after DNS recovery.`
 
