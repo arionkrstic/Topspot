@@ -114,10 +114,10 @@ enum NativeDNSVerification {
         guard fcntl(fd, F_SETFD, FD_CLOEXEC) >= 0,
               fcntl(fd, F_SETFL, O_NONBLOCK) >= 0,
               connect(fd, addr.pointee.ai_addr, addr.pointee.ai_addrlen) == 0 else { return false }
-        // Stagger SOA, A, SOA, A on one connected socket. Keep both transactions
+        // Alternate SOA and A through the final third of the budget. Keep both transactions
         // outstanding so a slow first reply still counts during the retry window.
         let id = UInt16.random(in: .min ... .max), addressID = id ^ 0x8000
-        let attempts = retry ? 4 : 1
+        let attempts = retry ? 6 : 1
         var next = ContinuousClock.now, sent = 0
         let spacing = next.duration(to: deadline) / 6
         var buffer = [UInt8](repeating: 0, count: 4097)
@@ -154,7 +154,9 @@ extension NativeRouteCoexistence {
         // not over ordinary Wi-Fi. A successful reply alone would not establish this.
         try validateAfterActivation(interface: interface)
         // Bound total activation time; never use a public fallback when scoped DNS failed.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        // A VPN forwarder can return SERVFAIL while its upstream path is being rebuilt.
+        // Keep the ordinary relay budget unchanged and share one cap across VPN servers.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(preservingVPNDefaultDNS ? 6 : 3))
         let servers = dnsServers.prefix(3)
         for (index, server) in servers.enumerated() {
             let now = ContinuousClock.now
@@ -165,7 +167,7 @@ extension NativeRouteCoexistence {
                 return
             }
         }
-        throw CoexistenceIssue.dnsResponse
+        throw preservingVPNDefaultDNS ? CoexistenceIssue.vpnDNSResponse : CoexistenceIssue.dnsResponse
     }
 }
 #endif

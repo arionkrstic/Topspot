@@ -602,7 +602,7 @@ public final class PeerWiFiListener: HandshakeListener {
                    timeout: PeerWiFiListener.handshakeTimeout, readyTimeout: SecureConnection.defaultReadyTimeout)
     }
 
-    /// Publishes `_topspot._tcp` with a random instance name and the session's tag, on
+    /// Publishes `_topspot._tcp` with a session-specific instance name and TXT tag, on
     /// peer-to-peer interfaces only where the system honours the prohibitions. Listener
     /// errors arrive through `onFailure`.
     /// - Parameter makeSession: a fresh initiator session for each incoming connection.
@@ -613,7 +613,7 @@ public final class PeerWiFiListener: HandshakeListener {
             guard let self, self.generation == current else { return }
             do {
                 let listener = try NWListener(using: TopspotBonjour.parameters(prohibiting: excluded))
-                listener.service = NWListener.Service(name: UUID().uuidString, type: TopspotBonjour.serviceType,
+                listener.service = NWListener.Service(name: "ts-" + tag, type: TopspotBonjour.serviceType,
                                                       txtRecord: NWTXTRecord([TopspotBonjour.tagKey: tag]))
                 self.run(listener, generation: current)
             } catch {
@@ -663,6 +663,8 @@ public final class PeerWiFiDialer {
     /// No candidate bound within the limits. The dialer has stopped; report the data
     /// link as failed.
     public var onExhausted: ((PeerCandidateExhaustion) -> Void)?
+    public var onDial: ((_ direct: Bool) -> Void)?
+    private var directTarget: Target?
 
     private struct Target: Hashable {
         let endpoint: NWEndpoint
@@ -698,6 +700,16 @@ public final class PeerWiFiDialer {
             guard let self, self.generation == current else { return }
             self.prohibited = excluded
             self.browse(tag: wanted, generation: current)
+            // If browsing has produced no eligible dial, resolve the known instance
+            // directly. Use the same attempt budget, path checks and authentication.
+            self.queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.generation == current, self.browser != nil,
+                      self.candidates?.attemptsMade == 0 else { return }
+                let endpoint = NWEndpoint.service(name: "ts-" + wanted, type: TopspotBonjour.serviceType,
+                                                  domain: "local.", interface: nil)
+                self.directTarget = Target(endpoint: endpoint, interfaceName: nil)
+                self.resultsChanged([], tag: wanted)
+            }
         }
         evaluate()
     }
@@ -709,6 +721,7 @@ public final class PeerWiFiDialer {
         stopBrowsing()
         pending.cancelAll()
         candidates = nil
+        directTarget = nil
         makeSession = nil
         interfaces = [:]
         prohibited = []
@@ -749,6 +762,9 @@ public final class PeerWiFiDialer {
             let names: [String?] = result.interfaces.isEmpty ? [nil] : result.interfaces.map { Optional($0.name) }
             advertisements += names.map { PeerAdvertisement(id: Target(endpoint: result.endpoint, interfaceName: $0), interfaceName: $0) }
         }
+        if let directTarget, !advertisements.contains(where: { $0.id == directTarget }) {
+            advertisements.append(PeerAdvertisement(id: directTarget, interfaceName: nil))
+        }
         candidates?.update(advertisements, now: clock())
         evaluate()
     }
@@ -780,6 +796,7 @@ public final class PeerWiFiDialer {
             return exhaust(.attempts)
         }
         let pinned = target.interfaceName.flatMap { interfaces[$0] }
+        onDial?(target == directTarget)
         let connection = NWConnection(to: target.endpoint,
                                       using: TopspotBonjour.parameters(prohibiting: prohibited, requiring: pinned))
         let link = SecureConnection(connection: connection, session: session, queue: queue)

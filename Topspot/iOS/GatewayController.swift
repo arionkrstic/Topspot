@@ -698,8 +698,15 @@ final class GatewayController: ObservableObject {
             // The dialer tries every advertisement carrying the session tag until one completes
             // the bound handshake, so a copied advertisement cannot block peer Wi-Fi.
             dialer.onBound = { [weak self] link in self?.adopt(link, kind: .peerWiFi) }
-            dialer.onAttemptFailed = { [weak self] _, observed in if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) } }
-            dialer.onExhausted = { [weak self] _ in self?.linkFailed(.peerWiFi) }
+            dialer.onDial = { [weak self] direct in self?.record(.lifecycle(direct ? "peerDirectDial" : "peerBrowseDial")) }
+            dialer.onAttemptFailed = { [weak self] reason, observed in
+                self?.record(.lifecycle("peerAttempt:" + reason.rawValue))
+                if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) }
+            }
+            dialer.onExhausted = { [weak self] reason in
+                self?.record(.lifecycle("peerSearch:" + reason.rawValue))
+                self?.linkFailed(.peerWiFi)
+            }
             dialer.start(sessionHash: sessionHash) {
                 try SecureStreamSession(responder: identity, clientKey: clientKey, sessionHash: sessionHash, armed: .peerWiFi)
             }
@@ -918,6 +925,7 @@ final class GatewayController: ObservableObject {
             dialer.stop()
             dialer.onBound = nil
             dialer.onAttemptFailed = nil
+            dialer.onDial = nil
             dialer.onExhausted = nil
         case .usb:
             usbListener.stop()

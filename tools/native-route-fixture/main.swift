@@ -12,6 +12,7 @@ final class Effects: NativeRouteEffects {
     var calls: [String] = []
     var activationMayHaveReachedHelper = true
     var activationFailure: String?
+    var failedInterface: String?
     func greet(_ f: @escaping (Result<Void, NativeProbeFailure>) -> Void) { calls.append("greet"); greeted=f }
     func prepare(_ f: @escaping (NativePreparation) -> Void) { calls.append("prepare"); prepared=f }
     func activate(_ f: @escaping (String?) -> Void) { calls.append("begin"); activated=f }
@@ -36,6 +37,13 @@ func make(_ e:Effects, enabled:Bool = true)->NativeRouteSession {
 }
 func begin(_ s:NativeRouteSession, _ e:Effects) {
     e.greeted?(.success(())); e.prepared?(.installed); e.activated?("utun17")
+}
+do {
+    let e=Effects(),s=make(e); e.greeted?(.success(())); e.prepared?(.installed)
+    e.failedInterface="utun17"; e.activationFailure="split DNS changed"; e.activated?(nil)
+    check(s.phase == .failed && s.cleanupUnverified && !e.calls.contains("verify:utun17"),"failed activation must not verify as active")
+    s.observedRestoration(of:"utun18"); check(s.cleanupUnverified,"other interface cannot clear failed start")
+    s.observedRestoration(of:"utun17"); check(!s.cleanupUnverified,"failed start lost its interface receipt")
 }
 do {
     let e=Effects(), s=make(e); begin(s,e)

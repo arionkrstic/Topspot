@@ -141,12 +141,18 @@ enum NativeRouteInventory {
 
 #if os(macOS)
 extension NativeRouteCoexistence {
+    struct ElectionFailure: Error { let reason: String }
     static func preflight() throws -> Self { try Self(NativeRouteInventory.read()) }
     func validateInitialActivation(interface: String) throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        try Self.waitForInitialElection(until: deadline, now: { .now },
+        var reason: String?
+        do { try Self.waitForInitialElection(until: deadline, now: { .now },
             pause: { Thread.sleep(forTimeInterval: $0) }) {
-            try validateAfterActivation(NativeRouteInventory.read(until: deadline), interface: interface)
+            try validateAfterActivation(NativeRouteInventory.read(until: deadline), interface: interface, report: { reason = $0 })
+        } } catch CoexistenceIssue.changed {
+            throw ElectionFailure(reason: reason ?? CoexistenceIssue.changed.rawValue)
+        } catch CoexistenceIssue.inventory where ContinuousClock.now >= deadline && reason != nil {
+            throw ElectionFailure(reason: reason ?? CoexistenceIssue.changed.rawValue)
         }
     }
     func validateAfterActivation(interface: String) throws {

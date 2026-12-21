@@ -44,6 +44,9 @@ public enum TraceEvent: Equatable, Sendable {
     public static let lifecycleNames: Set<String> = [
         "launch", "foreground", "background", "locked", "unlocked", "suspended", "terminated",
         "listenerStarted", "listenerFailed", "browserStarted", "browserFailed",
+        "peerDirectDial", "peerBrowseDial", "peerAttempt:handshakeFailed", "peerAttempt:wrongPath",
+        "peerAttempt:unverifiedPath", "peerAttempt:connectionFailed", "peerAttempt:timedOut",
+        "peerSearch:discoveryUnavailable", "peerSearch:deadline", "peerSearch:attempts",
         "pairingRevoked", "probeControlReplay", "probeDataReplay", "probePlaintextGrant",
     ]
 }

@@ -37,7 +37,12 @@ enum DataLinkError: Error { case readyTimedOut }
 // Inert Bonjour and socket shells: these only deliver the same event shapes
 // to the production dialer. They never create a radio connection or authorize a path.
 struct NWInterface: Hashable { let name: String }
-struct NWEndpoint: Hashable { let name: String }
+struct NWEndpoint: Hashable {
+    let name: String
+    static func service(name: String, type: String, domain: String, interface: NWInterface?) -> Self {
+        Self(name: "\(name).\(type).\(domain)")
+    }
+}
 struct NWConnection { let to: NWEndpoint; let using: Bool }
 public struct SecureStreamSession {}
 enum PeerDiscoveryTag { static func tag(sessionHash: Data) -> String { "fixture" } }
@@ -263,6 +268,29 @@ private func testSpentBudgetDoesNotWakeForRetries() {
            "normal timeout and budget exhaustion remain unchanged")
 }
 
+private func testSilentBrowse() {
+    DispatchTime.seconds = 0
+    let q = DispatchQueue()
+    let d = PeerWiFiDialer(queue: q, clock: { DispatchTime.seconds })
+    SecureConnection.opened = []
+    var bound = 0
+    d.onBound = { _ in bound += 1 }
+    d.start(sessionHash: Data()) { SecureStreamSession() }
+    DispatchTime.seconds = 2
+    q.drain()
+    expect(SecureConnection.opened == ["ts-fixture._fixture._tcp.local."], "silent browse must resolve the session instance")
+    expect(bound == 0, "resolution alone cannot bind")
+    SecureConnection.last?.emit(.ready)
+    expect(bound == 1, "bound fallback handed off once")
+    d.stop()
+    SecureConnection.opened = []
+    d.start(sessionHash: Data()) { SecureStreamSession() }
+    d.stop()
+    DispatchTime.seconds = 5
+    q.drain()
+    expect(SecureConnection.opened.isEmpty, "no direct lookup after stop")
+}
+testSilentBrowse()
 testDiscoveryWakeCoalescing()
 testLateDiscoverySnapshotsDoNotRetireBoundLink()
 testSpentBudgetDoesNotWakeForRetries()
@@ -271,5 +299,5 @@ testLateReady(at: 106.125)
 testTimelyReadyAndKeyReuse()
 testTimerFirst()
 testNoPendingTimeoutForDialer()
-print("8 peer timer and pending-link scenarios; \(failures) failed assertions")
+print("9 peer timer and pending-link scenarios; \(failures) failed assertions")
 exit(failures == 0 ? 0 : 1)

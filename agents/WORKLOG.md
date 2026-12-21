@@ -1247,3 +1247,63 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Linux Swift 6.4.3: 86 coexistence assertions, six loopback scenarios and 23 diagnostic checks passed. See [baseline comparison](../evidence/DNS-STARTUP-AUDIT.md).
 - Blockers: Updated Mac target and physical cellular DNS still unverified.
 - Next: Run python3 tools/tests/dns-startup/run.py on macOS and follow the signed direct test handoff. Revert the readiness change for rollback.
+
+## 2026-12-20 · R1.1 · Mac route election · fix/mac-route-election-26713f4 · active
+- Work: Investigate the protected-row comparison after disassociation; recover local election and receipt changes on the restored engine.
+- Evidence: A passive observer counted five protected rows while associated and seven without Wi-Fi association. The new IPv4 link rows had /4 and /32 lengths. The observer lost its baseline during a partial installation. No exact failing prefix is established.
+- Blockers: Physical Connect stopped on a route mismatch. Prefix lengths alone do not justify an exemption.
+- Next: Replay the exact local multicast and limited-broadcast scope transition in fixtures, test negative cases and preserve all other routing protections.
+
+## 2026-12-20 · R1.1 · Mac route election · fix/mac-route-election-26713f4 · blocked
+- Work: Limit scope transition handling to two IPv4 direct-link prefixes. Require the original VPN's scoped row and unique usable replacement. Preserve split DNS, VPN unicast and failure checks.
+- Evidence: Before the change, the synthetic scope transition failed with CoexistenceIssue.changed. Afterward python3 tools/test-native-coexistence.py passed 115 assertions, route orchestration passed 56 checks, and six DNS cases passed. The signed direct Mac build succeeded.
+- Blockers: The precise failing physical route, multicast forwarding behavior, cellular DNS and end-to-end application traffic remain unverified.
+- Next: Run an attended no-AP test with the same VPN, capture redacted row classes, and verify DNS, ordinary HTTPS and restoration. Revert this commit for the prior policy.
+
+## 2026-12-20 · W1.2 · Peer startup · fix/mac-route-election-26713f4 · active
+- Work: Isolate peer establishment in PeerWiFiLink and pending-links replay on 99a47b1.
+- Evidence: Mac registered Bonjour; both peers missed readiness, including in forced mode. Bluetooth routed probe passed separately.
+- Blockers: No physical iPhone exposed by xcdevice. Discovery versus connection failure unresolved.
+- Next: Replay absent browse results and check bounded session-specific resolution. Preserve authentication and path gates.
+
+## 2026-12-20 · W1.2 · Peer startup · fix/mac-route-election-26713f4 · blocked
+- Work: Publish an ephemeral session-derived instance and resolve it after two seconds without a dial. Keep TXT browsing, limits, path validation and authentication. Add phone dial and failure markers.
+- Evidence: sh tools/tests/topspot-network/pending-links/test.sh went from two failed assertions to zero across nine scenarios. 24 focused peer tests passed. Signed Mac and phone builds verified; Mac installed and launched.
+- Blockers: Xcode CoreDevice plugin load failure, first-launch status 69. No phone deployment or physical P2P proof. Silent browsing is a hypothesis.
+- Next: Complete Xcode setup, run xcrun devicectl list devices, deploy matching phone app and check forced peer-only connection with phone foreground and Mac disassociated. Compare peerBrowseDial/peerDirectDial, pathAccepted, routed probe and restoration. Restore prior Mac bundle to roll back.
+
+## 2026-12-20 · R1.1 · Peer DNS · fix/mac-route-election-26713f4 · active
+- Work: Diagnose selected resolver failure after peer establishment on the local W1.2 build.
+- Evidence: Phone accepted peer and Mac reported ready on AWDL. No proof of ordinary browsing.
+- Blockers: No attended retest during investigation.
+- Next: Trace resolver selection and test startup using isolated fixtures.
+
+## 2026-12-20 · R1.1 · Peer DNS · fix/mac-route-election-26713f4 · blocked
+- Work: Extend selected VPN DNS response budget to six seconds, retry later within each server budget and distinguish the VPN failure from the relay. No alternate resolver.
+- Evidence: System resolver recorded repeated VPN SERVFAIL during peer session. Recovery fixture failed after four probes before change and passed on fifth after. Eight DNS scenarios, 115 coexistence assertions and two unprivileged child starts passed. Signed Mac app installed and launched.
+- Blockers: Persistent upstream failure remains a hard stop. No attended route test.
+- Next: Force peer without infrastructure association; check selected DNS, ordinary browsing and restoration. Restore previous Mac bundle for rollback.
+
+## 2026-12-20 · W1.2 · Peer startup · fix/mac-route-election-26713f4 · paused
+- Work: Allow fixed peer dial and failure labels through trace filtering.
+- Evidence: Peer accepted on hardware. Marker test failed before change; 35 focused tests and nine replay scenarios passed after. Signed phone diagnostic build not deployed.
+- Blockers: Existing phone trace cannot distinguish browse and direct dial. Peer establishment is not proof of routed internet.
+- Next: Compare forced peer session to automatic selection after resolver recovery. Previous phone build remains compatible.
+
+## 2026-12-20 · R1.1 · Relay isolation · fix/mac-route-election-26713f4 · active
+- Work: Separate direct phone DNS from VPN forwarding with no system route changes.
+- Evidence: Longer startup retry did not resolve physical failure.
+- Blockers: No live route or access point changes authorized for this run.
+- Next: Test the authenticated relay only and inspect VPN ownership.
+
+## 2026-12-20 · R1.1 · Relay isolation · fix/mac-route-election-26713f4 · paused
+- Work: Used a separate signed relay-only Mac build with routing compiled out and a loopback bridge limited to fixed verifier questions over the paired phone. No installed app replacement or resolver assignment.
+- Evidence: Physical phone, peer-only. The native verifier accepted 16 consecutive root authority checks, then 10 consecutive address checks in a separate run suppressing the authority query. Each run ended with a separate successful HTTPS request by name. An earlier spaced run stalled after four passes. Bluetooth comparison passed eight spaced checks. Numeric IPv4 and phone resolver timed out in comparison runs; the phone resolver succeeded once. Resolver comparisons do not establish a carrier restriction.
+- Blockers: The diagnostic IPv6 resolver is not the system VPN resolver. Native helper launch count remained unchanged. No system DNS, no-access-point or sustained idle acceptance claimed.
+- Next: Isolate peer idle gaps and phone resolver address-family selection. Keep VPN ownership and private suffix protections. No live changes to roll back.
+
+## 2026-12-20 · R1.1 · DNS integration · fix/mac-route-election-26713f4 · active
+- Work: Integrate the tested IPv6 resolver as an explicit choice in the direct Mac build. Keep VPN precedence, private DNS rules and the phone default. Use isolated SSD copies for implementation and review.
+- Evidence: Prior peer-only comparison supports this specific resolver, not a general address-family diagnosis.
+- Blockers: Physical VPN DNS and intermittent peer loss remain open. No live routing changes planned.
+- Next: Check the real selection, publication and verification paths against ordinary, absent and VPN DNS; sign and compare the installed bundle.

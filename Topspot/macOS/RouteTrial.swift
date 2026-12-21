@@ -102,6 +102,7 @@ private final class MacRouteEffects: NativeRouteEffects {
     private var expectedIndex: UInt32 = 0
     private let helper: RoutingHelperClient
     var activationFailure: String?
+    var failedInterface: String?
     var activationMayHaveReachedHelper: Bool {
         MainActor.assumeIsolated { helper.activationServiceID != nil }
     }
@@ -151,6 +152,15 @@ private final class MacRouteEffects: NativeRouteEffects {
                 guard !self.retired else { return }
                 // Helper errors expose only a fixed vocabulary; never publish arbitrary NSError text.
                 self.activationFailure = (error as? RoutingHelperClient.Failure)?.errorDescription
+                if let id = helper.activationServiceID, let message = activationFailure {
+                    let fields = message.split(separator: "|", maxSplits: 3)
+                    if fields.count == 4, fields[0] == "receipt", let index = UInt32(fields[2]),
+                       let r = NativeRouteRemoval.Receipt(interface: String(fields[1]), index: index, serviceID: id.uuidString) {
+                        failedInterface = r.name
+                        receipt((r.name, r.index, r.serviceID))
+                        activationFailure = String(fields[3])
+                    }
+                }
                 completion(nil)
             }
         }

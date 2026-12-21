@@ -143,6 +143,17 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · R1.1 — Started integrating the isolated IPv6 DNS path as an explicit Mac choice. Keep VPN DNS ownership and the existing phone default.
+
+- 2026-12-20 · R1.1 — Physical peer relay: native verifier passed repeated address and authority queries via an isolated IPv6 resolver test. Default VPN DNS and peer stalls remain open. No system routing exercised.
+
+- 2026-12-20 · R1.1 — Extended bounded VPN DNS retries and separated VPN and phone DNS errors. Eight loopback cases passed. Ordinary browsing remains blocked pending a device retest.
+- 2026-12-20 · W1.2 — Added session-name resolution after silent browsing. Peer link observed on hardware; dial markers now survive trace filtering. Internet traffic remains unverified.
+
+- 2026-12-20 · R1.1 — Permit a scoped original multicast or limited-broadcast link with a unique new direct owner; retain exact VPN unicast checks. Device confirmation pending.
+
+- 2026-12-20 · R1.1 — Reproduce a protected-route mismatch when a Mac leaves infrastructure Wi-Fi before starting the direct relay.
+
 - 2026-12-20 · R1.1 — Retry DNS startup on the selected resolver; recheck routes and forwarding before success.
 
 - 2026-12-20 · R1.1 — Investigate selected-resolver readiness on restored routing at a445a34.

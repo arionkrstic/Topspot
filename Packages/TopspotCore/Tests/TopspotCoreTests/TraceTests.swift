@@ -53,7 +53,8 @@ final class TraceTests: XCTestCase {
 
     func testRevocationAndProbeMarkersAreLifecycleNames() {
         var trace = TraceRecorder(origin: 0)
-        let names = ["pairingRevoked", "probeControlReplay", "probeDataReplay", "probePlaintextGrant"]
+        let names = ["pairingRevoked", "probeControlReplay", "probeDataReplay", "probePlaintextGrant",
+                     "peerDirectDial", "peerBrowseDial", "peerAttempt:timedOut", "peerSearch:deadline"]
         for (index, name) in names.enumerated() { trace.record(.lifecycle(name), now: Double(index)) }
         XCTAssertEqual(trace.all.map(\.value), names)
         XCTAssertTrue(trace.all.allSatisfy { $0.kind == "lifecycle" })

@@ -26,6 +26,8 @@ def respond(query, mode, seen):
         return None
     # REFUSED for every question, or NOTIMP for SOA only.
     code = 5 if mode == 'refused' else 4 if mode == 'fallback' and question == SOA else 0
+    if mode == 'servfail' or (mode == 'recover' and len(seen) <= 4):
+        code = 2
     header = query[:2] + struct.pack('!5H', 0x8180 | code, 1, int(not code), 0, 0)
     if code:
         return header + question
@@ -35,7 +37,7 @@ def respond(query, mode, seen):
 
 def run(binary, mode):
     seen = []
-    expected = 'yes' if mode in ('loss', 'fallback', 'delayed', 'healthy') else 'no'
+    expected = 'yes' if mode in ('loss', 'fallback', 'delayed', 'healthy', 'recover') else 'no'
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(('127.0.0.1', 0))
         sock.settimeout(0.05)
@@ -73,7 +75,7 @@ def main():
         # Omit only the trailing adapter that depends on the rest of the Mac helper.
         portable.write_text(SOURCE.read_text().split('\n#if os(macOS)\nextension NativeRouteCoexistence', 1)[0])
         subprocess.run(['swiftc', portable, HERE / 'main.swift', '-o', binary], check=True)
-        for mode in ('healthy', 'loss', 'fallback', 'delayed', 'refused', 'silent'):
+        for mode in ('recover', 'healthy', 'loss', 'fallback', 'delayed', 'refused', 'silent', 'servfail'):
             run(binary, mode)
 
 

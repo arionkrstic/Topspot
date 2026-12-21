@@ -9,7 +9,8 @@ enum CoexistenceIssue: String, Error, LocalizedError {
     case privateDNS = "Topspot cannot preserve the route to an existing private or scoped DNS resolver."
     case changed = "Another network's routes or split DNS changed; reconnect to re-evaluate them."
     case activation = "Topspot's routed interface or selected DNS resolver is not active yet."
-    case dnsResponse = "The selected DNS resolver did not return a valid answer."
+    case dnsResponse = "The phone relay DNS check failed."
+    case vpnDNSResponse = "VPN DNS could not resolve the test query. Check the VPN’s upstream DNS and retry."
     var errorDescription: String? { rawValue }
 }
 
@@ -22,6 +23,12 @@ struct CoexistenceNetwork {
         var scoped: Bool
         var unusable: Bool
         var ephemeral: Bool
+
+        var isLocalHousekeepingLink: Bool {
+            guard prefix == CIDR("224.0.0.0/4") || prefix == CIDR("255.255.255.255/32"),
+                  gateway.hasPrefix("link#"), let index = UInt32(gateway.dropFirst(5)) else { return false }
+            return index > 0 && gateway == "link#\(index)" && !unusable && !ephemeral
+        }
     }
     struct Resolver: Hashable {
         var domain = ""
@@ -192,19 +199,26 @@ struct NativeRouteCoexistence {
 
     static func waitForInitialElection(until deadline: ContinuousClock.Instant, now: () -> ContinuousClock.Instant,
                                        pause: (TimeInterval) -> Void, verify: () throws -> Void) throws {
+        var last = CoexistenceIssue.activation
         while now() < deadline {
             do { try verify(); return }
-            catch CoexistenceIssue.activation {
+            catch let issue as CoexistenceIssue where issue == .activation || issue == .changed {
+                // Only during initial configd election, never during heartbeat checks.
+                // Never accept a changed baseline; require the entire policy to pass.
+                last = issue
                 let remaining = now().duration(to: deadline).components
                 let seconds = Double(remaining.seconds) + Double(remaining.attoseconds) * 1e-18
                 guard seconds > 0 else { break }
                 pause(min(0.12, seconds))
             }
         }
-        throw CoexistenceIssue.activation
+        throw last
     }
 
     func validateAfterActivation(_ current: Network, interface name: String) throws {
+        try validateAfterActivation(current, interface: name, report: { _ in })
+    }
+    func validateAfterActivation(_ current: Network, interface name: String, report: (String) -> Void) throws {
         guard current.interfaces[name] == .pointToPoint else { throw CoexistenceIssue.activation }
         try Self.checkRoutes(current, excluding: name)
         for half in Self.halves {
@@ -235,14 +249,33 @@ struct NativeRouteCoexistence {
         for rule in original {
             let competitors = now.filter { $0.scope == rule.scope && $0.domain == rule.domain &&
                 (rule.scope == .global || $0.iface == rule.iface) }
-            guard competitors.allSatisfy({ original.contains($0) }) else { throw CoexistenceIssue.changed }
+            guard competitors.allSatisfy({ original.contains($0) }) else { report("A competing split DNS rule appeared."); throw CoexistenceIssue.changed }
         }
-        guard original.isSubset(of: now), now.allSatisfy({ current.splitDNSHasIndependentPath($0, excluding: name) }) else { throw CoexistenceIssue.changed }
+        guard original.isSubset(of: now) else { report("An existing split DNS rule disappeared."); throw CoexistenceIssue.changed }
+        guard now.allSatisfy({ current.splitDNSHasIndependentPath($0, excluding: name) }) else { report("A split resolver lost its independent route."); throw CoexistenceIssue.changed }
         let protected = baseline.routes.filter {
             !$0.ephemeral && !$0.scoped && $0.prefix.prefixLength > 1 &&
                 baseline.interfaces[$0.iface] == .pointToPoint
         }
         let currentRows = Set(current.routes)
-        guard protected.allSatisfy(currentRows.contains) else { throw CoexistenceIssue.changed }
+        for old in protected where !currentRows.contains(old) {
+            // A new primary service can take the default multicast and limited
+            // broadcast role. Require the VPN's own link to remain intact.
+            guard old.isLocalHousekeepingLink else {
+                report("A protected IPv\(old.prefix.isIPv6 ? 6 : 4) /\(old.prefix.prefixLength) VPN route changed.")
+                throw CoexistenceIssue.changed
+            }
+            var scoped = old
+            scoped.scoped = true
+            let replacements = currentRows.filter { !$0.scoped && $0.prefix == old.prefix }
+            guard current.interfaces[old.iface] == .pointToPoint, currentRows.contains(scoped),
+                  replacements.count == 1, let next = replacements.first,
+                  next.isLocalHousekeepingLink, next.iface != old.iface, next.gateway != old.gateway,
+                  next.iface == name || current.interfaces[next.iface] == .ordinary,
+                  !currentRows.contains(where: { !$0.scoped && $0.iface == name && $0.prefix != old.prefix && old.prefix.contains($0.prefix) }) else {
+                report(old.prefix.prefixLength == 4 ? "The multicast link lost its protected path." : "The broadcast link lost its protected path.")
+                throw CoexistenceIssue.changed
+            }
+        }
     }
 }

@@ -76,6 +76,16 @@ check("ordinary Internet DNS uses only the virtual phone resolver", p.dnsServers
 check("old LAN search suffixes retain their own resolver", p.supplementalDNS == ["lab.invalid":["192.168.5.1"]])
 let active = installed(b,p)
 try p.validateAfterActivation(active, interface:"virtual30")
+var settleCount = 0
+do {
+    let t = ContinuousClock.now
+    try NativeRouteCoexistence.waitForInitialElection(until:t.advanced(by:.seconds(1)),now:{.now},pause:{_ in}) {
+        settleCount += 1
+        if settleCount == 1 { throw CoexistenceIssue.changed }
+        try p.validateAfterActivation(active, interface:"virtual30")
+    }
+} catch { print("FAIL: transient election rejected before second complete validation"); exit(1) }
+check("revalidates the full policy after election churn", settleCount == 2)
 check("unassociated operating-system scoped tunnel default is not an exit node", true)
 for (address, name) in [("1.0.0.20","virtual30"),("2001:db8:444::1","virtual30"),("100.100.100.100","private9"),
                         ("fd7a:115c:a1e0::1","private9"),("172.16.30.22","private9"),("203.0.113.1","private9"),
@@ -145,6 +155,37 @@ refuses("malformed scoped DNS is not downgraded to unscoped", .inventory) { _ = 
 let onlyBLE = try net("Destination Gateway Flags Netif\n127 127.0.0.1 UCS loop3","Destination Gateway Flags Netif\n::1 ::1 UHL loop3",dns:"No DNS configuration available")
 let bp = try NativeRouteCoexistence(onlyBLE); try bp.validateAfterActivation(installed(onlyBLE,bp),interface:"virtual30")
 check("no physical Wi-Fi default required for a BLE path", true)
+// Synthetic no-AP fixture: the VPN stays up but loses the unscoped default-link role.
+let noAP = try net("Destination Gateway Flags Netif\n127 127.0.0.1 UCS loop3\n100.64/10 link#9 UCS private9", "Destination Gateway Flags Netif\n::1 ::1 UHL loop3", dns:primaryVPN)
+func vpnRows(_ rows: String) throws -> [N.Route] {
+    try io.routes("Destination Gateway Flags Netif\n" + rows, v6:false)
+}
+for prefix in ["160/4", "198.51.100.42/32", "224.0.0/4", "255.255.255.255/32"] {
+    var advertised = noAP
+    advertised.routes += try vpnRows("\(prefix) link#9 UCS private9")
+    let plan = try NativeRouteCoexistence(advertised)
+    let missing = installed(noAP,plan)
+    refuses("missing VPN \(prefix) remains protected", .changed) {
+        try plan.validateAfterActivation(missing,interface:"virtual30")
+    }
+    for rows in ["\(prefix) link#21 UCS virtual30", "\(prefix) link#9 UCSI private9", "\(prefix) link#8 UCSI private9\n\(prefix) link#21 UCS virtual30", "\(prefix) link#9 UCSI private9\n\(prefix) 192.0.2.1 UCS virtual30"] {
+        var wrong = missing
+        wrong.routes += try vpnRows(rows)
+        refuses("reject incomplete or redirected \(prefix)", .changed) {
+            try plan.validateAfterActivation(wrong,interface:"virtual30")
+        }
+    }
+    for target in ["link#21 UCS virtual30", "link#6 UCS wiredA"] {
+        var moved = missing
+        moved.routes += try vpnRows("\(prefix) link#9 UCSI private9\n\(prefix) \(target)")
+        if prefix == "160/4" || prefix == "198.51.100.42/32" {
+            refuses("no unicast VPN diversion \(prefix)", .changed) { try plan.validateAfterActivation(moved,interface:"virtual30") }
+        } else {
+            try plan.validateAfterActivation(moved,interface:"virtual30")
+            check("scoped original and new direct owner: \(prefix) \(target)", true)
+        }
+    }
+}
 let validAnswer: [UInt8] = [0x12,0x34,0x81,0x80,0,1,0,1,0,0,0,0,0,0,6,0,1,192,12,0,6,0,1,0,0,0,1,0,26,1,97,0,1,98,0] + Array(repeating:0,count:20)
 check("complete matching SOA answer accepted", NativeDNSVerification.answers(validAnswer,id:0x1234))
 for (name, index, value) in [("wrong id",1,1),("truncated flag",2,131),("NXDOMAIN",3,131),("no answers",7,0),("wrong question",14,2),("truncated data",28,90),("forward pointer",18,255)] {

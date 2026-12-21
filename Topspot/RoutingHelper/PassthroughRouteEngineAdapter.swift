@@ -10,6 +10,7 @@ enum PassthroughRouteEngineAdapter {
     static let sourceMarker = "passthrough-utun-hev-child-v1"
     static let serviceID = UUID()
     private static var active: TunnelEngine?
+    private(set) static var createdInterface: (String, UInt32)?
     private static var baseline: NativeRouteCoexistence?
     // All records are temporary: releasing the owning store removes this
     // instance's keys, including after partial startup or abrupt parent exit.
@@ -29,6 +30,7 @@ enum PassthroughRouteEngineAdapter {
     /// Only these fixed stage labels may leave the privileged process. Never expose
     /// an underlying command line, path, address, signature detail or NSError text.
     static func failureLabel(_ error: Error) -> String {
+        if let failure = error as? NativeRouteCoexistence.ElectionFailure { return failure.reason }
         if let known = error as? CoexistenceIssue { return known.rawValue }
         if let failure = error as? Failure, let text = failure.errorDescription { return text }
         if error is BundledEngines.EngineFileError { return "The signed forwarding executable could not be staged." }
@@ -47,6 +49,7 @@ enum PassthroughRouteEngineAdapter {
     static func start() throws -> String {
         guard getuid() == 0 && geteuid() == 0 else { throw Failure.invalidIdentity }
         guard active == nil else { throw Failure.invalidState }
+        createdInterface = nil
         let snapshot = try NativeRouteCoexistence.preflight()
         let engine = TunnelEngine()
         var config = TunnelEngine.Config()
@@ -86,6 +89,8 @@ enum PassthroughRouteEngineAdapter {
     }
 
     private static func publish(name: String, config: TunnelEngine.Config, snapshot: NativeRouteCoexistence) throws {
+        // Capture before teardown: failed election closes the utun before the XPC reply.
+        createdInterface = (name, name.withCString { if_nametoindex($0) })
         let dns = try TunnelDNSPublication(servers: config.dns, search: snapshot.dnsSearchDomains,
                                            scoped: snapshot.supplementalDNS)
         guard let handle = SCDynamicStoreCreate(nil, "Topspot Passthrough routing" as CFString, nil, nil)

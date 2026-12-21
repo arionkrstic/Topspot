@@ -1,6 +1,15 @@
 # Topspot · work board · 2026-12-20
 
+- `R1.1 | DNS integration | fix/mac-route-election-26713f4 | Mac settings, signed IPC, routing helper and fixtures | Isolated IPv6 answers verified. | active: test explicit resolver selection with VPN precedence; live route changes out of scope.`
+
+- `W1.2 | Peer startup | fix/mac-route-election-26713f4 | PeerWiFiLink.swift and pending-links replay | Peer accepted on hardware. | paused: verify forced peer browsing after DNS recovery.`
+
+- `R1.1 | Peer DNS | fix/mac-route-election-26713f4 | RoutingHelper and DNS replay | Temporary failure recovery tested, signed Mac build installed. | blocked: verify VPN DNS with no access point and check restoration.`
+
+- `R1.1 | Relay isolation | fix/mac-route-election-26713f4 | Mac diagnostic build and DNS checks | Physical peer DNS verified with isolated IPv6; irregular intervals stalled. | paused: preserve VPN policy and investigate numeric IPv4 egress and peer liveness.`
+
 **Native routing review**
+- `R1.1 | Mac route election | fix/mac-route-election-26713f4 | Retain failed-start receipts and permit narrow link scope transitions. | 115 policy assertions; signed direct build | Awaiting attended verification of actual transition and traffic.`
 - `R1.1 | DNS coordination | main | Retry DNS startup on the selected resolver; recheck routes and forwarding before success. | blocked | Run python3 tools/tests/dns-startup/run.py on macOS and follow the signed direct test handoff. Revert the readiness change for rollback.`
 - `W1.2 | Transport review | main | Add backward-compatible peer-loss signaling and exact-byte handoff regressions. | Existing and new control syntax cross-decoded in both directions; package tests passed, and discovery churn preserved 259200 exact bytes while candidates failed. | Test the same revision on both devices with one controlled relay request and compare event order without changing system settings. | Physical cause of peer interface ambiguity and fallback latency not established; unknown paths remain rejected.`
 - `R1.1 | Dot integrator | main | Integrate the native engine, narrow helper, coexistence policy, Connect lifecycle and truthful status as a compile-only candidate. | 809 portable Swift tests passed; separate engine, helper, 66 coexistence and UI fixtures passed. Integrated candidate and ordinary Mac builds compiled unsigned on Xcode 27.2. | Retain macOS approval and sandbox protections; choose a supported deployment design, then rerun signed attended restoration and route evidence before enabling. See evidence/NATIVE-ROUTING-CHECKPOINT.md. | Apple does not support registration of this unsandboxed job from the sandboxed Mac host. Native runtime, forwarding hangs and physical restoration are unverified; default stays relay-only.`

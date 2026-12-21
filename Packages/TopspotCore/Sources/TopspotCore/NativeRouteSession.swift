@@ -58,8 +58,10 @@ public protocol NativeRouteEffects: AnyObject {
     func after(_ seconds: Double, _ body: @escaping () -> Void)
     var activationMayHaveReachedHelper: Bool { get }
     var activationFailure: String? { get }
+    var failedInterface: String? { get }
     func invalidate()
 }
+public extension NativeRouteEffects { var failedInterface: String? { nil } }
 
 /// Used by the app and controlled fixtures. Intent lives only in memory. Every asynchronous
 /// callback is bound to one generation and its own effects (including teardown). No retained
@@ -95,7 +97,10 @@ public final class NativeRouteSession {
     }
     private func retire() {
         generation &+= 1
-        if beginSent && effects?.activationMayHaveReachedHelper != false { cleanupUnverified = true; cleanupInterface = interface }
+        if beginSent && effects?.activationMayHaveReachedHelper != false {
+            cleanupUnverified = true
+            cleanupInterface = interface ?? effects?.failedInterface.flatMap { Self.validInterface($0) ? $0 : nil }
+        }
         beginSent = false; holdingSwitch = false; handoff &+= 1; interface = nil; proofGeneration &+= 1; verifyBusy = false
         let ended = effects; effects = nil; ended?.invalidate()
     }

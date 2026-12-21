@@ -96,7 +96,10 @@ final class RouteService: NSObject, RouteIPC, NSXPCListenerDelegate {
                 tick()
             } catch {
                 // A command-line error can contain device or network details.
-                fail(PassthroughRouteEngineAdapter.failureLabel(error), reply)
+                let detail = PassthroughRouteEngineAdapter.failureLabel(error)
+                if let (name, index) = PassthroughRouteEngineAdapter.createdInterface, index != 0 {
+                    fail("receipt|\(name)|\(index)|\(detail)", reply)
+                } else { fail(detail, reply) }
             }
         }
     }
