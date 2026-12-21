@@ -700,11 +700,11 @@ final class GatewayController: ObservableObject {
             dialer.onBound = { [weak self] link in self?.adopt(link, kind: .peerWiFi) }
             dialer.onDial = { [weak self] direct in self?.record(.lifecycle(direct ? "peerDirectDial" : "peerBrowseDial")) }
             dialer.onAttemptFailed = { [weak self] reason, observed in
-                self?.record(.lifecycle("peerAttempt:" + reason.rawValue))
+                self?.record(.lifecycle("peerAttempt-" + reason.rawValue))
                 if let observed { self?.record(.pathObserved(observed, for: .peerWiFi)) }
             }
             dialer.onExhausted = { [weak self] reason in
-                self?.record(.lifecycle("peerSearch:" + reason.rawValue))
+                self?.record(.lifecycle("peerSearch-" + reason.rawValue))
                 self?.linkFailed(.peerWiFi)
             }
             dialer.start(sessionHash: sessionHash) {

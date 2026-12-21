@@ -1313,3 +1313,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: On the prior Mac build the ordinary policy fixture could only select the phone placeholder. The helper exit double also failed compilation after receipt tracking; updated its interface. Reviewed changes against c692a37.
 - Blockers: The development Mac has no push credential. Combined prior local work on the same base in a separate authenticated checkout, excluding generated package lock changes and private signing information. No live activation.
 - Next: Run python3 tools/test-native-coexistence.py, python3 tools/tests/dns-startup/run.py, the IPC and child fixtures and Apple build checks. Restore the prior signed bundle for rollback.
+
+## 2026-12-20 · W1.2 · Trace integration · fix/mac-route-election-26713f4 · active
+- Work: Check every new peer marker at report screening as well as recording. Keep the existing privacy filter.
+- Evidence: Review of 8852dc4 found a disallowed separator in peer failure markers. Routing, DNS and signed IPC review found no blocker. Unsigned Mac, simulator and iPhoneOS builds passed.
+- Blockers: Physical peer liveness after idle is not established.
+- Next: Reproduce the screening failure, update the fixed labels at both ends and re-run Trace and Peer tests.
+
+## 2026-12-20 · W1.2 · Trace integration · fix/mac-route-election-26713f4 · active
+- Work: Matched the phone emitter and recorder on dash-separated names and checked all eight failure labels through report screening.
+- Evidence: The prior build ran one focused screening test and failed one assertion: two sample markers were rejected. The revised test checks the complete marker list.
+- Blockers: The revised source needs an Apple rebuild and test run.
+- Next: Run swift test --package-path Packages/TopspotCore --filter 'Trace|Peer' and the unsigned Apple gate before signing.

@@ -54,10 +54,14 @@ final class TraceTests: XCTestCase {
     func testRevocationAndProbeMarkersAreLifecycleNames() {
         var trace = TraceRecorder(origin: 0)
         let names = ["pairingRevoked", "probeControlReplay", "probeDataReplay", "probePlaintextGrant",
-                     "peerDirectDial", "peerBrowseDial", "peerAttempt:timedOut", "peerSearch:deadline"]
+                     "peerDirectDial", "peerBrowseDial",
+                     "peerAttempt-handshakeFailed", "peerAttempt-wrongPath",
+                     "peerAttempt-unverifiedPath", "peerAttempt-connectionFailed", "peerAttempt-timedOut",
+                     "peerSearch-discoveryUnavailable", "peerSearch-deadline", "peerSearch-attempts"]
         for (index, name) in names.enumerated() { trace.record(.lifecycle(name), now: Double(index)) }
         XCTAssertEqual(trace.all.map(\.value), names)
         XCTAssertTrue(trace.all.allSatisfy { $0.kind == "lifecycle" })
+        XCTAssertEqual(TraceReport.screen(jsonLines: trace.exportJSONLines()).rejectedCount, 0)
     }
 
     func testBLEFlowWritesTwoEntriesAtOneTime() {

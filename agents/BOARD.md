@@ -1,5 +1,7 @@
 # Topspot · work board · 2026-12-20
 
+- `W1.2 | Trace integration | fix/mac-route-election-26713f4 | Phone peer labels and recorder regression | Review found a separator rejected by report screening. | active: verify screened export without relaxing the filter.`
+
 - `R1.1 | DNS integration | fix/mac-route-election-26713f4 | Direct Mac Advanced setting, versioned start, resolver checks | Candidate integrated. | active: run Apple builds, loopback and policy tests; no live routing.`
 
 - `W1.2 | Peer startup | fix/mac-route-election-26713f4 | PeerWiFiLink.swift and pending-links replay | Peer accepted on hardware. | paused: verify forced peer browsing after DNS recovery.`

@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · W1.2 — Changed the fixed peer failure tags to pass existing report screening and added an export regression. No change to the privacy filter.
+
 - 2026-12-20 · R1.1 — Added an [opt-in IPv6 resolver](docs/ROUTING.md) to the direct Mac build. VPN DNS takes precedence. Testing the signed helper and application separately from system routing.
 
 - 2026-12-20 · R1.1 — Started integrating the isolated IPv6 DNS path as an explicit Mac choice. Keep VPN DNS ownership and the existing phone default.
