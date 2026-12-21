@@ -1337,3 +1337,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: At 8852dc4, 163 policy assertions, 11 DNS scenarios, 56 lifecycle checks and 484 presentation combinations passed. A read-only snapshot produced the same VPN default servers and search suffixes with the setting on and off. The routing sources were unchanged at 70689c4; unsigned Mac, simulator and device SDK gates passed there. Independent review found no release blocker.
 - Blockers: Build host disconnected while signing. Signed product, installation, and ordinary Mac DNS through the relay are not verified. No push yet.
 - Next: Reconnect the build host, inspect the signed build result and run codesign --verify --deep --strict on the product. Compare identity and entitlements before replacing the idle app; retain the prior signed bundle for rollback. Verify launch and unchanged network settings before pushing.
+
+## 2026-12-20 · R1.1 · Relay egress · fix/mac-route-election-26713f4 · paused
+- Work: Compared the previous installation’s peer, helper, browser and VPN events. Tested the remaining phone relay through its local listener without installing system routes.
+- Evidence: The helper reported resolver success. Browser IPv4 stalls preceded the VPN stop. Helper cleanup followed that stop by less than a second; the peer connection closed later. Two literal IPv4 destinations timed out before a SOCKS connect reply. Two literal IPv6 destinations and a hostname completed TLS on the same listener.
+- Blockers: The helper failure text combines multiple causes. The phone-side reason for the IPv4 stalls is unknown. The listener test after the peer closed was not forced peer Wi-Fi.
+- Next: With system routing off, compare numeric TCP connect states on the phone’s cellular path and the matching SOCKS replies on a forced peer link. Keep VPN ownership and local-destination safeguards intact.
+
+## 2026-12-20 · R1.1 · DNS integration · fix/mac-route-election-26713f4 · done
+- Work: Reconnected the build host, repeated the signed build after the incomplete command record, and installed 70689c4 after checking the old helper was stopped and no local client was connected.
+- Evidence: The rebuild succeeded. All ten Mac gate groups passed, including 163 policy assertions, 11 loopback cases, 122 trace and peer tests and 56 lifecycle checks. Verified signature, identities, entitlements, embedded job, resolver selection code, installed bundle bytes and relaunch. DNS snapshot and helper run count were unchanged across installation. Ordinary Wi-Fi HTTPS returned 200.
+- Blockers: No live routing on the new build. The opt-in was correctly inactive in a replay of the current VPN-owned DNS configuration. It does not repair IPv4 egress.
+- Next: Run python3 tools/test-native-coexistence.py for policy regression checks. For rollback, quit while idle and restore the retained signed bundle. Keep system-wide acceptance open pending the separate egress test.

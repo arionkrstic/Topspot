@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · R1.1 — Signed, installed and launched the direct Mac build from 70689c4. All ten local Mac test groups passed. On the previous build, IPv4 connections stalled even without a DNS lookup. System-wide browsing remains unverified.
+
 - 2026-12-20 · R1.1 — Unsigned Mac, simulator and device SDK checks passed. The build host disconnected during signing. Installation and system-wide DNS are unverified.
 - 2026-12-20 · W1.2 — All 809 portable tests passed at 70689c4, including the peer marker export regression.
 
