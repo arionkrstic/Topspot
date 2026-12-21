@@ -59,9 +59,13 @@ public protocol NativeRouteEffects: AnyObject {
     var activationMayHaveReachedHelper: Bool { get }
     var activationFailure: String? { get }
     var failedInterface: String? { get }
+    var maintenanceFailure: String? { get }
     func invalidate()
 }
-public extension NativeRouteEffects { var failedInterface: String? { nil } }
+public extension NativeRouteEffects {
+    var failedInterface: String? { nil }
+    var maintenanceFailure: String? { nil }
+}
 
 /// Used by the app and controlled fixtures. Intent lives only in memory. Every asynchronous
 /// callback is bound to one generation and its own effects (including teardown). No retained
@@ -243,7 +247,12 @@ public final class NativeRouteSession {
             io.maintain(interface: name) { [weak self] ok in
                 guard !replied, let self, self.live(id) else { return }
                 replied = true
-                guard ok else { return self.fail("The helper lost the owned interface or the relay. Cleanup requested.") }
+                guard ok else {
+                    if let reason = io.maintenanceFailure?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+                        return self.fail(reason + " Cleanup requested.")
+                    }
+                    return self.fail("The helper lost the owned interface or the relay. Cleanup requested.")
+                }
                 self.schedulePulse(id: id, name: name)
             }
             io.after(6) { [weak self] in

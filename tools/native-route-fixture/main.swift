@@ -12,6 +12,7 @@ final class Effects: NativeRouteEffects {
     var calls: [String] = []
     var activationMayHaveReachedHelper = true
     var activationFailure: String?
+    var maintenanceFailure: String?
     var failedInterface: String?
     func greet(_ f: @escaping (Result<Void, NativeProbeFailure>) -> Void) { calls.append("greet"); greeted=f }
     func prepare(_ f: @escaping (NativePreparation) -> Void) { calls.append("prepare"); prepared=f }
@@ -78,6 +79,31 @@ do {
 do {
     let e=Effects(),s=make(e); begin(s,e);e.verified?(.success(()));e.fire(3);e.fire(6);e.maintained?(true)
     check(s.phase == .failed && e.calls.last=="stop","late ack cannot revive missed heartbeat")
+}
+do {
+    let e=Effects(),s=make(e); begin(s,e); e.verified?(.success(()))
+    let reason="Another network's routes or split DNS changed; reconnect to re-evaluate them."
+    e.fire(3); let pulse=e.maintained; e.maintenanceFailure=reason; pulse?(false)
+    check(s.phase == .failed && s.detail.contains(reason) && s.cleanupUnverified && s.cleanupInterface=="utun17" && e.calls.filter{$0=="stop"}.count==1,"negative heartbeat retains safe reason with cleanup and single stop")
+    pulse?(true); e.fire(6)
+    check(s.phase == .failed && s.detail.contains(reason) && e.calls.filter{$0=="stop"}.count==1,"late heartbeat reply or timeout cannot overwrite failure or stop twice")
+}
+do {
+    let e=Effects(),s=make(e); begin(s,e); e.verified?(.success(()))
+    e.fire(3); e.maintained?(false)
+    check(s.phase == .failed && s.detail=="The helper lost the owned interface or the relay. Cleanup requested." && s.cleanupUnverified && s.cleanupInterface=="utun17" && e.calls.filter{$0=="stop"}.count==1,"nil maintenanceFailure keeps fallback message with cleanup and single stop")
+}
+do {
+    let first=Effects(),second=Effects(); var created=0
+    let s=NativeRouteSession(enabled:true){ created += 1; return created==1 ? first : second }
+    s.update(.ready); s.connect(); begin(s,first); first.verified?(.success(()))
+    first.fire(3); let stale=first.maintained
+    first.maintenanceFailure="Another network's routes or split DNS changed; reconnect to re-evaluate them."
+    s.disconnect(); let stoppedDetail=s.detail; stale?(false)
+    check(s.phase == .disconnected && s.detail==stoppedDetail && s.cleanupUnverified && first.calls.filter{$0=="stop"}.count==1,"stale negative heartbeat after disconnect is ignored")
+    s.observedRestoration(of:"utun17"); s.update(.ready); s.connect(); begin(s,second); second.verified?(.success(()))
+    stale?(false)
+    check(s.phase == .connected && !s.cleanupUnverified && second.calls.filter{$0=="stop"}.isEmpty && first.calls.filter{$0=="stop"}.count==1,"stale negative heartbeat cannot fail a newer session")
 }
 do {
     let e=Effects(),s=make(e); e.fire(10); e.greeted?(.success(()));check(s.phase == .failed && !e.calls.contains("prepare"),"late greeting rejected")

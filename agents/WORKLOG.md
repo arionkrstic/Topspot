@@ -1355,3 +1355,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: At bb07a3b, direct IPv4 requests through the previous phone relay stalled before a SOCKS reply while IPv6 TLS completed. The Mac renewal catch discards the helper failure label.
 - Blockers: The phone-side reason is unknown. A new signed install alone does not prove a website loads.
 - Next: Compare native endpoint forms on the same phone; run the route lifecycle fixture against renewal failure with a fixed safe reason. Preserve rollback builds and existing route protections.
+
+## 2026-12-20 · R1.1 · Relay egress · fix/mac-route-election-26713f4 · active
+- Work: Separate endpoint selection from the Mac helper. Compare the same numeric IPv4 target using a cellular type constraint and a concrete cellular interface from the cellular monitor. Keep the diagnostic build out of the repository.
+- Evidence: Before the change, forced peer HTTPS worked by name and IPv6 but two numeric IPv4 connects stalled before a SOCKS reply. On the phone alone, the interface-bound connection became ready over IPv6 twice in under 300 ms; the type-only, explicit IP-version and numeric name variants timed out both times. The Mac fixture passed 63 checks with the candidate renewal reporting change.
+- Blockers: Connection readiness is not an HTTP response. The earlier generic route renewal error does not identify the lost invariant. No live route changes during isolation.
+- Next: Replay production DNS and numeric TLS over forced peer Wi-Fi and verify idle recovery, then separately verify ordinary application traffic with the VPN intact. Keep the signed pre-change builds for rollback.
+
+## 2026-12-20 · R1.1 · Relay egress · fix/mac-route-election-26713f4 · active
+- Work: Bind new strict TCP and UDP connections to a concrete cellular interface on a satisfied cellular path. Use only the cellular type when there is no usable interface. Forget stale monitor state on stop and path loss. Display allowlisted helper renewal failure reasons without changing protection or cleanup policy.
+- Evidence: On the integrated source, 809 distinct portable XCTest cases, 63 controlled route checks, eight Mac egress tests and eight local DNS/UDP paths passed. The signed phone build contains the cellular monitor change and no diagnostic test entry point. The earlier phone diagnostic timed out for numeric IPv4 with a type-only constraint even though hostname TLS succeeded over the isolated peer.
+- Blockers: System-wide routing, renewal under VPN churn, sustained peer traffic and disconnect restoration still require device acceptance. The timer review did not establish a cause for the earlier intermittent stalls.
+- Next: Run python3 tools/tests/restore-dns/run.py --revision candidate on macOS, then test real DNS answers followed by certificate-verified HTTPS to the returned IPv4 address, including after idle. Restore the earlier signed apps while idle to roll back.

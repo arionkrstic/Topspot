@@ -124,7 +124,30 @@ private final class MacRouteEffects: NativeRouteEffects {
     private var retired = false
     private var expectedIndex: UInt32 = 0
     private let helper: RoutingHelperClient
+    private static let knownMaintenanceStageLabels: Set<String> = [
+        "The routing owner or its heartbeat expired.",
+        "The routing heartbeat expired.",
+        "The Passthrough forwarding engine is not in the expected state.",
+        "Could not read the current routes or DNS configuration.",
+        "Another tunnel already routes Internet traffic. Check its exit-node or full-tunnel setting.",
+        "Another network already uses a Topspot tunnel address or split route.",
+        "Topspot cannot preserve the route to an existing private or scoped DNS resolver.",
+        "Another network's routes or split DNS changed; reconnect to re-evaluate them.",
+        "Topspot's routed interface or selected DNS resolver is not active yet.",
+        "The Passthrough engine could not complete this operation.",
+        "System networking setup failed."
+    ]
+    @MainActor private static func safeMaintenanceFailure(_ error: Error) -> String? {
+        guard let failure = error as? RoutingHelperClient.Failure else { return nil }
+        switch failure {
+        case .stage(let message):
+            return knownMaintenanceStageLabels.contains(message) ? message : nil
+        case .unsupported, .identity, .registration, .approval, .unreachable, .timeout, .cancelled, .busy:
+            return failure.errorDescription
+        }
+    }
     var activationFailure: String?
+    var maintenanceFailure: String?
     var failedInterface: String?
     var activationMayHaveReachedHelper: Bool {
         MainActor.assumeIsolated { helper.activationServiceID != nil }
@@ -190,10 +213,15 @@ private final class MacRouteEffects: NativeRouteEffects {
         }
     }
     func maintain(interface: String, _ completion: @escaping (Bool) -> Void) {
+        maintenanceFailure = nil
         Task { @MainActor [weak self] in
             guard let self, !self.retired else { return }
             do { try await self.helper.pulse(); if !self.retired { completion(true) } }
-            catch { if !self.retired { completion(false) } }
+            catch {
+                guard !self.retired else { return }
+                self.maintenanceFailure = Self.safeMaintenanceFailure(error)
+                completion(false)
+            }
         }
     }
     func verify(interface: String, _ completion: @escaping (Result<Void, NativeProbeFailure>) -> Void) {

@@ -5,6 +5,10 @@
 // destination, port and DNS server out of the log) and `localDNSFallback`
 // (never send a local DNS query to a public resolver). Defaults keep the
 // upstream Passthrough behavior. See docs/SOCKS-PRIVACY.md.
+// Modified for Topspot (2026-12-20): strict cellular TCP/UDP sockets use the
+// concrete `.cellular` interface from a satisfied cellular path monitor (or
+// `.cellular` type when absent, never both) and clear it on loss or stop with
+// generation guarding against stale callbacks. Defaults keep upstream behavior.
 import Foundation
 import Network
 
@@ -178,6 +182,34 @@ public enum Egress: String, Sendable {
     case fallback
 }
 
+/// Tracks the concrete cellular interface reported by the current monitor
+/// generation. Cleared on path loss, absent interface or stop; stale callbacks
+/// carrying an earlier generation are ignored.
+struct StrictCellularMonitorState<Interface: Equatable> {
+    private(set) var generation: UInt64 = 0
+    private(set) var interface: Interface?
+
+    mutating func begin() -> UInt64 {
+        generation &+= 1
+        interface = nil
+        return generation
+    }
+
+    mutating func clear() {
+        generation &+= 1
+        interface = nil
+    }
+
+    @discardableResult
+    mutating func update(generation callbackGeneration: UInt64,
+                         satisfied: Bool,
+                         cellularInterface: Interface?) -> Bool {
+        guard callbackGeneration == generation else { return false }
+        interface = satisfied ? cellularInterface : nil
+        return true
+    }
+}
+
 /// A SOCKS5 server that turns Mac-originated streams and datagrams into
 /// connections opened by the iPhone's own network stack.
 public final class SOCKS5Server: @unchecked Sendable {
@@ -280,6 +312,7 @@ public final class SOCKS5Server: @unchecked Sendable {
     private var onWiFi = false
     private var cellularIPv6 = false
     private var defaultIPv6 = false
+    private var cellularMonitor = StrictCellularMonitorState<NWInterface>()
     private var cellularGraceTimer: DispatchSourceTimer?
     /// How long cellular must be unusable before we fall back to another network.
     public var cellularFallbackGrace: TimeInterval = 10
@@ -362,19 +395,29 @@ public final class SOCKS5Server: @unchecked Sendable {
     }
 
     private func startEgressMonitors() {
+        let generation = beginCellularMonitor()
         let cellular = NWPathMonitor(requiredInterfaceType: .cellular)
         cellular.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
+            let satisfied = path.status == .satisfied
+            guard self.recordCellularPath(
+                satisfied: satisfied,
+                supportsIPv6: path.supportsIPv6,
+                availableInterfaces: path.availableInterfaces,
+                generation: generation
+            ) else { return }
             self.cellularGraceTimer?.cancel(); self.cellularGraceTimer = nil
-            self.updateEgress { $0.cellularIPv6 = path.status == .satisfied && path.supportsIPv6 }
-            if path.status == .satisfied {
-                self.updateEgress { $0.cellularUsable = true }
-            } else {
+            if !satisfied {
                 // Brief blips (handoffs) must not push traffic onto another network;
                 // only a sustained outage does, and it is announced.
                 let timer = DispatchSource.makeTimerSource(queue: self.stateQueue)
                 timer.schedule(deadline: .now() + self.cellularFallbackGrace)
-                timer.setEventHandler { [weak self] in self?.updateEgress { $0.cellularUsable = false } }
+                timer.setEventHandler { [weak self] in
+                    self?.updateEgress { server in
+                        guard server.cellularMonitor.generation == generation else { return }
+                        server.cellularUsable = false
+                    }
+                }
                 timer.resume()
                 self.cellularGraceTimer = timer
             }
@@ -407,10 +450,66 @@ public final class SOCKS5Server: @unchecked Sendable {
         onEgressChange?(after)
     }
 
+    private func beginCellularMonitor() -> UInt64 {
+        egressLock.lock(); defer { egressLock.unlock() }
+        return cellularMonitor.begin()
+    }
+
+    private func clearCellularMonitor() {
+        egressLock.lock(); defer { egressLock.unlock() }
+        cellularMonitor.clear()
+    }
+
+    var currentCellularMonitorGeneration: UInt64 {
+        egressLock.lock(); defer { egressLock.unlock() }
+        return cellularMonitor.generation
+    }
+
+    private var strictCellularInterface: NWInterface? {
+        egressLock.lock(); defer { egressLock.unlock() }
+        guard let interface = cellularMonitor.interface, interface.type == .cellular else { return nil }
+        return interface
+    }
+
+    @discardableResult
+    func recordCellularPath(
+        satisfied: Bool,
+        supportsIPv6: Bool,
+        availableInterfaces: [NWInterface],
+        generation: UInt64
+    ) -> Bool {
+        let interface = configuration.strictCellular && satisfied
+            ? availableInterfaces.first(where: { $0.type == .cellular })
+            : nil
+        var accepted = false
+        updateEgress { server in
+            accepted = server.cellularMonitor.update(
+                generation: generation,
+                satisfied: satisfied,
+                cellularInterface: interface
+            )
+            guard accepted else { return }
+            server.cellularIPv6 = satisfied && supportsIPv6
+            if satisfied { server.cellularUsable = true }
+        }
+        return accepted
+    }
+
+    /// Applies the resolved strict-cellular constraint to `parameters`:
+    /// either the concrete interface or `.cellular` interface type, never both.
+    static func applyCellularConstraint(interface: NWInterface?, to parameters: NWParameters) {
+        if let interface {
+            parameters.requiredInterface = interface
+        } else {
+            parameters.requiredInterfaceType = .cellular
+        }
+    }
+
     public func stop() {
         stateQueue.sync {
             guard isRunning else { return }
             isRunning = false
+            clearCellularMonitor()
             cellularGraceTimer?.cancel(); cellularGraceTimer = nil
             monitors.forEach { $0.cancel() }; monitors = []
             listeners.forEach { $0.cancel() }
@@ -529,7 +628,7 @@ public final class SOCKS5Server: @unchecked Sendable {
             params = NWParameters.udp
         }
         if configuration.strictCellular {
-            params.requiredInterfaceType = .cellular
+            Self.applyCellularConstraint(interface: strictCellularInterface, to: params)
         } else if configuration.cellularOnly, egress == .cellular {
             params.requiredInterfaceType = .cellular
         }

@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · R1.1 — On an IPv6-only cellular path, a numeric IPv4 connection succeeded twice with the concrete cellular interface and timed out twice with the type alone. Checking the full relay next.
+
 - 2026-12-20 · R1.1 — Investigating numeric IPv4 stalls on the cellular path separately from Mac VPN changes during a session.
 
 - 2026-12-20 · R1.1 — Signed, installed and launched the direct Mac build from 70689c4. All ten local Mac test groups passed. On the previous build, IPv4 connections stalled even without a DNS lookup. System-wide browsing remains unverified.
