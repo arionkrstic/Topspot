@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-21 · R1.1 — Redirected DNS now asks iOS for records on cellular instead of sending packets to the Wi-Fi router. Mac controls passed, including a restart with a query pending; [phone DNS and sustained peer traffic](docs/ROUTING.md) still need a paired run.
+
 - 2026-12-21 · R1.1 — The phone rejected an unavailable peer path during a stall. A separate cellular-scoped system query worked while raw DNS to the default resolver timed out.
 
 - 2026-12-20 · R1.1 — The peer connection reset before the Mac closed it. A separate Bluetooth-only trial reproduced the phone DNS timeout.

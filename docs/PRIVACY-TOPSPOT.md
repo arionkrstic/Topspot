@@ -1,6 +1,6 @@
 # Topspot: privacy policy (draft)
 
-*Draft of 20 December 2026, for the maintainer's review. Not legal advice and not yet published. This describes candidate code, not verification of a released build; check the actual release before publishing. Text in [square brackets] is for the maintainer to fill in.*
+*Draft of 21 December 2026, for the maintainer's review. Not legal advice and not yet published. This describes candidate code, not verification of a released build; check the actual release before publishing. Text in [square brackets] is for the maintainer to fill in.*
 
 This policy covers the Topspot apps for Mac and iPhone. It is not the inherited Passthrough Remote policy in [PRIVACY.md](PRIVACY.md), which describes a different app with relay servers and saved sign-ins; none of that applies here.
 
@@ -41,7 +41,7 @@ Topspot's links are encrypted and only paired devices can use them, but some rad
 - The traffic travels to the iPhone over an encrypted link that only your paired devices can open. The iPhone then opens the connection your app asked for, over cellular only (never over Wi-Fi), and it refuses private and local network addresses.
 - The iPhone has to read the address of each connection in order to open it. Topspot does not record those addresses or the content of your traffic. The connection code Topspot inherits from Passthrough is set so that its messages to Apple's on-device system log name no site, address, port or DNS server; they record only events such as a connection failing and why, with counts.
 - When your app gives a name rather than an address, the iPhone looks it up using the iPhone's own DNS servers, which are normally your carrier's.
-- If an app on your Mac sends a DNS lookup to a local address (for example your Wi-Fi router), the iPhone sends it to the iPhone's own DNS server instead. If the iPhone has no usable DNS server, the lookup fails; Topspot never sends it to a public resolver.
+- If an app on your Mac sends a DNS lookup to a local address (for example your Wi-Fi router), Topspot asks iOS to resolve supported questions on the cellular connection instead. If that connection is unavailable, the lookup fails. The phone does not choose a public resolver as a fallback.
 - Sites reached through the phone see the cellular connection’s public network address. Your carrier carries the traffic as it carries the iPhone's own.
 
 In a native-routing build, choosing **Connect** requests changes to the Mac’s routing and DNS through a signed helper. macOS may require approval in System Settings. **Disconnect** requests restoration of the settings Topspot owns. If restoration has not been independently confirmed, the menu says so. Do not enable a persistent Wi-Fi proxy for Topspot.

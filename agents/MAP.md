@@ -1,5 +1,7 @@
 # Topspot · project map
 
+Phone DNS (R1.1): `SOCKS5Server` → `DNSRedirect` → `CellularDNS.swift` in `Packages/PassthroughCore`. Tests: `TopspotEgressPolicyTests.swift`; [scope and limits](../docs/SOCKS-PRIVACY.md).
+
 Direct Mac DNS (D35): `MenuView` → `RouteTrial` → `RoutingHelperClient` → `RouteIPC` → `PassthroughRouteEngineAdapter` → `NativeRouteCoexistence`. See [resolver selection](../docs/ROUTING.md) and `tools/tests/dns-startup/`.
 
 Current native Connect: `TopspotDirect.yml` → `Topspot/RoutingHelper/PassthroughRouteEngineAdapter.swift` → `macOS/Helper/TunnelEngine.swift` plus `EngineProcess.swift` / `StagedEngines.swift`. [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md).

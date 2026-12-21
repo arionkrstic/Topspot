@@ -9,6 +9,11 @@
 // concrete `.cellular` interface from a satisfied cellular path monitor (or
 // `.cellular` type when absent, never both) and clear it on loss or stop with
 // generation guarding against stale callbacks. Defaults keep upstream behavior.
+// Modified for Topspot (2026-12-21): under `strictCellular` with
+// `localDNSFallback == .deviceResolverOnly`, redirected local DNS (both SOCKS
+// UDP and DNS-over-TCP) uses ONLY `CellularDNSResolver` (`DNSServiceQueryRecord`
+// scoped to a validated nonzero cellular interface index) and refuses when
+// unavailable. Explicit resolver paths and other configurations are unchanged.
 import Foundation
 import Network
 
@@ -210,6 +215,14 @@ struct StrictCellularMonitorState<Interface: Equatable> {
     }
 }
 
+/// Topspot: routing decision for a destination address on `SOCKS5Server`.
+enum LocalDNSRoute: Equatable, Sendable {
+    case direct
+    case inheritedRedirect
+    case cellularSystemDNS(interfaceIndex: UInt32)
+    case refuse
+}
+
 /// A SOCKS5 server that turns Mac-originated streams and datagrams into
 /// connections opened by the iPhone's own network stack.
 public final class SOCKS5Server: @unchecked Sendable {
@@ -314,6 +327,9 @@ public final class SOCKS5Server: @unchecked Sendable {
     private var defaultIPv6 = false
     private var cellularMonitor = StrictCellularMonitorState<NWInterface>()
     private var cellularGraceTimer: DispatchSourceTimer?
+    private let cellularDNS: CellularDNSResolver
+    private let cellularInterfaceIndexProvider: (() -> UInt32?)?
+    private var lastCellularDNSAvailable: Bool?
     /// How long cellular must be unusable before we fall back to another network.
     public var cellularFallbackGrace: TimeInterval = 10
     /// Called (on an internal queue) when the network for new connections changes.
@@ -333,12 +349,29 @@ public final class SOCKS5Server: @unchecked Sendable {
     public init(configuration: Configuration = Configuration(), authenticator: Authenticator?) {
         self.configuration = configuration
         self.authenticator = authenticator
+        self.cellularDNS = CellularDNSResolver()
+        self.cellularInterfaceIndexProvider = nil
+    }
+
+    /// Internal seam for offline tests injecting a fake `DNSServiceQueryRecord`
+    /// starter and/or synthetic cellular interface index without hardware.
+    init(
+        configuration: Configuration = Configuration(),
+        authenticator: Authenticator?,
+        cellularDNS: CellularDNSResolver,
+        cellularInterfaceIndexProvider: (() -> UInt32?)? = nil
+    ) {
+        self.configuration = configuration
+        self.authenticator = authenticator
+        self.cellularDNS = cellularDNS
+        self.cellularInterfaceIndexProvider = cellularInterfaceIndexProvider
     }
 
     public func start() throws {
         try stateQueue.sync {
             guard !isRunning else { return }
             listeners = []
+            cellularDNS.reopen()
             guard configuration.listens else {
                 isRunning = true
                 startEgressMonitors()
@@ -471,6 +504,96 @@ public final class SOCKS5Server: @unchecked Sendable {
         return interface
     }
 
+    var strictCellularInterfaceIndex: UInt32? {
+        if let provider = cellularInterfaceIndexProvider {
+            return provider().flatMap { CellularDNS.isValidInterfaceIndex($0) ? $0 : nil }
+        }
+        guard let interface = strictCellularInterface else { return nil }
+        return CellularDNS.validatedInterfaceIndex(interface.index)
+    }
+
+    func localDNSRoute(for address: SOCKS5.Address) -> LocalDNSRoute {
+        guard configuration.refuseLocalDestinations, DNSRedirect.applies(to: address) else {
+            return .direct
+        }
+        guard configuration.strictCellular, configuration.localDNSFallback == .deviceResolverOnly else {
+            return .inheritedRedirect
+        }
+        guard let index = strictCellularInterfaceIndex else {
+            return .refuse
+        }
+        return .cellularSystemDNS(interfaceIndex: index)
+    }
+
+    fileprivate func noteLocalDNSRoute(available: Bool) {
+        egressLock.lock()
+        let changed = lastCellularDNSAvailable != available
+        lastCellularDNSAvailable = available
+        egressLock.unlock()
+        guard changed else { return }
+        if available {
+            ptLog(.info, "Local DNS now uses the cellular system resolver")
+        } else {
+            ptLog(.warning, "Local DNS refused: no validated cellular interface")
+        }
+    }
+
+    fileprivate func resolveCellularDNS(
+        owner: Session,
+        query: Data,
+        transport: CellularDNSTransport,
+        interfaceIndex: UInt32,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (CellularDNSOutcome) -> Void
+    ) -> CellularDNSTicket {
+        let ticket: CellularDNSTicket?
+        if let provider = cellularInterfaceIndexProvider {
+            let stillLive = stateQueue.sync {
+                isRunning && sessions[ObjectIdentifier(owner)] === owner
+            }
+            guard stillLive else {
+                completionQueue.async { completion(.cancelled) }
+                return .inactive
+            }
+            let currentIndex = provider().flatMap { CellularDNS.isValidInterfaceIndex($0) ? $0 : nil }
+            guard currentIndex == interfaceIndex else {
+                completionQueue.async { completion(.cancelled) }
+                return .inactive
+            }
+            ticket = stateQueue.sync {
+                guard isRunning, sessions[ObjectIdentifier(owner)] === owner else {
+                    return nil
+                }
+                return cellularDNS.resolve(
+                    query: query,
+                    transport: transport,
+                    interfaceIndex: interfaceIndex,
+                    completionQueue: completionQueue,
+                    completion: completion
+                )
+            }
+        } else {
+            ticket = stateQueue.sync {
+                let currentIndex = strictCellularInterface.flatMap { CellularDNS.validatedInterfaceIndex($0.index) }
+                guard isRunning,
+                      sessions[ObjectIdentifier(owner)] === owner,
+                      currentIndex == interfaceIndex else {
+                    return nil
+                }
+                return cellularDNS.resolve(
+                    query: query,
+                    transport: transport,
+                    interfaceIndex: interfaceIndex,
+                    completionQueue: completionQueue,
+                    completion: completion
+                )
+            }
+        }
+        if let ticket { return ticket }
+        completionQueue.async { completion(.cancelled) }
+        return .inactive
+    }
+
     @discardableResult
     func recordCellularPath(
         satisfied: Bool,
@@ -479,18 +602,32 @@ public final class SOCKS5Server: @unchecked Sendable {
         generation: UInt64
     ) -> Bool {
         let interface = configuration.strictCellular && satisfied
-            ? availableInterfaces.first(where: { $0.type == .cellular })
+            ? availableInterfaces.first(where: { $0.type == .cellular && CellularDNS.validatedInterfaceIndex($0.index) != nil })
             : nil
+        var oldStrictCellularIndex: UInt32?
+        var newStrictCellularIndex: UInt32?
         var accepted = false
         updateEgress { server in
+            let previous = server.cellularMonitor.interface
             accepted = server.cellularMonitor.update(
                 generation: generation,
                 satisfied: satisfied,
                 cellularInterface: interface
             )
             guard accepted else { return }
+            if server.configuration.strictCellular, server.configuration.localDNSFallback == .deviceResolverOnly {
+                oldStrictCellularIndex = previous.flatMap {
+                    $0.type == .cellular ? CellularDNS.validatedInterfaceIndex($0.index) : nil
+                }
+                newStrictCellularIndex = server.cellularMonitor.interface.flatMap {
+                    $0.type == .cellular ? CellularDNS.validatedInterfaceIndex($0.index) : nil
+                }
+            }
             server.cellularIPv6 = satisfied && supportsIPv6
             if satisfied { server.cellularUsable = true }
+        }
+        if accepted, let oldIndex = oldStrictCellularIndex, oldIndex != newStrictCellularIndex {
+            cellularDNS.cancelQueries(forInterface: oldIndex, rcode: newStrictCellularIndex == nil ? .refused : .serverFailure)
         }
         return accepted
     }
@@ -510,6 +647,7 @@ public final class SOCKS5Server: @unchecked Sendable {
             guard isRunning else { return }
             isRunning = false
             clearCellularMonitor()
+            cellularDNS.close()
             cellularGraceTimer?.cancel(); cellularGraceTimer = nil
             monitors.forEach { $0.cancel() }; monitors = []
             listeners.forEach { $0.cancel() }
@@ -661,9 +799,23 @@ private final class Session: @unchecked Sendable {
     private var udpDropped = 0
     static let udpBacklogLimit = 1 << 20
     static let udpCheckInterval: TimeInterval = 15
+    static let maxUDPInFlightDNS = 64
+    static let maxTCPInFlightDNS = 8
     private var udpTimer: DispatchSourceTimer?
     private var handshakeTimer: DispatchSourceTimer?
     private var waitTimer: DispatchSourceTimer?
+    private var dnsTimer: DispatchSourceTimer?
+    private var dnsTickets: [UInt64: CellularDNSTicket] = [:]
+    private var nextDNSTicketID: UInt64 = 0
+    private var dnsInFlight = 0
+    private var dnsClientEOF = false
+    private var dnsFinishingEOF = false
+    private var dnsReadActive = false
+    private var dnsWriting = false
+    private var dnsWriteQueue: [Data] = []
+    private var dnsOutstanding: Int {
+        dnsInFlight + (dnsWriting ? 1 : 0) + dnsWriteQueue.count
+    }
     private var closed = false
     private var countedOpen = false
     private var halfClosures = 0
@@ -808,7 +960,16 @@ private final class Session: @unchecked Sendable {
         switch command {
         case SOCKS5.Command.connect:
             if server.configuration.refuseLocalDestinations, address.isLocalOnly {
-                if DNSRedirect.applies(to: address) {
+                switch server.localDNSRoute(for: address) {
+                case .cellularSystemDNS:
+                    server.noteLocalDNSRoute(available: true)
+                    startCellularDNSTCP()
+                    return
+                case .refuse:
+                    server.noteLocalDNSRoute(available: false)
+                    write(SOCKS5.reply(SOCKS5.Reply.networkUnreachable)) { self.close(reason: "no cellular DNS interface") }
+                    return
+                case .inheritedRedirect:
                     // Modified for Topspot (2026-12-19): no target means no
                     // device resolver under `.deviceResolverOnly`: refuse.
                     guard let target = server.dnsRedirectTarget(for: address) else {
@@ -817,6 +978,8 @@ private final class Session: @unchecked Sendable {
                     }
                     connect(to: address, via: target)
                     return
+                case .direct:
+                    break
                 }
                 if server.configuration.logsDestinations {
                     ptLog(.debug, "refused \(ptPrivate(address)): private/local address, not reachable via the phone")
@@ -1009,6 +1172,192 @@ private final class Session: @unchecked Sendable {
         if halfClosures >= 2 { close(reason: "both sides finished") }
     }
 
+    // MARK: Cellular-scoped DNS-over-TCP
+
+    /// Serves redirected local DNS-over-TCP strictly via `CellularDNSResolver`
+    /// with 2-byte big-endian message framing (RFC 1035 / RFC 7766).
+    private func startCellularDNSTCP() {
+        handshakeDone()
+        countedOpen = true
+        server.counter.connectionOpened()
+        armDNSIdleTimer()
+        write(SOCKS5.reply(SOCKS5.Reply.succeeded)) { self.readDNSTCPMessage() }
+    }
+
+    private func armDNSIdleTimer() {
+        dnsTimer?.cancel(); dnsTimer = nil
+        guard !closed else { return }
+        // Keep a bounded timer while idle, while a reply write is blocked, or while
+        // flushing the final EOF frame after client half-close.
+        let shouldArm = dnsWriting || dnsFinishingEOF || (dnsInFlight == 0 && dnsWriteQueue.isEmpty && !dnsClientEOF)
+        guard shouldArm else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + server.configuration.udpQueryTimeout)
+        timer.setEventHandler { [weak self] in self?.close(reason: "dns tcp idle timeout") }
+        timer.resume()
+        dnsTimer = timer
+    }
+
+    private func readDNSBytes(_ count: Int, after got: Data = Data(), allowCleanEOF: Bool, _ completion: @escaping (Data, Bool) -> Void) {
+        guard count > 0 else { completion(got, false); return }
+        client.receive(maximumLength: count - got.count) { [weak self] data, isComplete, error in
+            guard let self else { return }
+            self.queue.async {
+                guard !self.closed else { return }
+                let combined = got + (data ?? Data())
+                guard error == nil, combined.count <= count else {
+                    self.dnsReadActive = false
+                    self.close(reason: "short read")
+                    return
+                }
+                if combined.count == count {
+                    completion(combined, isComplete)
+                    return
+                }
+                if allowCleanEOF && combined.isEmpty && isComplete {
+                    completion(Data(), true)
+                    return
+                }
+                guard !isComplete, let data, !data.isEmpty else {
+                    self.dnsReadActive = false
+                    self.close(reason: "short read")
+                    return
+                }
+                self.readDNSBytes(count, after: combined, allowCleanEOF: allowCleanEOF, completion)
+            }
+        }
+    }
+
+    private func readDNSTCPMessage() {
+        guard !closed, !dnsClientEOF, !dnsReadActive, dnsOutstanding < Self.maxTCPInFlightDNS else { return }
+        dnsReadActive = true
+        readDNSBytes(2, allowCleanEOF: true) { [weak self] lenBytes, eof in
+            guard let self, !self.closed else { return }
+            if eof && lenBytes.isEmpty {
+                self.dnsReadActive = false
+                self.dnsClientEOF = true
+                if !self.dnsWriting && !self.dnsFinishingEOF {
+                    self.dnsTimer?.cancel(); self.dnsTimer = nil
+                }
+                self.checkDNSTCPDone()
+                return
+            }
+            guard !eof, lenBytes.count == 2, let messageLength = CellularDNS.parseTCPFrameLength(lenBytes) else {
+                self.dnsReadActive = false
+                self.close(reason: "bad dns tcp length")
+                return
+            }
+            self.readDNSBytes(messageLength, allowCleanEOF: false) { [weak self] query, bodyEOF in
+                guard let self, !self.closed else { return }
+                self.dnsReadActive = false
+                if bodyEOF { self.dnsClientEOF = true }
+                guard self.handleCellularDNSTCPQuery(query) else { return }
+                if !self.closed && !self.dnsClientEOF && self.dnsOutstanding < Self.maxTCPInFlightDNS {
+                    self.readDNSTCPMessage()
+                }
+            }
+        }
+    }
+
+    private func handleCellularDNSTCPQuery(_ query: Data) -> Bool {
+        server.counter.addTx(2 + query.count)
+        // Do not cancel or extend the timer while a blocked write or final EOF flush is active.
+        if !dnsWriting && !dnsFinishingEOF {
+            dnsTimer?.cancel(); dnsTimer = nil
+        }
+        guard let interfaceIndex = server.strictCellularInterfaceIndex else {
+            server.noteLocalDNSRoute(available: false)
+            guard let refusal = DNSRedirect.refusal(for: query) else {
+                close(reason: "no cellular DNS interface")
+                return false
+            }
+            enqueueDNSTCPResponse(refusal)
+            if !dnsWriting && !dnsFinishingEOF {
+                armDNSIdleTimer()
+            }
+            checkDNSTCPDone()
+            return true
+        }
+        server.noteLocalDNSRoute(available: true)
+        dnsInFlight += 1
+        nextDNSTicketID &+= 1
+        let ticketID = nextDNSTicketID
+        let ticket = server.resolveCellularDNS(
+            owner: self,
+            query: query,
+            transport: .tcp,
+            interfaceIndex: interfaceIndex,
+            completionQueue: queue
+        ) { [weak self] outcome in
+            guard let self else { return }
+            self.dnsTickets[ticketID] = nil
+            self.dnsInFlight -= 1
+            guard !self.closed else { return }
+            switch outcome {
+            case .response(let answer):
+                self.enqueueDNSTCPResponse(answer)
+            case .drop:
+                self.close(reason: "invalid dns tcp query")
+                return
+            case .cancelled:
+                self.close(reason: "dns cancelled")
+                return
+            }
+            if !self.dnsWriting && !self.dnsFinishingEOF {
+                self.armDNSIdleTimer()
+            }
+            self.checkDNSTCPDone()
+            if !self.closed && !self.dnsClientEOF && !self.dnsReadActive && self.dnsOutstanding < Self.maxTCPInFlightDNS {
+                self.readDNSTCPMessage()
+            }
+        }
+        dnsTickets[ticketID] = ticket
+        return true
+    }
+
+    private func enqueueDNSTCPResponse(_ answer: Data) {
+        guard let framed = CellularDNS.frameTCP(answer) else {
+            close(reason: "dns response too large")
+            return
+        }
+        server.counter.addRx(framed.count)
+        dnsWriteQueue.append(framed)
+        drainDNSTCPWrites()
+    }
+
+    private func drainDNSTCPWrites() {
+        guard !closed, !dnsWriting else { return }
+        guard !dnsWriteQueue.isEmpty else {
+            checkDNSTCPDone()
+            return
+        }
+        let next = dnsWriteQueue.removeFirst()
+        dnsWriting = true
+        armDNSIdleTimer()
+        client.send(next, isComplete: false) { [weak self] error in
+            guard let self else { return }
+            self.queue.async {
+                self.dnsWriting = false
+                guard !self.closed else { return }
+                if let error { self.close(reason: "write failed: \(error)"); return }
+                self.drainDNSTCPWrites()
+                if !self.dnsWriting && !self.dnsFinishingEOF {
+                    self.armDNSIdleTimer()
+                }
+                self.readDNSTCPMessage()
+            }
+        }
+    }
+
+    private func checkDNSTCPDone() {
+        guard !closed, !dnsFinishingEOF, dnsClientEOF, dnsOutstanding == 0 else { return }
+        dnsFinishingEOF = true
+        armDNSIdleTimer()
+        client.send(nil, isComplete: true) { [weak self] _ in
+            self?.close(reason: "dns tcp finished")
+        }
+    }
+
     // MARK: UDP over the stream
 
     private func startUDPForwarding() {
@@ -1034,6 +1383,21 @@ private final class Session: @unchecked Sendable {
                     if server.configuration.refuseLocalDestinations, address.isLocalOnly, !DNSRedirect.applies(to: address) {
                         // Silently drop LAN/multicast probes; nothing on cellular can answer.
                         readDatagramFrame(); return
+                    }
+                    // Modified for Topspot (2026-12-21): strict cellular with
+                    // `.deviceResolverOnly` uses ONLY `CellularDNSResolver` for
+                    // redirected local DNS, never a router socket or fallback.
+                    switch server.localDNSRoute(for: address) {
+                    case .cellularSystemDNS(let interfaceIndex):
+                        server.noteLocalDNSRoute(available: true)
+                        dispatchCellularDNSUDP(payload, from: address, interfaceIndex: interfaceIndex)
+                        readDatagramFrame(); return
+                    case .refuse:
+                        server.noteLocalDNSRoute(available: false)
+                        refuseQuery(payload, from: address)
+                        readDatagramFrame(); return
+                    case .inheritedRedirect, .direct:
+                        break
                     }
                     // Modified for Topspot (2026-12-19): no peer means a local DNS
                     // query with no device resolver (`.deviceResolverOnly`).
@@ -1138,9 +1502,50 @@ private final class Session: @unchecked Sendable {
     /// question. Bounded by the same backlog limits as relayed datagrams.
     private func refuseQuery(_ payload: Data, from address: SOCKS5.Address) {
         guard let answer = DNSRedirect.refusal(for: payload) else { return }
-        let frame = SOCKS5.frameDatagram(address: address.raw, payload: answer)
+        sendUDPDatagram(answer, from: address, countRx: false)
+    }
+
+    private func dispatchCellularDNSUDP(_ payload: Data, from address: SOCKS5.Address, interfaceIndex: UInt32) {
+        guard dnsTickets.count < Self.maxUDPInFlightDNS else {
+            refuseQuery(payload, from: address)
+            return
+        }
+        server.counter.addTx(payload.count)
+        nextDNSTicketID &+= 1
+        let ticketID = nextDNSTicketID
+        let ticket = server.resolveCellularDNS(
+            owner: self,
+            query: payload,
+            transport: .udp,
+            interfaceIndex: interfaceIndex,
+            completionQueue: queue
+        ) { [weak self] outcome in
+            guard let self else { return }
+            self.dnsTickets[ticketID] = nil
+            guard !self.closed else { return }
+            switch outcome {
+            case .response(let answer):
+                self.sendUDPDatagram(answer, from: address, countRx: true)
+            case .drop, .cancelled:
+                break
+            }
+        }
+        dnsTickets[ticketID] = ticket
+    }
+
+    private func sendUDPDatagram(_ payload: Data, from address: SOCKS5.Address, countRx: Bool) {
+        let frame = SOCKS5.frameDatagram(address: address.raw, payload: payload)
         let server = self.server
-        guard udpBacklog + frame.count <= Self.udpBacklogLimit, server.reserveUDPBacklog(frame.count) else { return }
+        guard udpBacklog + frame.count <= Self.udpBacklogLimit, server.reserveUDPBacklog(frame.count) else {
+            if countRx {
+                udpDropped += 1
+                if udpDropped == 1 || udpDropped % 1000 == 0 {
+                    ptLog(.debug, "UDP to the Mac is backed up; dropped \(udpDropped) datagram(s) so far")
+                }
+            }
+            return
+        }
+        if countRx { server.counter.addRx(payload.count) }
         udpBacklog += frame.count
         client.send(frame, isComplete: false) { [weak self] error in
             server.releaseUDPBacklog(frame.count)
@@ -1174,6 +1579,11 @@ private final class Session: @unchecked Sendable {
             udpTimer?.cancel()
             handshakeTimer?.cancel()
             waitTimer?.cancel()
+            dnsTimer?.cancel(); dnsTimer = nil
+            let activeTickets = Array(dnsTickets.values)
+            dnsTickets.removeAll()
+            activeTickets.forEach { $0.cancel() }
+            dnsWriteQueue.removeAll()
             udpPeers.values.forEach { $0.cancel() }
             udpPeers.removeAll()
             if countedOpen { server.counter.connectionClosed() }

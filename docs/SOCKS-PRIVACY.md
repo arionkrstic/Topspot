@@ -1,6 +1,6 @@
 # Inherited SOCKS privacy options · S1.6
 
-Status: written 2026-12-19 against the inherited `SOCKS5Server` and `DNSRedirect` in `Packages/PassthroughCore`. Network.framework code: not compiled, run or tested on a device. Both files are listed under modified upstream files in [UPSTREAM.md](UPSTREAM.md); the user-facing wording is in [PRIVACY-TOPSPOT.md](PRIVACY-TOPSPOT.md#your-internet-traffic).
+Updated 2026-12-21. The Mac tests exercise the gateway code, not iPhone radio behavior. See [modified upstream files](UPSTREAM.md) and [user-facing wording](PRIVACY-TOPSPOT.md#your-internet-traffic).
 
 ## Why
 
@@ -16,7 +16,9 @@ Two options on `SOCKS5Server.Configuration`. Their defaults reproduce the inheri
 | Option | Default (inherited) | Topspot sets | Effect when set |
 |---|---|---|---|
 | `logsDestinations: Bool` | `true` | `false` | No destination host, address or port and no DNS server address reaches `ptLog` in any build. Each affected line logs a fixed event and at most an error kind or counts. The UDP "flowing" line, logged only for flows that are not on port 443 or 53, is dropped, because whether it appears hints at the port. |
-| `localDNSFallback: LocalDNSFallback` | `.inherited` | `.deviceResolverOnly` | A local DNS query goes to the iPhone's own DNS server or nowhere; `DNSRedirect.fallback` is never used. With no device server, a TCP query is answered SOCKS "network unreachable" and the stream is closed; a UDP query that is a standard DNS question gets a DNS REFUSED answer (RCODE 5) under the address the Mac asked, so the Mac's resolver fails at once; any other datagram to that address is dropped. No peer is opened and no other peer is evicted. |
+| `localDNSFallback: LocalDNSFallback` | `.inherited` | `.deviceResolverOnly` | With strict cellular egress, ask the system resolver on the monitored cellular interface. No router socket or public fallback. Without a validated interface, refuse a new TCP CONNECT or return REFUSED to a valid UDP query. |
+
+`CellularDNS.swift` handles single Internet-class A, AAAA, CNAME, SOA, TXT, SVCB and HTTPS questions. It validates the response chain and rebuilds DNS messages rather than forwarding arbitrary wire data. It does not provide DNSSEC validation or a general-purpose recursive server. Unsupported types return NOTIMP; malformed input may be dropped. The phone never adds a public fallback. The direct Mac build’s explicit resolver option is separate.
 
 Supporting additions in `DNSRedirect.swift`:
 
@@ -33,8 +35,8 @@ All of these are public in the unified log and contain no destination, port or r
 |---|---|
 | `SOCKS session cap reached (4096); refusing` | `SOCKS5Server.accept` |
 | `SOCKS5 stopped` | `SOCKS5Server.stop` |
-| `Local DNS now goes to this phone's DNS server` | `dnsRedirectTarget`, once per change of server |
-| `Local DNS refused: this phone has no DNS server` | `dnsRedirectTarget`, once per change to "none" |
+| `Local DNS now uses the cellular system resolver` | Strict cellular redirect available; not proof of an answer |
+| `Local DNS refused: no validated cellular interface` | Strict cellular redirect unavailable |
 | `Refused a private/local destination` | CONNECT to a local address |
 | `Connect failed: <error kind>` | CONNECT failure (for example `timed out`, `connection refused`, `DNS error -65554`) |
 | `Refused a name that resolves to a private/local address` | CONNECT whose name resolved to a local address |
@@ -54,7 +56,7 @@ Remaining exposure: event times. A line such as `Connect failed: timed out` carr
 2. On the Mac, open Console, select the iPhone, enable **Action > Include Info Messages** and **Include Debug Messages**, and filter on `subsystem:<the app's PassthroughID>` (the unified-log subsystem is `PassthroughProtocol.identifier`, category `core`). See the blocker below first.
 3. Through Topspot, browse several sites, run `curl --socks5-hostname 127.0.0.1:17890 https://example.com`, try a refused destination (`curl --socks5 127.0.0.1:17890 http://192.168.1.1/`) and a failing one (`curl --socks5-hostname 127.0.0.1:17890 http://nonexistent.invalid/`).
 4. Expected: only the events in the table above. No host name, IP address, port number or DNS server address appears in any line, and no line ends in a bracketed private value (`[...]` or `<private>`).
-5. Local DNS: `nc -X 5 -x 127.0.0.1:17890 192.168.1.1 53` should connect while the iPhone has a DNS server, and the log should show `Local DNS now goes to this phone's DNS server` without the address. The no-resolver path (REFUSED, or "network unreachable" on TCP) is hard to reach on a real carrier, since cellular always supplies a resolver; cover it with a unit test of `DNSRedirect.refusal(for:)` and `deviceServer(from:)` on an Apple toolchain.
+5. With the phone on Wi-Fi and cellular, send a public A question and a root SOA question through the local DNS redirect over SOCKS command 5 and TCP CONNECT. Require matching IDs, questions and answers. Check that neither the resolver nor the question appears in the gateway log. A successful CONNECT alone proves nothing about the reply. Use the egress tests to exercise interface loss and delayed callbacks.
 6. Alternatively, collect a log archive on the Mac (`sudo log collect --device --last 10m`) and search it with `log show --archive <file> --predicate 'subsystem == "<PassthroughID>"' --debug --info`.
 
 Record the result under `evidence/` per the trial protocol.

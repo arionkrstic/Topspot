@@ -1,5 +1,9 @@
 # System routing and safety (R1.1)
 
+## R1.1 · Phone resolver path · 2026-12-21
+
+The Wi-Fi router can be the phone’s default DNS server even though relay sockets must use cellular. Sending a packet to that router over cellular timed out on the test pair. For redirected local DNS, the strict gateway now requests records from the system on the monitored cellular interface. It refuses a missing interface instead of using the unscoped resolver. This applies to UDP and DNS-over-TCP, not arbitrary traffic on port 53. See [limits and privacy](SOCKS-PRIVACY.md). This does not change the Mac’s resolver election or its handling of VPN DNS.
+
 ## D35 · Choosing DNS in the direct Mac build · 2026-12-20
 
 In **Advanced**, turn on **Use Cloudflare IPv6 DNS via phone** before connecting. Disconnect and reconnect to apply a change. This selects one specific resolver over IPv6; it does not limit answers to IPv6 addresses. Queries leave the phone as ordinary, unencrypted DNS on port 53. Turn the setting off to return to the phone resolver on the next connection.

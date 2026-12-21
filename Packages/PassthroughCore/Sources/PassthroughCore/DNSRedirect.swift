@@ -3,6 +3,8 @@
 // REFUSED answer to a query that has nowhere to go), used by
 // `SOCKS5Server.Configuration.localDNSFallback`. `server(from:)` and the
 // rest are unchanged.
+// Modified for Topspot (2026-12-21): `refusal(for:)` shares `CellularDNS`'s
+// strict single-question and EDNS(0) bounds checks; output format is unchanged.
 import Foundation
 import Network
 import CResolv
@@ -48,25 +50,12 @@ public enum DNSRedirect {
     /// keeps the ID, the RD bit and the question, and drops any additional
     /// records (EDNS).
     public static func refusal(for query: Data) -> Data? {
-        let b = [UInt8](query)
-        guard b.count >= 12 else { return nil }
-        func word(_ i: Int) -> Int { Int(b[i]) << 8 | Int(b[i + 1]) }
-        guard b[2] & 0x80 == 0, b[2] & 0x78 == 0, word(4) == 1, word(6) == 0, word(8) == 0 else { return nil }
-        // The question: labels up to the root, then QTYPE and QCLASS.
-        var i = 12
-        while true {
-            guard i < b.count else { return nil }
-            let length = Int(b[i])
-            if length == 0 { i += 1; break }
-            guard length & 0xC0 == 0 else { return nil }   // no compression in a question
-            i += 1 + length
-        }
-        guard i + 4 <= b.count else { return nil }
-        var answer = Array(b[0..<2])
-        answer.append(0x80 | (b[2] & 0x01))   // QR, opcode 0, RD kept
-        answer.append(0x05)                   // REFUSED
-        answer += [0, 1, 0, 0, 0, 0, 0, 0]    // one question, nothing else
-        answer += b[12..<(i + 4)]
+        guard let parsed = CellularDNS.parseQuestionForRefusal(query) else { return nil }
+        var answer = parsed.id
+        answer.append(0x80 | (parsed.rd ? 0x01 : 0x00))   // QR, opcode 0, RD kept
+        answer.append(0x05)                               // REFUSED
+        answer += [0, 1, 0, 0, 0, 0, 0, 0]                // one question, nothing else
+        answer += parsed.rawQuestion
         return Data(answer)
     }
 
