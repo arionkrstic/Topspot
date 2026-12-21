@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · R1.1 — Installed the signed Mac update. In an isolated peer session, DNS over both public address families led to verified HTTPS pages. A phone-resolver timeout and later stalls still block normal use.
+
 - 2026-12-20 · R1.1 — On an IPv6-only cellular path, a numeric IPv4 connection succeeded twice with the concrete cellular interface and timed out twice with the type alone. Checking the full relay next.
 
 - 2026-12-20 · R1.1 — Investigating numeric IPv4 stalls on the cellular path separately from Mac VPN changes during a session.

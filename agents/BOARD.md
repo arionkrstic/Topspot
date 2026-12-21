@@ -3,7 +3,7 @@
 - `W1.2 | Trace integration | fix/mac-route-election-26713f4 | Phone peer labels and recorder regression | done: 70689c4 passed the export test and all 809 portable tests. No filter change.`
 
 - `R1.1 | DNS integration | fix/mac-route-election-26713f4 | Direct Mac setting, versioned start and resolver checks | done: signed and installed 70689c4, launch and unchanged networking verified. VPN default still takes precedence.`
-- `R1.1 | Relay egress | fix/mac-route-election-26713f4 | Phone SOCKS connection establishment and Mac route renewal | active: repeated physical comparison isolated IPv4 stalls to the cellular type constraint. Verify interface selection, actual page transfers and safe renewal failures. Keep VPN precedence.`
+- `R1.1 | Relay egress | fix/mac-route-election-26713f4 | Phone SOCKS and peer transport diagnostics | active: signed Mac bc8979a verified. Both resolver families delivered pages at startup, but the phone resolver and sustained traffic failed. Check paced requests and transport loss without system routing.`
 
 - `W1.2 | Peer startup | fix/mac-route-election-26713f4 | PeerWiFiLink.swift and pending-links replay | Peer accepted on hardware. | paused: verify forced peer browsing after DNS recovery.`
 
