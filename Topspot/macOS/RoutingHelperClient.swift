@@ -12,7 +12,7 @@ import TopspotCore
     // Kept across stop for read-only restoration checks. A service identifier
     // is not itself proof that the kernel removed an interface or routes.
     private(set) var activationServiceID: UUID?
-    private enum Request { case identify, start, renew }
+    private enum Request { case identify, start(useCloudflareIPv6: Bool), renew }
     private var removing = false
     private var pending: (id: UUID, finish: (Result<String, Error>) -> Void)?
     private var serviceName: String? {
@@ -69,7 +69,7 @@ import TopspotCore
     }
     static func openSettings() { SMAppService.openSystemSettingsLoginItems() }
 
-    func begin() async throws -> String {
+    func begin(useCloudflareIPv6: Bool = false) async throws -> String {
         guard !removing, channel == nil else { throw Failure.busy }
         activationServiceID = nil
         guard registration == .installed else {
@@ -93,7 +93,7 @@ import TopspotCore
         guard generation == gen else { throw Failure.cancelled }
         guard let serviceID = UUID(uuidString: token) else { stop(); throw Failure.unreachable }
         activationServiceID = serviceID  // set before sending any request that can install routes
-        let nameOfInterface = try await call(gen, timeout: 28, request: .start)
+        let nameOfInterface = try await call(gen, timeout: 28, request: .start(useCloudflareIPv6: useCloudflareIPv6))
         guard generation == gen else { throw Failure.cancelled }
         // Do not report active on an empty / malformed reply, e.g. a stale binary.
         let bytes = Array(nameOfInterface.utf8)
@@ -127,7 +127,7 @@ import TopspotCore
             }
             switch request {
             case .identify: p.identifyPassthroughSessionV1(reply)
-            case .start: p.startNativeSession(reply)
+            case .start(let useCloudflareIPv6): p.startNativeSessionV2(useCloudflareIPv6, reply: reply)
             case .renew: p.renewNativeSession(reply)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { finish(.failure(.timeout)) }

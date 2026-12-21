@@ -10,6 +10,7 @@ enum CoexistenceIssue: String, Error, LocalizedError {
     case changed = "Another network's routes or split DNS changed; reconnect to re-evaluate them."
     case activation = "Topspot's routed interface or selected DNS resolver is not active yet."
     case dnsResponse = "The phone relay DNS check failed."
+    case ipv6DNSResponse = "The optional IPv6 phone relay DNS check failed."
     case vpnDNSResponse = "VPN DNS could not resolve the test query. Check the VPN’s upstream DNS and retry."
     var errorDescription: String? { rawValue }
 }
@@ -75,6 +76,7 @@ struct CoexistenceNetwork {
 struct NativeRouteCoexistence {
     typealias Network = CoexistenceNetwork
     static let virtualDNS = "10.7.0.1"
+    static let cloudflareIPv6DNS = "2606:4700:4700::1111"
     static let reserved = [virtualDNS, "10.7.0.2", "fd00:7::1", "fd00:7::2"]
     static let halves = ["0.0.0.0/1","128.0.0.0/1","::/1","8000::/1"].compactMap(CIDR.init)
     let baseline: Network
@@ -83,8 +85,14 @@ struct NativeRouteCoexistence {
     let supplementalDNS: [String: [String]]
     let primaryRank = "First"
     let preservingVPNDefaultDNS: Bool
+    let usesCloudflareIPv6DNS: Bool
 
-    init(_ snapshot: Network) throws {
+    var dnsFailure: CoexistenceIssue {
+        if preservingVPNDefaultDNS { return .vpnDNSResponse }
+        return usesCloudflareIPv6DNS ? .ipv6DNSResponse : .dnsResponse
+    }
+
+    init(_ snapshot: Network, useCloudflareIPv6: Bool = false) throws {
         try Self.checkRoutes(snapshot, excluding: nil)
         baseline = snapshot
         let primary = snapshot.primary
@@ -107,18 +115,24 @@ struct NativeRouteCoexistence {
                       }) else { throw CoexistenceIssue.privateDNS }
                 dnsServers = primary.servers
                 preservingVPNDefaultDNS = true
+                usesCloudflareIPv6DNS = false
             } else {
                 // Don't silently replace an unscoped localhost filtering resolver either.
                 if primary.servers.contains(where: { server in
                     snapshot.bestRoutes(to: server).contains { snapshot.interfaces[$0.iface] == .loopback }
                 }) { throw CoexistenceIssue.privateDNS }
-                dnsServers = [Self.virtualDNS]
+                dnsServers = [useCloudflareIPv6 ? Self.cloudflareIPv6DNS : Self.virtualDNS]
                 preservingVPNDefaultDNS = false
+                usesCloudflareIPv6DNS = useCloudflareIPv6
             }
         } else {
             // No infrastructure Wi-Fi / no ordinary DNS is a valid starting state.
-            dnsServers = [Self.virtualDNS]
+            dnsServers = [useCloudflareIPv6 ? Self.cloudflareIPv6DNS : Self.virtualDNS]
             preservingVPNDefaultDNS = false
+            usesCloudflareIPv6DNS = useCloudflareIPv6
+        }
+        if usesCloudflareIPv6DNS {
+            try Self.checkSelectedDNSRoutes(snapshot, excluding: nil, servers: dnsServers)
         }
         // A first-ranked service can take the search list from the prior service.
         // Keep single-label lookups working without forwarding private suffixes to the phone.
@@ -215,12 +229,49 @@ struct NativeRouteCoexistence {
         throw last
     }
 
+    private static func checkSelectedDNSRoutes(_ network: Network, excluding own: String?, servers: [String]) throws {
+        // An opted-in public relay resolver must not already have a more-specific
+        // non-relay path that outranks our /1 route and misroutes DNS queries.
+        for route in network.routes where route.iface != own {
+            guard network.interfaces[route.iface] != nil else { throw CoexistenceIssue.inventory }
+            if !route.scoped && route.prefix.prefixLength > 1 && servers.contains(where: route.prefix.contains) {
+                throw CoexistenceIssue.overlap
+            }
+        }
+    }
+
+    func verifyResolverResponse(interface: String,
+                                validate: (String) throws -> Void,
+                                probe: (String, UInt16, ContinuousClock.Instant) -> Bool) throws {
+        // Re-check that the kernel would send the DNS query over the selected route,
+        // not over ordinary Wi-Fi. A successful reply alone would not establish this.
+        try validate(interface)
+        // Bound total activation time; never use a public fallback when scoped DNS failed.
+        // A VPN forwarder can return SERVFAIL while its upstream path is being rebuilt.
+        // Keep the ordinary relay budget unchanged and share one cap across VPN servers.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(preservingVPNDefaultDNS ? 6 : 3))
+        let servers = dnsServers.prefix(3)
+        for (index, server) in servers.enumerated() {
+            let now = ContinuousClock.now
+            guard now < deadline else { break }
+            let until = now.advanced(by: now.duration(to: deadline) / (servers.count - index))
+            if probe(server, 53, until) {
+                try validate(interface)
+                return
+            }
+        }
+        throw dnsFailure
+    }
+
     func validateAfterActivation(_ current: Network, interface name: String) throws {
         try validateAfterActivation(current, interface: name, report: { _ in })
     }
     func validateAfterActivation(_ current: Network, interface name: String, report: (String) -> Void) throws {
         guard current.interfaces[name] == .pointToPoint else { throw CoexistenceIssue.activation }
         try Self.checkRoutes(current, excluding: name)
+        if usesCloudflareIPv6DNS {
+            try Self.checkSelectedDNSRoutes(current, excluding: name, servers: dnsServers)
+        }
         for half in Self.halves {
             let exact = current.routes.filter { !$0.scoped && $0.prefix == half }
             guard !exact.isEmpty, exact.allSatisfy({ !$0.unusable && $0.iface == name }) else { throw CoexistenceIssue.activation }

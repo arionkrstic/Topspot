@@ -21,8 +21,9 @@ import Foundation
 enum PassthroughRouteEngineAdapter {
     static let serviceID = UUID()
     static let sourceMarker = "fixture-fake-engine"
+    static var createdInterface: (String, UInt32)? = nil
     static func failureLabel(_ error: Error) -> String { "fixture-only failure" }
-    static func start() throws -> String { fatalError("unexpected route start") }
+    static func start(useCloudflareIPv6: Bool = false) throws -> String { fatalError("unexpected route start") }
     static func checkCoexistence() throws { fatalError("unexpected route renewal") }
     static func stop() {
         FileHandle.standardOutput.write(Data("owned-stop\\n".utf8))

@@ -80,14 +80,14 @@ final class RouteService: NSObject, RouteIPC, NSXPCListenerDelegate {
             reply(true, PassthroughRouteEngineAdapter.serviceID.uuidString)
         }
     }
-    func startNativeSession(_ reply: @escaping (Bool, String) -> Void) {
+    func startNativeSessionV2(_ useCloudflareIPv6: Bool, reply: @escaping (Bool, String) -> Void) {
         queue.async { [self] in
             guard !retired, ownerUID != 0, ownerUID == Self.consoleUID(), handshake.claimStart() else {
                 fail("Helper session unavailable.", reply); return
             }
             alarm(25)
             do {
-                let iface = try PassthroughRouteEngineAdapter.start()
+                let iface = try PassthroughRouteEngineAdapter.start(useCloudflareIPv6: useCloudflareIPv6)
                 guard !retired, ownerUID == Self.consoleUID(), lease.begin(at: now) else {
                     fail("Routing owner changed during setup.", reply); return
                 }

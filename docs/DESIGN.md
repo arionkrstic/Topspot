@@ -203,3 +203,7 @@ Owner authorized development only. Separate relay readiness from OS routing. Nev
 ## D34 · Restore the original Passthrough Mac routing backend · 2026-12-20
 
 For native Mac Connect, select the original engine, child and Hev archive rather than a local in-process reinterpretation. No Ethernet is exchanged. Keep the reduced same-team XPC surface, selected-resolver test, owned temporary service and original authenticated phone transport. Use a separate direct-distribution Mac project and leave the standard release sandboxed and relay-only. A passing build, direct SOCKS or one root-SOA response cannot substitute for independent normal DNS/HTTPS, actual phone egress and restoration. See [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md).
+
+## D35 · Explicit IPv6 resolver selection · 2026-12-20
+
+The isolated peer test reached one IPv6 resolver reliably during sustained traffic. It did not establish that all IPv4 failed or that the VPN could be bypassed. Pass an opt-in Boolean, not an arbitrary address, to the signed helper for each session. The helper retains resolver ownership checks and uses the same selected servers for publication and startup verification. See [DNS selection and privacy](ROUTING.md#d35--choosing-dns-in-the-direct-mac-build--2026-12-20).

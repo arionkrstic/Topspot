@@ -2,11 +2,11 @@
 import Foundation
 import Security
 
-// Versioned identify is intentionally incompatible with the trial and native rewrite:
-// an old launchd registration cannot acknowledge a production connection.
+// Versioned identify is intentionally incompatible with the trial and native rewrite;
+// versioned start transmits only the opt-in DNS Bool so stale helpers fail closed.
 @objc(TopspotRouteIPC) protocol RouteIPC {
     func identifyPassthroughSessionV1(_ reply: @escaping (Bool, String) -> Void)
-    func startNativeSession(_ reply: @escaping (Bool, String) -> Void)
+    func startNativeSessionV2(_ useCloudflareIPv6: Bool, reply: @escaping (Bool, String) -> Void)
     func renewNativeSession(_ reply: @escaping (Bool, String) -> Void)
     func stopNativeSession()
 }

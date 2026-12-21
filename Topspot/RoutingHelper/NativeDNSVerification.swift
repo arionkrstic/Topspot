@@ -150,24 +150,9 @@ enum NativeDNSVerification {
 #if os(macOS)
 extension NativeRouteCoexistence {
     func verifyResolverResponse(interface: String) throws {
-        // Re-check that the kernel would send the DNS query over the selected route,
-        // not over ordinary Wi-Fi. A successful reply alone would not establish this.
-        try validateAfterActivation(interface: interface)
-        // Bound total activation time; never use a public fallback when scoped DNS failed.
-        // A VPN forwarder can return SERVFAIL while its upstream path is being rebuilt.
-        // Keep the ordinary relay budget unchanged and share one cap across VPN servers.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(preservingVPNDefaultDNS ? 6 : 3))
-        let servers = dnsServers.prefix(3)
-        for (index, server) in servers.enumerated() {
-            let now = ContinuousClock.now
-            guard now < deadline else { break }
-            let until = now.advanced(by: now.duration(to: deadline) / (servers.count - index))
-            if NativeDNSVerification.verify(server: server, port: 53, deadline: until) {
-                try validateAfterActivation(interface: interface)
-                return
-            }
-        }
-        throw preservingVPNDefaultDNS ? CoexistenceIssue.vpnDNSResponse : CoexistenceIssue.dnsResponse
+        try verifyResolverResponse(interface: interface,
+                                   validate: { try validateAfterActivation(interface: $0) },
+                                   probe: NativeDNSVerification.verify)
     }
 }
 #endif

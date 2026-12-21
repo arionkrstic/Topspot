@@ -142,7 +142,9 @@ enum NativeRouteInventory {
 #if os(macOS)
 extension NativeRouteCoexistence {
     struct ElectionFailure: Error { let reason: String }
-    static func preflight() throws -> Self { try Self(NativeRouteInventory.read()) }
+    static func preflight(useCloudflareIPv6: Bool = false) throws -> Self {
+        try Self(NativeRouteInventory.read(), useCloudflareIPv6: useCloudflareIPv6)
+    }
     func validateInitialActivation(interface: String) throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         var reason: String?

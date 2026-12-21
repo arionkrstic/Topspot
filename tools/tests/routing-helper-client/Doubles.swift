@@ -25,36 +25,43 @@ final class SMAppService {
 }
 protocol RouteIPC {
     func identifyPassthroughSessionV1(_ reply: @escaping (Bool,String) -> Void)
-    func startNativeSession(_ reply: @escaping (Bool,String) -> Void)
+    func startNativeSessionV2(_ useCloudflareIPv6: Bool, reply: @escaping (Bool,String) -> Void)
     func renewNativeSession(_ reply: @escaping (Bool,String) -> Void)
     func stopNativeSession()
 }
 final class NSXPCInterface { init(with: Any.Type) {} }
 final class NSXPCConnection {
+    private struct StaleHelperError: Error {}
     enum Options { case privileged }
     static var latest: NSXPCConnection?
     static var starts = 0, renewals = 0
+    static var lastUseCloudflareIPv6: Bool?
     static var mode = "normal"
     var remoteObjectInterface: NSXPCInterface?
     var interruptionHandler: (@Sendable () -> Void)?
     var invalidationHandler: (@Sendable () -> Void)?
+    private var errorHandler: ((Error) -> Void)?
     var invalid = false, requirementApplied = false
     var saved: ((Bool,String) -> Void)?
     let id = UUID()
     init(machServiceName: String, options: Options) { precondition(machServiceName == "org.fixture.routing"); Self.latest = self }
     func setCodeSigningRequirement(_ s: String) throws { precondition(!s.isEmpty); requirementApplied = true }
     func resume() { precondition(requirementApplied && remoteObjectInterface != nil) }
-    func invalidate() { guard !invalid else { return }; invalid = true; invalidationHandler?() }
-    func remoteObjectProxyWithErrorHandler(_ handler: @escaping (Error) -> Void) -> Any { return self }
+    func invalidate() { guard !invalid else { return }; invalid = true; errorHandler = nil; invalidationHandler?() }
+    func remoteObjectProxyWithErrorHandler(_ handler: @escaping (Error) -> Void) -> Any { errorHandler = handler; return self }
 }
 extension NSXPCConnection: RouteIPC {
     func identifyPassthroughSessionV1(_ reply: @escaping (Bool,String) -> Void) {
         reply(true, Self.mode == "badReceipt" ? "bad" : id.uuidString)
     }
-    func startNativeSession(_ reply: @escaping (Bool,String) -> Void) {
+    func startNativeSessionV2(_ useCloudflareIPv6: Bool, reply: @escaping (Bool,String) -> Void) {
         Self.starts += 1
+        Self.lastUseCloudflareIPv6 = useCloudflareIPv6
         switch Self.mode {
         case "pause": saved = reply
+        case "staleHelper":
+            errorHandler?(StaleHelperError())
+            invalidate()
         case "badInterface": reply(true,"not-owned")
         case "reject": reply(false,"Deliberate engine refusal.")
         default: reply(true,"utun17")

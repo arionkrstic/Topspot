@@ -143,6 +143,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · R1.1 — Added an [opt-in IPv6 resolver](docs/ROUTING.md) to the direct Mac build. VPN DNS takes precedence. Testing the signed helper and application separately from system routing.
+
 - 2026-12-20 · R1.1 — Started integrating the isolated IPv6 DNS path as an explicit Mac choice. Keep VPN DNS ownership and the existing phone default.
 
 - 2026-12-20 · R1.1 — Physical peer relay: native verifier passed repeated address and authority queries via an isolated IPv6 resolver test. Default VPN DNS and peer stalls remain open. No system routing exercised.

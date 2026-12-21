@@ -126,6 +126,9 @@ struct MenuView: View {
                             Button("Remove helper", role: .destructive) { routing.remove() }
                             Button("Cancel", role: .cancel) {}
                         }
+                    #if TOPSPOT_NATIVE_ROUTING
+                    dnsControls
+                    #endif
                     modeControls
                     pairedDevices
                     advancedTools
@@ -152,6 +155,17 @@ struct MenuView: View {
                  + "To use it again, pair it again. You can also remove this Mac in Topspot on the iPhone.")
         }
     }
+
+    #if TOPSPOT_NATIVE_ROUTING
+    private var dnsControls: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Toggle("Use Cloudflare IPv6 DNS via phone", isOn: $routing.useCloudflareIPv6DNS)
+            Text("Off by default. Sends normal unencrypted DNS to Cloudflare via your phone instead of the phone’s default DNS. Active VPN DNS takes precedence. Takes effect on the next connection.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    #endif
 
     private var modeControls: some View {
         VStack(alignment: .leading) {

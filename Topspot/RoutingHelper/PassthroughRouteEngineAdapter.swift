@@ -46,11 +46,11 @@ enum PassthroughRouteEngineAdapter {
         return "The Passthrough engine could not complete this operation."
     }
 
-    static func start() throws -> String {
+    static func start(useCloudflareIPv6: Bool = false) throws -> String {
         guard getuid() == 0 && geteuid() == 0 else { throw Failure.invalidIdentity }
         guard active == nil else { throw Failure.invalidState }
         createdInterface = nil
-        let snapshot = try NativeRouteCoexistence.preflight()
+        let snapshot = try NativeRouteCoexistence.preflight(useCloudflareIPv6: useCloudflareIPv6)
         let engine = TunnelEngine()
         var config = TunnelEngine.Config()
         config.socksPort = 17890

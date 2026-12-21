@@ -35,19 +35,25 @@ def respond(query, mode, seen):
     return header + question + b'\xc0\x0c' + question[-4:] + struct.pack('!IH', 60, len(data)) + data
 
 
-def run(binary, mode):
+def run(binary, mode, server='127.0.0.1'):
+    if server not in ('127.0.0.1', '::1'):
+        raise ValueError('fixture only allows loopback addresses')
+    label = mode if server == '127.0.0.1' else f'{mode} [{server}]'
+    family = socket.AF_INET6 if server == '::1' else socket.AF_INET
     seen = []
     expected = 'yes' if mode in ('loss', 'fallback', 'delayed', 'healthy', 'recover') else 'no'
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.bind(('127.0.0.1', 0))
+    with socket.socket(family, socket.SOCK_DGRAM) as sock:
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind((server, 0))
         sock.settimeout(0.05)
         port = sock.getsockname()[1]
-        with subprocess.Popen([binary, str(port), expected]) as child:
+        with subprocess.Popen([binary, str(port), expected, server]) as child:
             stop = time.monotonic() + 5
             try:
                 while child.poll() is None:
                     if time.monotonic() >= stop:
-                        raise SystemExit(f'{mode}: verification hung')
+                        raise SystemExit(f'{label}: verification hung')
                     try:
                         query, peer = sock.recvfrom(65535)
                     except socket.timeout:
@@ -62,8 +68,8 @@ def run(binary, mode):
                     child.kill()
     if child.returncode or not seen or (mode == 'healthy' and seen != ['SOA']) or (mode == 'loss' and len(seen) < 2) or (
             mode == 'fallback' and not (seen[0] == 'SOA' and 'A' in seen)):
-        raise SystemExit(f'{mode}: FAIL (exit {child.returncode}, questions {seen[:10]})')
-    print(f'{mode}: PASS ({len(seen)} queries)', flush=True)
+        raise SystemExit(f'{label}: FAIL (exit {child.returncode}, questions {seen[:10]})')
+    print(f'{label}: PASS ({len(seen)} queries)', flush=True)
 
 
 def main():
@@ -77,6 +83,8 @@ def main():
         subprocess.run(['swiftc', portable, HERE / 'main.swift', '-o', binary], check=True)
         for mode in ('recover', 'healthy', 'loss', 'fallback', 'delayed', 'refused', 'silent', 'servfail'):
             run(binary, mode)
+        for mode in ('healthy', 'fallback', 'servfail'):
+            run(binary, mode, '::1')
 
 
 if __name__ == '__main__':

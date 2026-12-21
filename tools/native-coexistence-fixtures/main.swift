@@ -251,4 +251,214 @@ for (suffix,match) in [("",true),("/IPv4",true),("/DNS",true),("-dns-2/DNS",true
     let key = "State:/Network/Service/" + sid + suffix
     check("receipt namespace " + suffix, (pattern.firstMatch(in:key,range:NSRange(key.startIndex...,in:key)) != nil) == match)
 }
+// Explicit opt-in Cloudflare IPv6 resolver policy (no live sockets or system changes).
+let cf6 = "2606:4700:4700::1111"
+check("default policy does not opt into Cloudflare IPv6",
+      !p.usesCloudflareIPv6DNS && p.dnsFailure == .dnsResponse)
+let pExplicitOff = try NativeRouteCoexistence(b, useCloudflareIPv6: false)
+check("explicit false preserves default virtual resolver",
+      pExplicitOff.dnsServers == ["10.7.0.1"] && !pExplicitOff.usesCloudflareIPv6DNS &&
+      !pExplicitOff.preservingVPNDefaultDNS && pExplicitOff.dnsFailure == .dnsResponse &&
+      pExplicitOff.dnsSearchDomains == p.dnsSearchDomains && pExplicitOff.supplementalDNS == p.supplementalDNS)
+let defaultWithCF6Route = try net(base4, base6 + "\n\(cf6) link#6 UCS wiredA")
+_ = try NativeRouteCoexistence(defaultWithCF6Route)
+check("default mode ignores unrelated more-specific route to optional IPv6 resolver", true)
+
+var probed: [(String, UInt16)] = []
+var validateEvents: [String] = []
+refuses("default failed probe throws ordinary relay error with no fallback", .dnsResponse) {
+    probed = []; validateEvents = []
+    try p.verifyResolverResponse(interface: "virtual30",
+        validate: { validateEvents.append($0) },
+        probe: { host, port, _ in probed.append((host, port)); return false })
+}
+check("default verification probes only 10.7.0.1:53 after validation",
+      validateEvents == ["virtual30"] && probed.count == 1 && probed[0] == ("10.7.0.1", 53))
+
+let p6 = try NativeRouteCoexistence(b, useCloudflareIPv6: true)
+check("opted-in non-VPN policy selects only Cloudflare IPv6",
+      p6.dnsServers == [cf6] && p6.usesCloudflareIPv6DNS && !p6.preservingVPNDefaultDNS &&
+      p6.dnsFailure == .ipv6DNSResponse && p6.dnsFailure != .dnsResponse && p6.dnsFailure != .vpnDNSResponse &&
+      !p6.dnsFailure.rawValue.contains(cf6) && !p6.dnsFailure.rawValue.contains("10.7.0.1") &&
+      p6.dnsFailure.rawValue != CoexistenceIssue.dnsResponse.rawValue &&
+      p6.dnsFailure.rawValue != CoexistenceIssue.vpnDNSResponse.rawValue)
+check("opted-in non-VPN policy preserves LAN search suffix supplemental DNS",
+      p6.dnsSearchDomains == ["lab.invalid"] && p6.supplementalDNS == ["lab.invalid": ["192.168.5.1"]])
+let active6 = installed(b, p6)
+try p6.validateAfterActivation(active6, interface: "virtual30")
+check("opted-in Cloudflare IPv6 routes over virtual30 via ::/1",
+      active6.bestRoutes(to: cf6).map(\.iface) == ["virtual30"])
+
+probed = []; validateEvents = []
+try p6.verifyResolverResponse(interface: "virtual30",
+    validate: { validateEvents.append($0) },
+    probe: { host, port, _ in probed.append((host, port)); return true })
+check("opted-in verification probes only Cloudflare IPv6 port 53 and revalidates",
+      validateEvents == ["virtual30", "virtual30"] && probed.count == 1 && probed[0] == (cf6, 53))
+
+refuses("opted-in failed probe throws distinct IPv6 relay error with no fallback", .ipv6DNSResponse) {
+    probed = []; validateEvents = []
+    try p6.verifyResolverResponse(interface: "virtual30",
+        validate: { validateEvents.append($0) },
+        probe: { host, port, _ in probed.append((host, port)); return false })
+}
+check("opted-in failed verification probes only Cloudflare IPv6 port 53",
+      validateEvents == ["virtual30"] && probed.count == 1 && probed[0] == (cf6, 53))
+
+refuses("failed pre-probe validation prevents probing Cloudflare IPv6", .activation) {
+    probed = []
+    try p6.verifyResolverResponse(interface: "virtual30",
+        validate: { _ in throw CoexistenceIssue.activation },
+        probe: { host, port, _ in probed.append((host, port)); return true })
+}
+check("no probe runs when pre-probe validation fails", probed.isEmpty)
+
+var calls6 = 0
+refuses("post-probe route hijack still fails closed", .overlap) {
+    calls6 = 0
+    try p6.verifyResolverResponse(interface: "virtual30",
+        validate: { _ in calls6 += 1; if calls6 == 2 { throw CoexistenceIssue.overlap } },
+        probe: { _, _, _ in true })
+}
+
+for badServers in [["10.7.0.1"], [cf6, "10.7.0.1"], ["192.168.5.1"]] {
+    var bad = active6; bad.resolvers[0].servers = badServers
+    refuses("opted-in rejects mismatched elected resolver \(badServers.joined(separator: ","))", .activation) {
+        try p6.validateAfterActivation(bad, interface: "virtual30")
+    }
+}
+var bad6 = active6; bad6.resolvers[0].port = 853
+refuses("opted-in rejects nonstandard elected DNS port", .activation) {
+    try p6.validateAfterActivation(bad6, interface: "virtual30")
+}
+bad6 = active6; bad6.routes.removeAll { $0.prefix == CIDR("::/1")! }
+refuses("opted-in rejects missing ::/1 route", .activation) {
+    try p6.validateAfterActivation(bad6, interface: "virtual30")
+}
+
+// No DNS / no AP with explicit opt-in.
+let bp6 = try NativeRouteCoexistence(onlyBLE, useCloudflareIPv6: true)
+check("no DNS and no AP allows opted-in Cloudflare IPv6",
+      bp6.dnsServers == [cf6] && bp6.usesCloudflareIPv6DNS && !bp6.preservingVPNDefaultDNS &&
+      bp6.dnsSearchDomains.isEmpty && bp6.supplementalDNS.isEmpty)
+try bp6.validateAfterActivation(installed(onlyBLE, bp6), interface: "virtual30")
+let noAPSplitOnly = try net(
+    "Destination Gateway Flags Netif\n127 127.0.0.1 UCS loop3\n100.64/10 link#9 UCS private9",
+    "Destination Gateway Flags Netif\n::1 ::1 UHL loop3",
+    dns: "DNS configuration\nresolver #1\n  domain : tail.invalid\n  nameserver[0] : 100.100.100.100\n  flags : Supplemental, Request A records")
+let sp6 = try NativeRouteCoexistence(noAPSplitOnly, useCloudflareIPv6: true)
+check("no AP with split-only VPN DNS uses opted-in Cloudflare IPv6 for global DNS",
+      sp6.dnsServers == [cf6] && sp6.usesCloudflareIPv6DNS && !sp6.preservingVPNDefaultDNS)
+try sp6.validateAfterActivation(installed(noAPSplitOnly, sp6), interface: "virtual30")
+refuses("no DNS still fails closed on pre-publish Cloudflare IPv6 route conflict", .overlap) {
+    _ = try NativeRouteCoexistence(try net(
+        "Destination Gateway Flags Netif\n127 127.0.0.1 UCS loop3",
+        "Destination Gateway Flags Netif\n::1 ::1 UHL loop3\n\(cf6) link#6 UCS wiredA",
+        dns: "No DNS configuration available"), useCloudflareIPv6: true)
+}
+
+// VPN precedence even when opted in.
+let vpn6 = try NativeRouteCoexistence(vpn, useCloudflareIPv6: true)
+check("VPN global DNS takes precedence over opted-in Cloudflare IPv6",
+      vpn6.preservingVPNDefaultDNS && !vpn6.usesCloudflareIPv6DNS &&
+      vpn6.dnsServers == ["100.100.100.100"] && vpn6.supplementalDNS.isEmpty &&
+      vpn6.dnsFailure == .vpnDNSResponse)
+try vpn6.validateAfterActivation(installed(vpn, vpn6), interface: "virtual30")
+refuses("VPN failed probe throws VPN error with no fallback to Cloudflare IPv6", .vpnDNSResponse) {
+    probed = []; validateEvents = []
+    try vpn6.verifyResolverResponse(interface: "virtual30",
+        validate: { validateEvents.append($0) },
+        probe: { host, port, _ in probed.append((host, port)); return false })
+}
+check("VPN verification probes only VPN resolver port 53",
+      validateEvents == ["virtual30"] && probed.count == 1 && probed[0] == ("100.100.100.100", 53))
+let noAPVPN6 = try NativeRouteCoexistence(noAP, useCloudflareIPv6: true)
+check("no AP VPN global DNS stays preserved even when opted in",
+      noAPVPN6.preservingVPNDefaultDNS && !noAPVPN6.usesCloudflareIPv6DNS &&
+      noAPVPN6.dnsServers == ["100.100.100.100"] && noAPVPN6.dnsFailure == .vpnDNSResponse)
+let vpnWithCF6Route = try net(base4, base6 + "\n\(cf6) link#9 UCS private9", dns: primaryVPN)
+let vpnWithCF6Plan = try NativeRouteCoexistence(vpnWithCF6Route, useCloudflareIPv6: true)
+check("VPN global DNS is not blocked by VPN route to Cloudflare IPv6",
+      vpnWithCF6Plan.preservingVPNDefaultDNS && !vpnWithCF6Plan.usesCloudflareIPv6DNS &&
+      vpnWithCF6Plan.dnsServers == ["100.100.100.100"])
+try vpnWithCF6Plan.validateAfterActivation(installed(vpnWithCF6Route, vpnWithCF6Plan), interface: "virtual30")
+let vpnOwnsCF6DNS = baseDNS.replacingOccurrences(
+    of: "nameserver[0] : 192.168.5.1\n  if_index : 6 (wiredA)",
+    with: "nameserver[0] : \(cf6)\n  if_index : 9 (private9)")
+let vpnOwnsCF6Net = try net(base4, base6 + "\n\(cf6) link#9 UCS private9", dns: vpnOwnsCF6DNS)
+let vpnOwnsCF6Plan = try NativeRouteCoexistence(vpnOwnsCF6Net, useCloudflareIPv6: true)
+check("VPN owning Cloudflare IPv6 itself keeps VPN precedence and error",
+      vpnOwnsCF6Plan.preservingVPNDefaultDNS && !vpnOwnsCF6Plan.usesCloudflareIPv6DNS &&
+      vpnOwnsCF6Plan.dnsServers == [cf6] && vpnOwnsCF6Plan.dnsFailure == .vpnDNSResponse)
+try vpnOwnsCF6Plan.validateAfterActivation(installed(vpnOwnsCF6Net, vpnOwnsCF6Plan), interface: "virtual30")
+
+// Loopback, nonstandard port, and ownership disagreement protections stay intact when opted in.
+for (label, dnsText) in [
+    ("IPv4 loopback", baseDNS.replacingOccurrences(of: "nameserver[0] : 192.168.5.1\n  if_index : 6 (wiredA)", with: "nameserver[0] : 127.0.0.1\n  if_index : 3 (loop3)")),
+    ("IPv6 loopback", baseDNS.replacingOccurrences(of: "nameserver[0] : 192.168.5.1\n  if_index : 6 (wiredA)", with: "nameserver[0] : ::1\n  if_index : 3 (loop3)")),
+    ("nonstandard DNS port", baseDNS.replacingOccurrences(of: "resolver #1\n  search domain", with: "resolver #1\n  port : 853\n  search domain")),
+    ("bound/unbound VPN mismatch", primaryVPN.replacingOccurrences(of: "if_index : 9 (private9)", with: "if_index : 6 (wiredA)"))
+] {
+    refuses("opted-in preserves \(label) protection", .privateDNS) {
+        _ = try NativeRouteCoexistence(net(dns: dnsText), useCloudflareIPv6: true)
+    }
+}
+
+// Misrouting: conflicting more-specific non-relay paths fail closed before publishing and after activation.
+for (label, row) in [
+    ("host route on wiredA", "\(cf6) link#6 UCS wiredA"),
+    ("/48 route on private9", "2606:4700:4700::/48 link#9 UGSc private9"),
+    ("covering /4 on private9", "2000::/4 link#9 USc private9"),
+    ("reject route on loop3", "\(cf6) ::1 UHR loop3")
+] {
+    refuses("pre-publish conflicting \(label) fails closed", .overlap) {
+        _ = try NativeRouteCoexistence(net(base4, base6 + "\n" + row), useCloudflareIPv6: true)
+    }
+    var hijacked = active6
+    hijacked.routes += try io.routes("Destination Gateway Flags Netif\n" + row, v6: true)
+    refuses("post-activation conflicting \(label) fails closed", .overlap) {
+        try p6.validateAfterActivation(hijacked, interface: "virtual30")
+    }
+}
+var unusableCF6 = active6
+unusableCF6.routes.append(.init(prefix: CIDR(cf6)!, gateway: "link#21", iface: "virtual30", scoped: false, unusable: true, ephemeral: false))
+refuses("unusable route to Cloudflare IPv6 on relay interface fails closed", .privateDNS) {
+    try p6.validateAfterActivation(unusableCF6, interface: "virtual30")
+}
+let scopedCF6 = try net(base4, base6 + "\n\(cf6) link#6 UCSI wiredA")
+let scopedCF6Plan = try NativeRouteCoexistence(scopedCF6, useCloudflareIPv6: true)
+let scopedCF6Active = installed(scopedCF6, scopedCF6Plan)
+try scopedCF6Plan.validateAfterActivation(scopedCF6Active, interface: "virtual30")
+check("scoped-only non-relay route does not hijack unbound Cloudflare IPv6",
+      scopedCF6Active.bestRoutes(to: cf6).map(\.iface) == ["virtual30"])
+
+// Split DNS and search suffix protections stay intact when opted in.
+bad6 = active6; bad6.resolvers.removeAll { $0.domain == "lab.invalid" }
+refuses("opted-in rejects missing LAN search supplemental rule", .activation) {
+    try p6.validateAfterActivation(bad6, interface: "virtual30")
+}
+bad6 = active6
+if let idx = bad6.resolvers.firstIndex(where: { $0.domain == "lab.invalid" }) {
+    bad6.resolvers[idx].servers = [cf6]
+}
+refuses("opted-in rejects sending LAN search suffix to Cloudflare IPv6", .privateDNS) {
+    try p6.validateAfterActivation(bad6, interface: "virtual30")
+}
+bad6 = active6; bad6.resolvers.append(.init(domain: "lab.invalid", servers: ["192.168.5.2"]))
+refuses("opted-in rejects competing LAN search resolver", .privateDNS) {
+    try p6.validateAfterActivation(bad6, interface: "virtual30")
+}
+bad6 = active6; bad6.resolvers.removeAll { $0.domain == "tail.invalid" }
+refuses("opted-in rejects vanished split DNS resolver", .changed) {
+    try p6.validateAfterActivation(bad6, interface: "virtual30")
+}
+bad6 = active6; bad6.resolvers.append(.init(domain: "tail.invalid", servers: ["192.168.5.2"]))
+refuses("opted-in rejects shadowed split DNS resolver", .changed) {
+    try p6.validateAfterActivation(bad6, interface: "virtual30")
+}
+refuses("opted-in rejects missing split DNS route", .privateDNS) {
+    _ = try NativeRouteCoexistence(
+        net(base4.replacingOccurrences(of: "100.64/10          link#9             UCS                 private9", with: "")),
+        useCloudflareIPv6: true)
+}
 print("\(count) assertions passed.")

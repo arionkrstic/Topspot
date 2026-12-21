@@ -1,5 +1,11 @@
 # System routing and safety (R1.1)
 
+## D35 · Choosing DNS in the direct Mac build · 2026-12-20
+
+In **Advanced**, turn on **Use Cloudflare IPv6 DNS via phone** before connecting. Disconnect and reconnect to apply a change. This selects one specific resolver over IPv6; it does not limit answers to IPv6 addresses. Queries leave the phone as ordinary, unencrypted DNS on port 53. Turn the setting off to return to the phone resolver on the next connection.
+
+The switch is off by default. If a VPN owns default DNS, its resolvers still take precedence. A failure there is not permission to send those names to Cloudflare. Split DNS and protected search suffixes keep their existing paths. An unreachable selected resolver fails startup rather than silently switching providers. The preference does not edit Wi-Fi settings or change the iPhone's local DNS fallback policy.
+
 ## D34 · Restored direct-distribution engine · 2026-12-20
 
 The default app remains sandboxed and relay-only. A separate hardened direct Mac build now wires Connect to the **original** Passthrough utun and Hev child. It refuses unexpected service identities, conflicting routes and resolver failures. Neither the sandboxed build nor manually toggling its old compile flag is an alternative. See [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md). D33 and earlier trial notes below describe the preceding candidate.

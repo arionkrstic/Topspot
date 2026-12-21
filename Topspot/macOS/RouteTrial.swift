@@ -9,10 +9,19 @@ import TopspotCore
 /// the controller's nonisolated adapter protocols and enter MainActor synchronously only
 /// for ServiceManagement/XPC operations whose API requires it.
 final class RouteTrial: ObservableObject {
+    static let cloudflareIPv6DNSKey = "topspot.routing.useCloudflareIPv6DNS"
     @Published private(set) var phase: NativeRoutePhase = .disconnected
     @Published private(set) var detail = ""
     @Published private(set) var cleanupUnverified = false
+    @Published var useCloudflareIPv6DNS: Bool {
+        didSet {
+            guard useCloudflareIPv6DNS != oldValue else { return }
+            defaults.set(useCloudflareIPv6DNS, forKey: Self.cloudflareIPv6DNSKey)
+        }
+    }
     private(set) var timeline = NativeRouteTimeline()
+    private let defaults: UserDefaults
+    private var sessionUseCloudflareIPv6 = false
     private var observers: [NSObjectProtocol] = []
     private var removal: (name: String, index: UInt32, serviceID: String)?
     private var removing = false
@@ -24,13 +33,16 @@ final class RouteTrial: ObservableObject {
         let enabled = false
         #endif
         let s = NativeRouteSession(enabled: enabled) { [weak self] in
-            MacRouteEffects(mark: { [weak self] in self?.timeline.record($0) },
+            MacRouteEffects(useCloudflareIPv6: self?.sessionUseCloudflareIPv6 ?? false,
+                mark: { [weak self] in self?.timeline.record($0) },
                 receipt: { [weak self] in self?.removal = $0 })
         }
         s.changed = { [weak self] in self?.sync() }
         return s
     }()
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        _useCloudflareIPv6DNS = Published(initialValue: (defaults.object(forKey: Self.cloudflareIPv6DNSKey) as? Bool) == true)
         let n = NSWorkspace.shared.notificationCenter
         observers.append(n.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) {
             [weak self] _ in self?.session.suspend()
@@ -64,8 +76,18 @@ final class RouteTrial: ObservableObject {
         }
     }
     var canRecheckInternet: Bool { session.canRecheckInternet }
-    func connect() { guard !removing else { return }; checkRestoration(); session.connect() }
-    func stop() { session.disconnect() }
+    func connect() {
+        guard !removing else { return }
+        checkRestoration()
+        if !session.wantsRoute && !session.cleanupUnverified {
+            sessionUseCloudflareIPv6 = useCloudflareIPv6DNS
+        }
+        session.connect()
+    }
+    func stop() {
+        session.disconnect()
+        sessionUseCloudflareIPv6 = false
+    }
     func update(_ value: NativeRelayState) { session.update(value) }
     func retry() { guard !removing else { return }; checkRestoration(); session.retry() }
     func checkRestoration() {
@@ -94,6 +116,7 @@ final class RouteTrial: ObservableObject {
 
 private final class MacRouteEffects: NativeRouteEffects {
     typealias Receipt = (name: String, index: UInt32, serviceID: String)
+    private let useCloudflareIPv6: Bool
     private let mark: (NativeRouteEvent) -> Void
     private let receipt: (Receipt) -> Void
     private var greeting: RouteGreeting?
@@ -106,7 +129,8 @@ private final class MacRouteEffects: NativeRouteEffects {
     var activationMayHaveReachedHelper: Bool {
         MainActor.assumeIsolated { helper.activationServiceID != nil }
     }
-    init(mark: @escaping (NativeRouteEvent) -> Void, receipt: @escaping (Receipt) -> Void) {
+    init(useCloudflareIPv6: Bool, mark: @escaping (NativeRouteEvent) -> Void, receipt: @escaping (Receipt) -> Void) {
+        self.useCloudflareIPv6 = useCloudflareIPv6
         self.mark = mark; self.receipt = receipt
         helper = MainActor.assumeIsolated { RoutingHelperClient() }
     }
@@ -136,7 +160,7 @@ private final class MacRouteEffects: NativeRouteEffects {
         Task { @MainActor [weak self] in
             guard let self, !self.retired else { return }
             do {
-                let name = try await self.helper.begin()
+                let name = try await self.helper.begin(useCloudflareIPv6: self.useCloudflareIPv6)
                 guard !self.retired else { return }
                 if let id = self.helper.activationServiceID {
                     let index = name.withCString { if_nametoindex($0) }

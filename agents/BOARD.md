@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-20
 
-- `R1.1 | DNS integration | fix/mac-route-election-26713f4 | Mac settings, signed IPC, routing helper and fixtures | Isolated IPv6 answers verified. | active: test explicit resolver selection with VPN precedence; live route changes out of scope.`
+- `R1.1 | DNS integration | fix/mac-route-election-26713f4 | Direct Mac Advanced setting, versioned start, resolver checks | Candidate integrated. | active: run Apple builds, loopback and policy tests; no live routing.`
 
 - `W1.2 | Peer startup | fix/mac-route-election-26713f4 | PeerWiFiLink.swift and pending-links replay | Peer accepted on hardware. | paused: verify forced peer browsing after DNS recovery.`
 

@@ -1307,3 +1307,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Prior peer-only comparison supports this specific resolver, not a general address-family diagnosis.
 - Blockers: Physical VPN DNS and intermittent peer loss remain open. No live routing changes planned.
 - Next: Check the real selection, publication and verification paths against ordinary, absent and VPN DNS; sign and compare the installed bundle.
+
+## 2026-12-20 · R1.1 · DNS integration · fix/mac-route-election-26713f4 · active
+- Work: Integrated the Advanced setting, Boolean XPC start request, helper selection policy and loopback coverage. Preserve VPN primary and split DNS. No provider fallback or changes to phone policy.
+- Evidence: On the prior Mac build the ordinary policy fixture could only select the phone placeholder. The helper exit double also failed compilation after receipt tracking; updated its interface. Reviewed changes against c692a37.
+- Blockers: The development Mac has no push credential. Combined prior local work on the same base in a separate authenticated checkout, excluding generated package lock changes and private signing information. No live activation.
+- Next: Run python3 tools/test-native-coexistence.py, python3 tools/tests/dns-startup/run.py, the IPC and child fixtures and Apple build checks. Restore the prior signed bundle for rollback.
