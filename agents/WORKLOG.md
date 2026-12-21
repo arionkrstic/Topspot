@@ -1349,3 +1349,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: The rebuild succeeded. All ten Mac gate groups passed, including 163 policy assertions, 11 loopback cases, 122 trace and peer tests and 56 lifecycle checks. Verified signature, identities, entitlements, embedded job, resolver selection code, installed bundle bytes and relaunch. DNS snapshot and helper run count were unchanged across installation. Ordinary Wi-Fi HTTPS returned 200.
 - Blockers: No live routing on the new build. The opt-in was correctly inactive in a replay of the current VPN-owned DNS configuration. It does not repair IPv4 egress.
 - Next: Run python3 tools/test-native-coexistence.py for policy regression checks. For rollback, quit while idle and restore the retained signed bundle. Keep system-wide acceptance open pending the separate egress test.
+
+## 2026-12-20 · R1.1 · Relay egress · fix/mac-route-election-26713f4 · active
+- Work: Isolate strict cellular numeric IPv4 versus IPv6 before changing phone dialing. Trace the helper status lost on renewal.
+- Evidence: At bb07a3b, direct IPv4 requests through the previous phone relay stalled before a SOCKS reply while IPv6 TLS completed. The Mac renewal catch discards the helper failure label.
+- Blockers: The phone-side reason is unknown. A new signed install alone does not prove a website loads.
+- Next: Compare native endpoint forms on the same phone; run the route lifecycle fixture against renewal failure with a fixed safe reason. Preserve rollback builds and existing route protections.
