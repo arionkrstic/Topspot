@@ -143,6 +143,9 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-20 · R1.1 — Unsigned Mac, simulator and device SDK checks passed. The build host disconnected during signing. Installation and system-wide DNS are unverified.
+- 2026-12-20 · W1.2 — All 809 portable tests passed at 70689c4, including the peer marker export regression.
+
 - 2026-12-20 · W1.2 — Changed the fixed peer failure tags to pass existing report screening and added an export regression. No change to the privacy filter.
 
 - 2026-12-20 · R1.1 — Added an [opt-in IPv6 resolver](docs/ROUTING.md) to the direct Mac build. VPN DNS takes precedence. Testing the signed helper and application separately from system routing.

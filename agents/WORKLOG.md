@@ -1325,3 +1325,15 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: The prior build ran one focused screening test and failed one assertion: two sample markers were rejected. The revised test checks the complete marker list.
 - Blockers: The revised source needs an Apple rebuild and test run.
 - Next: Run swift test --package-path Packages/TopspotCore --filter 'Trace|Peer' and the unsigned Apple gate before signing.
+
+## 2026-12-20 · W1.2 · Trace integration · fix/mac-route-election-26713f4 · done
+- Work: Reviewed the revised fixed names and ran the full portable suite against an archive of 70689c4.
+- Evidence: swift test --package-path Packages/TopspotCore --jobs 4 --skip-update passed 809 distinct XCTest cases on Linux, including 122 Trace or Peer cases and the previously failing export assertion. An unrelated zero-test suite in the earlier Mac log was not a failure: counting actual case results confirmed 122 distinct passes on 8852dc4 before the revised assertion.
+- Blockers: None for trace screening. This does not establish physical peer stability.
+- Next: For a future marker change run swift test --package-path Packages/TopspotCore --filter TraceTests and keep the screening filter intact.
+
+## 2026-12-20 · R1.1 · DNS integration · fix/mac-route-election-26713f4 · blocked
+- Work: Checked VPN precedence, loopback DNS, helper IPC and Apple builds without starting system routing.
+- Evidence: At 8852dc4, 163 policy assertions, 11 DNS scenarios, 56 lifecycle checks and 484 presentation combinations passed. A read-only snapshot produced the same VPN default servers and search suffixes with the setting on and off. The routing sources were unchanged at 70689c4; unsigned Mac, simulator and device SDK gates passed there. Independent review found no release blocker.
+- Blockers: Build host disconnected while signing. Signed product, installation, and ordinary Mac DNS through the relay are not verified. No push yet.
+- Next: Reconnect the build host, inspect the signed build result and run codesign --verify --deep --strict on the product. Compare identity and entitlements before replacing the idle app; retain the prior signed bundle for rollback. Verify launch and unchanged network settings before pushing.
