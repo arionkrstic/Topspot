@@ -43,7 +43,7 @@ final class Gateway {
     var gateway = (client: Optional(1), active: Optional(TransportKind.peerWiFi),
                    armed: Optional<TransportKind>.none, status: 0, controlUp: true)
     var status = 0, activeClient: Int?, activeTransport: TransportKind?, controlConnected = false
-    var controlProven = false
+    var controlProven = false, awaitingTrafficAfterReturn = false
     final class Peripheral { var prefersLowLatency = false }
     let peripheral = Peripheral()
     final class Activity {
@@ -80,6 +80,13 @@ final class Gateway {
 
 var failures: [String] = []
 func expect(_ condition: Bool, _ why: String) { if !condition { failures.append(why) } }
+let returning = Gateway()
+returning.awaitingTrafficAfterReturn = true
+returning.refresh()
+expect(returning.awaitingTrafficAfterReturn, "status refresh is not traffic")
+returning.gateway.active = nil
+returning.refresh()
+expect(!returning.awaitingTrafficAfterReturn, "retired transport retained previous return warning")
 let c = Gateway(), old = SecureConnection(), fresh = SecureConnection()
 // The transport handshake completed, but a returning control link during grace has
 // not yet proved the current client. The screen must not call it connected yet.

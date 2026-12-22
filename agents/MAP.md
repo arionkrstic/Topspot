@@ -1,5 +1,7 @@
 # Topspot · project map
 
+R1.1 experiments: `TrafficMovie` and `TrafficPiP` present aggregate rates; `BackgroundTraffic` measures sampler gaps. `NativeRouteInventory` collects address-family flags. `VPNLinkLease` is experimental, disabled in normal builds. [Checks and boundaries](../evidence/RELAY-DISPLAY.md).
+
 Routed follow-up: `NativeRouteSession` schedules `RouteTrial` verification. `PhoneLabels` formats Mac-local aliases. `GatewayMachine` and `GatewayController` handle background transitions. `RelayLight` draws the Live Activity. [Physical evidence and regression commands](../evidence/FOREGROUND-ROUTING.md).
 
 Phone DNS (R1.1): `SOCKS5Server` → `DNSRedirect` → `CellularDNS.swift` in `Packages/PassthroughCore`. Tests: `TopspotEgressPolicyTests.swift`; [scope and limits](../docs/SOCKS-PRIVACY.md).

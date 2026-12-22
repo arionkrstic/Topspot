@@ -64,6 +64,7 @@ with tempfile.TemporaryDirectory(prefix="topspot-owned-stop-") as tmp:
     exe = compile_main(main, "entry")
     for arg, rc, out in [("--topspot-engine-identity", 0, "fixture-fake-engine"),
                          ("--tun2socks", 0, "fake-engine-child"),
+                         ("--topspot-overlay-link", 1, ""),
                          ("--unexpected", 1, ""), ("", 1, "")]:
         rr = run(exe, *([arg] if arg else []))
         assert (rr.returncode, rr.stdout.strip()) == (rc, out), rr
@@ -80,4 +81,4 @@ with tempfile.TemporaryDirectory(prefix="topspot-owned-stop-") as tmp:
         elapsed = time.monotonic() - start
         assert (rr.returncode, rr.stdout.strip()) == (code, "owned-stop"), rr
         assert 4 <= elapsed < 16 if blocked else elapsed < 5, elapsed
-print("PASS: four entry modes; 128 concurrent stops retire once; blocked fake cleanup exits on its independent deadline.")
+print("PASS: five entry modes; 128 concurrent stops retire once; blocked fake cleanup exits on its independent deadline.")

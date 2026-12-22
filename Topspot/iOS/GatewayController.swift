@@ -124,6 +124,11 @@ final class GatewayController: ObservableObject {
     private var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
     private var lifecycle: LifecycleTracer?
     private var backgrounded = false
+    #if TOPSPOT_TRAFFIC_PIP
+    weak var trafficMonitor: TrafficPiP?
+    private var backgroundTraffic: BackgroundTraffic?
+    @Published private(set) var lastBackgroundTraffic: BackgroundTraffic.Summary?
+    #endif
     private var finishing: TransferFinish?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -208,6 +213,11 @@ final class GatewayController: ObservableObject {
         guard running else { return }
         driver.post(.background)
         let snapshot = socks.counter.snapshot()
+        #if TOPSPOT_TRAFFIC_PIP
+        if activeTransport != nil {
+            backgroundTraffic = BackgroundTraffic(at: .now, rx: snapshot.rx, tx: snapshot.tx)
+        }
+        #endif
         let moving = snapshot.rx > meter.last.rx || snapshot.tx > meter.last.tx
             || meter.downRate > 0 || meter.upRate > 0
         guard gateway.canFinishTransfer(openConnections: snapshot.active, newConnections: 0, progressing: moving) else { return }
@@ -230,6 +240,10 @@ final class GatewayController: ObservableObject {
     func returnedToForeground() {
         guard backgrounded else { return }
         backgrounded = false
+        #if TOPSPOT_TRAFFIC_PIP
+        if let run = backgroundTraffic { lastBackgroundTraffic = run.finish(at: .now) }
+        backgroundTraffic = nil
+        #endif
         endTransferFinish()
         guard running else { return }
         driver.post(.foreground)
@@ -245,6 +259,9 @@ final class GatewayController: ObservableObject {
         // iOS exposes no public signal for a cable to a Mac; the Mac detects it through
         // usbmuxd and USB is used only when the user selects it there.
         driver.post(.usbAttachment(true))
+        #if TOPSPOT_TRAFFIC_PIP
+        lastBackgroundTraffic = nil; backgroundTraffic = nil
+        #endif
         socks.counter.reset()
         meter.reset()
         traffic.set(GatewayTraffic())
@@ -263,6 +280,9 @@ final class GatewayController: ObservableObject {
     func stop() {
         guard running else { return }
         endTransferFinish()
+        #if TOPSPOT_TRAFFIC_PIP
+        backgroundTraffic = nil
+        #endif
         driver.post(.userStop)
         running = false
         for kind in TransportKind.allCases { close(kind) }
@@ -706,6 +726,17 @@ final class GatewayController: ObservableObject {
 
     private func sample() {
         let snapshot = socks.counter.snapshot()
+        #if TOPSPOT_TRAFFIC_PIP
+        if backgrounded, backgroundTraffic != nil {
+            MainActor.assumeIsolated {
+                let app = UIApplication.shared
+                guard app.applicationState == .background else { return }
+                let video = trafficMonitor?.showingVideo == true
+                backgroundTraffic?.observe(at: .now, rx: snapshot.rx, tx: snapshot.tx, video: video,
+                                           protectedData: app.isProtectedDataAvailable, finishing: finishing != nil)
+            }
+        }
+        #endif
         let progressing = snapshot.rx > meter.last.rx || snapshot.tx > meter.last.tx
         if progressing { assignIfChanged(\.awaitingTrafficAfterReturn, false) }
         if let finishing, !gateway.canFinishTransfer(

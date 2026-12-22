@@ -132,6 +132,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 - [x] **R1.1 · Foreground IPv4** — Confirm an ordinary HTTPS response, body digest and source address on the direct build’s tunnel.
 - [x] **R1.1 · Regression checks** — Verify automatic routed checks, stale callbacks, protected DNS paths, batching and uploads that outlive a response in controlled tests.
+- [ ] **R1.1 · Background and VPN** — [Local monitor and routing checks](evidence/RELAY-DISPLAY.md) pass. Apple builds, uninterrupted music, locked traffic and sustained private access are open.
 - [ ] **R1.1** Review helper privileges; exclude discovery and relay traffic. Verify DNS, IPv4, IPv6, QUIC, captive networks, VPN conflicts and fail-closed choice.
 - [ ] **R1.2** Exercise crash, sleep, wake, stale routes and user changes. Restore only owned state. Test separate closed-lid opt-in, warning, battery and thermal release.
 
@@ -157,6 +158,10 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-22 · R1.1 — Prepared the background and VPN changes for six independent reviews. Portable display, link lifecycle and coexistence checks passed again. Device gates remain open.
+
+- 2026-12-21 · R1.1 — Added a direct-only traffic PiP prototype, background byte observations and passive VPN diagnostics. 197 synthetic and loopback coexistence checks passed. Interface creation stays out of normal builds. [Results and limits](evidence/RELAY-DISPLAY.md).
 
 - 2026-12-21 · R1.1 — Both Apple targets built unsigned. Added automatic Mac checks, local phone names, finite transfer completion, a simpler Live Activity and protected DNS checks. Fixed excess writes and a late reset during upload. [Measured behavior and outstanding checks](evidence/FOREGROUND-ROUTING.md).
 

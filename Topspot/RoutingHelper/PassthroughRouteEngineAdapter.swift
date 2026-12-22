@@ -13,6 +13,17 @@ enum PassthroughRouteEngineAdapter {
     private(set) static var createdInterface: (String, UInt32)?
     private static var baseline: NativeRouteCoexistence?
     private static var observation: VPNPathObservation?
+    #if TOPSPOT_EXPERIMENTAL_VPN_LINK
+    private static var vpnLink: VPNLinkLease?
+    private static var attemptedLink = false
+    private static func supportVPN(_ plan: NativeRouteCoexistence, _ current: CoexistenceNetwork, own: String?) {
+        guard !attemptedLink, plan.needsVPNLink(in: current, excluding: own) else { return }
+        attemptedLink = true
+        vpnLink = try? VPNLinkLease.start()
+        let outcome = vpnLink?.alive == true ? "ready" : "unavailable"
+        Logger(subsystem: "Topspot.routing", category: "coexistence").notice("overlay visibility link: \(outcome, privacy: .public)")
+    }
+    #endif
     // All records are temporary: releasing the owning store removes this
     // instance's keys, including after partial startup or abrupt parent exit.
     private static var store: SCDynamicStore?
@@ -65,6 +76,9 @@ enum PassthroughRouteEngineAdapter {
         do {
             try engine.start(config)
             guard let name = engine.interfaceName, engine.isRunning else { throw Failure.invalidState }
+            #if TOPSPOT_EXPERIMENTAL_VPN_LINK
+            supportVPN(snapshot, snapshot.baseline, own: nil)
+            #endif
             try PassthroughStartupChecks.run(
                 election: { try snapshot.validateInitialActivation(interface: name) },
                 selectedResolver: { try snapshot.verifyResolverResponse(interface: name) })
@@ -82,6 +96,9 @@ enum PassthroughRouteEngineAdapter {
         guard let active, active.isRunning, let name = active.interfaceName, let baseline else { throw Failure.invalidState }
         let current = try NativeRouteInventory.read()
         try baseline.validateAfterActivation(current, interface: name)
+        #if TOPSPOT_EXPERIMENTAL_VPN_LINK
+        supportVPN(baseline, current, own: name)
+        #endif
         // Reuse the renewal inventory. Never log raw interface names or DNS data.
         if let summary = observation?.sample(current, own: name, now: .now, primary: { ipv6 in
             guard let store = PassthroughRouteEngineAdapter.store else { return nil }
@@ -94,6 +111,12 @@ enum PassthroughRouteEngineAdapter {
     }
 
     static func stop() {
+        #if TOPSPOT_EXPERIMENTAL_VPN_LINK
+        if vpnLink?.stop() == false {
+            Logger(subsystem: "Topspot.routing", category: "coexistence").error("overlay visibility cleanup unconfirmed")
+        }
+        vpnLink = nil; attemptedLink = false
+        #endif
         store = nil
         active?.stop()
         active = nil

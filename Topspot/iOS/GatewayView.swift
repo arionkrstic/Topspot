@@ -15,6 +15,17 @@ struct GatewayView: View {
     @State private var showPocketWarning = false
     @State private var pocketRequested = false
     @State private var pocketMode = false
+    #if TOPSPOT_TRAFFIC_PIP
+    @StateObject private var monitor = TrafficPiP()
+    private func cancelPocketHandoff() {
+        _ = monitor.consumeRestore(active: false, running: false)
+    }
+    private func restorePocket() {
+        if monitor.consumeRestore(active: scenePhase == .active, running: gateway.running) {
+            showPocketWarning = true
+        }
+    }
+    #endif
     private struct SessionRequest: Identifiable { let id: UUID }
     @State private var requestedSession: SessionRequest?
     @State private var confirmStop = false
@@ -48,6 +59,16 @@ struct GatewayView: View {
                 Text("It is disconnected now and must pair again before it can use this iPhone.")
             }
         }
+        #if TOPSPOT_TRAFFIC_PIP
+        .onChange(of: monitor.open) { _, open in if !open { restorePocket() } }
+        .onChange(of: monitor.restore) { _, restore in if restore { restorePocket() } }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { restorePocket() } }
+        .onChange(of: gateway.running) { _, running in
+            if !running { monitor.stop(); restorePocket(); pocketMode = false; showPocketWarning = false }
+        }
+        .onChange(of: gateway.activeTransport) { _, link in if link == nil { monitor.stop(); cancelPocketHandoff() } }
+        .onChange(of: gateway.activeClient) { _, _ in monitor.stop(); cancelPocketHandoff() }
+        #endif
         .onOpenURL { url in
             guard let id = GatewaySessionLink.id(url) else { return }
             requestedSession = SessionRequest(id: id)
@@ -117,7 +138,23 @@ struct GatewayView: View {
             }
             if gateway.running {
                 returnNotice
-                Button("Pocket Mode…") { showPocketWarning = true }
+                #if TOPSPOT_TRAFFIC_PIP
+                if monitor.open {
+                    TrafficPreview(player: monitor).aspectRatio(640.0 / 288, contentMode: .fit)
+                        .accessibilityLabel("Live traffic, download above upload, in megabits per second")
+                    Button("Close PiP") { monitor.stop() }
+                } else if gateway.activeTransport != nil {
+                    Button { monitor.start(gateway) } label: { Label("Traffic PiP", systemImage: "pip.enter") }
+                    Text("Expand for Pocket Mode. Locking may pause sharing.").font(.caption).foregroundStyle(.secondary)
+                }
+                if let message = monitor.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+                #endif
+                Button("Pocket Mode…") {
+                    #if TOPSPOT_TRAFFIC_PIP
+                    monitor.stop()
+                    #endif
+                    showPocketWarning = true
+                }
                 Button("Stop gateway…", role: .destructive) { confirmStop = true }
                     .confirmationDialog("Disconnect every Mac and end this session?", isPresented: $confirmStop, titleVisibility: .visible) {
                         Button("Stop gateway", role: .destructive) { gateway.stop() }
@@ -325,6 +362,19 @@ struct DiagnosticsView: View {
     var body: some View {
         let text = gateway.diagnosticsText()
         List {
+            #if TOPSPOT_TRAFFIC_PIP
+            if let run = gateway.lastBackgroundTraffic {
+                Section("Last time in background") {
+                    LabeledContent("Time away", value: "\(run.duration) s")
+                    LabeledContent("Longest sampling gap", value: "\(run.longestGap) s")
+                    LabeledContent("Samples with traffic", value: "\(run.progress) of \(run.readings)")
+                    LabeledContent("With PiP playing", value: "\(run.videoProgress)")
+                    LabeledContent("With data protected", value: "\(run.protectedProgress)")
+                    Text("Counts show relay bytes moving between samples up to five seconds apart. PiP and protected counts exclude transfer grace time. A gap alone doesn’t prove suspension. Not included in shared diagnostics.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            #endif
             Section {
                 Text("A timeline of this iPhone's connection events: status changes, which link was used, when links started, failed or resumed, Bluetooth and cellular changes, and app lifecycle, each with a time in seconds.")
                 Text("It contains no websites or addresses, no device names or identifiers, no keys and no traffic contents. It stays on this iPhone unless you share it.")

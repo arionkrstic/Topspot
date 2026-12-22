@@ -48,6 +48,26 @@ struct CoexistenceNetwork {
         let index, sent, received: UInt32
     }
     var packets: [String: Packets] = [:]
+    var ordinaryAddresses: AddressEvidence?
+    struct AddressEvidence {
+        private(set) var v4 = false, v6 = false
+        var label: String { v4 ? (v6 ? "dual" : "v4") : (v6 ? "v6" : "none") }
+        // Retain family flags only, not host addresses. This is deliberately
+        // independent of default route election; not a reachability verdict.
+        mutating func observe(_ bytes: [UInt8]) {
+            switch bytes.count {
+            case 4:
+                guard bytes[0] != 0, bytes[0] != 127, bytes[0] < 224,
+                      !bytes.starts(with: [169, 254]) else { return }
+                v4 = true
+            case 16:
+                let global = bytes[0] & 0xe0 == 0x20
+                let local = bytes[0] & 0xfe == 0xfc && !bytes.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0])
+                if global || local { v6 = true }
+            default: break
+            }
+        }
+    }
     // Only the first unscoped resolver without a supplemental domain wins.
     var primary: Resolver? {
         resolvers.first { $0.scope == .global && $0.domain.isEmpty && !$0.mdns }
@@ -130,13 +150,43 @@ struct VPNPathObservation {
         }
         let underlay = ordinary4.isEmpty ? "none-before" : retained.isEmpty ? "missing" :
             retained.allSatisfy(\.scoped) ? "scoped-only" : "unscoped"
-        return "vpn-packets=\(traffic) original-default4=\(underlay) primary4=\(role(primary(false))) primary6=\(role(primary(true))) dns-binding=\(role(network.primary?.iface))"
+        return "vpn-packets=\(traffic) original-default4=\(underlay) primary4=\(role(primary(false))) primary6=\(role(primary(true))) dns-binding=\(role(network.primary?.iface)) ordinary-addresses=\(network.ordinaryAddresses?.label ?? "unknown")"
     }
 }
 
 struct NativeRouteCoexistence {
     typealias Network = CoexistenceNetwork
     static let virtualDNS = "10.7.0.1"
+    // Test the tunnel-only monitor hypothesis without relying on a name. Match
+    // the overlay prefix, protected resolver and stable interface index.
+    static let vpnLinkAddress = VPNLinkIdentity.address
+    func needsVPNLink(in network: Network, excluding own: String?) -> Bool {
+        guard let overlay = Self.overlayForLink(in: network, excluding: own) else { return false }
+        guard baseline.routes.contains(overlay), dnsTunnels.contains(overlay.iface) else { return false }
+        guard let original = baseline.packets[overlay.iface], original.index > 0 else { return false }
+        return network.packets[overlay.iface]?.index == original.index
+    }
+    static func overlayForLink(in network: Network, excluding own: String?) -> Network.Route? {
+        let marker = Self.vpnLinkAddress
+        guard let evidence = network.ordinaryAddresses, !evidence.v4, !evidence.v6,
+              !network.routes.contains(where: { row in
+            if row.iface == own { return false }
+            if row.prefix.prefixLength > 1 && row.prefix.contains(marker) { return true }
+            return !row.scoped && !row.unusable && row.prefix.prefixLength == 0 &&
+                network.interfaces[row.iface] == .ordinary
+        }), !network.resolvers.contains(where: { $0.servers.contains(marker) }),
+        let overlay = network.routes.first(where: { row in
+            row.prefix == CIDR("100.64.0.0/10") && !row.scoped && !row.unusable && !row.ephemeral &&
+                row.iface != own && network.interfaces[row.iface] == .pointToPoint
+        }) else { return nil }
+        let matches = network.resolvers.filter { $0.servers.contains("100.100.100.100") }
+        guard matches.contains(where: { $0.scope == .global }), matches.allSatisfy({
+            !$0.mdns && $0.port == 53 && ($0.iface == nil || $0.iface == overlay.iface)
+        }) else { return nil }
+        let paths = network.bestRoutes(to: "100.100.100.100")
+        guard !paths.isEmpty, paths.allSatisfy({ $0.iface == overlay.iface && !$0.unusable }) else { return nil }
+        return overlay
+    }
     static let cloudflareIPv6DNS = "2606:4700:4700::1111"
     static let reserved = [virtualDNS, "10.7.0.2", "fd00:7::1", "fd00:7::2"]
     static let halves = ["0.0.0.0/1","128.0.0.0/1","::/1","8000::/1"].compactMap(CIDR.init)

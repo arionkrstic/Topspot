@@ -4,6 +4,15 @@ include:
   - Topspot.yml
 name: TopspotDirect
 targets:
+  TopspotPhone:
+    info:
+      path: Topspot/iOS/Info.plist
+      properties:
+        # This opt-in video monitor is not in the standard distribution.
+        UIBackgroundModes:REPLACE: [bluetooth-peripheral, audio]
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) TOPSPOT_TRAFFIC_PIP
   TopspotMac:
     entitlements:REPLACE:
       path: Config/PassthroughDirect.entitlements

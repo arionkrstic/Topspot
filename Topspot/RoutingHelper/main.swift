@@ -133,6 +133,11 @@ final class RouteService: NSObject, RouteIPC, NSXPCListenerDelegate {
 if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--topspot-engine-identity" {
     print(PassthroughRouteEngineAdapter.sourceMarker); exit(0)
 }
+#if TOPSPOT_EXPERIMENTAL_VPN_LINK
+if CommandLine.arguments.count == 2, CommandLine.arguments[1] == VPNLinkLease.flag {
+    do { try VPNLinkLease.run(); exit(0) } catch { exit(1) }
+}
+#endif
 if CommandLine.arguments.count == 2, CommandLine.arguments[1] == EngineProcess.flag {
     guard prepareChildIdentity() else { exit(1) }
     EngineProcess.run()

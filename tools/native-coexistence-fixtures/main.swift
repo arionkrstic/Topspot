@@ -157,6 +157,64 @@ let bp = try NativeRouteCoexistence(onlyBLE); try bp.validateAfterActivation(ins
 check("no physical Wi-Fi default required for a BLE path", true)
 // Synthetic no-AP fixture: the VPN stays up but loses the unscoped default-link role.
 let noAP = try net("Destination Gateway Flags Netif\n127 127.0.0.1 UCS loop3\n100.64/10 link#9 UCS private9", "Destination Gateway Flags Netif\n::1 ::1 UHL loop3", dns:primaryVPN)
+// Reproduce the Mac monitor's all-links-down transition with only utuns.
+var evidence = N.AddressEvidence()
+for ip in ["127.0.0.1", "169.254.10.1", "0.0.0.0", "::1", "fe80::1", "ff02::1", "fd7a:115c:a1e0::2"] {
+    evidence.observe(CIDR(ip)!.bytes)
+}
+check("local-only addresses cannot prove an uplink", evidence.label == "none")
+evidence.observe(CIDR("192.0.2.55")!.bytes)
+check("IPv4 evidence independent of default route", evidence.label == "v4")
+evidence.observe(CIDR("2001:db8::3")!.bytes)
+check("dual-stack evidence", evidence.label == "dual")
+var v6Evidence = N.AddressEvidence()
+v6Evidence.observe(CIDR("fd12::1")!.bytes)
+check("other ULA is visible", v6Evidence.label == "v6")
+var indexed = noAP
+indexed.ordinaryAddresses = .init()
+indexed.packets["private9"] = .init(index: 9, sent: 0, received: 0)
+let missingLink = try NativeRouteCoexistence(indexed)
+check("tunnel-only Tailscale route needs a visible link", missingLink.needsVPNLink(in: indexed, excluding: nil))
+var connected = vpn
+connected.packets = indexed.packets
+connected.ordinaryAddresses = .init()
+let connectedPlan = try NativeRouteCoexistence(connected)
+check("ordinary uplink is left untouched", !connectedPlan.needsVPNLink(in: connected, excluding: nil))
+check("wireless disappearance during routing needs a link", connectedPlan.needsVPNLink(in: installed(indexed,missingLink), excluding: "virtual30"))
+check("no overlay no extra interface", !bp.needsVPNLink(in: onlyBLE, excluding: nil))
+var occupied = indexed
+occupied.routes += try io.routes("Destination Gateway Flags Netif\n10.83/16 link#6 UCS wiredA", v6:false)
+check("do not shadow existing private routes", !missingLink.needsVPNLink(in: occupied, excluding: nil))
+var different = indexed
+different.routes.removeAll { $0.prefix == CIDR("100.64.0.0/10") }
+check("CGNAT range must still be present", !missingLink.needsVPNLink(in: different, excluding: nil))
+var ordinary = indexed
+ordinary.routes = ordinary.routes.map { var route = $0; if route.iface == "private9" { route.iface = "wiredA" }; return route }
+check("an ordinary CGNAT range is not a VPN", !missingLink.needsVPNLink(in: ordinary, excluding: nil))
+var otherDNS = indexed
+otherDNS.resolvers = [.init(servers: ["100.100.100.100"], iface: "wiredA")]
+check("wrong resolver interface cannot identify the overlay", !missingLink.needsVPNLink(in: otherDNS, excluding: nil))
+otherDNS.resolvers = [.init(servers: ["100.100.100.100"], iface: "private9", scope: .scoped)]
+check("scoped-only resolver is not global overlay evidence", !missingLink.needsVPNLink(in: otherDNS, excluding: nil))
+otherDNS.resolvers = [.init(servers: ["100.100.100.100"], port: 9999)]
+check("a custom DNS port is not overlay evidence", !missingLink.needsVPNLink(in: otherDNS, excluding: nil))
+var replaced = indexed
+replaced.packets["private9"] = .init(index: 12, sent: 0, received: 1)
+var originalOverlay = indexed
+originalOverlay.packets["private9"] = .init(index: 9, sent: 0, received: 1)
+let originalPlan = try NativeRouteCoexistence(originalOverlay)
+check("do not act on replacement tunnel", !originalPlan.needsVPNLink(in: replaced, excluding: nil))
+var lost = indexed
+lost.packets = [:]
+check("lost interface index not proof of continuity", !originalPlan.needsVPNLink(in: lost, excluding: nil))
+check("stable identity still eligible", originalPlan.needsVPNLink(in: originalOverlay, excluding: nil))
+var addressed = indexed
+addressed.ordinaryAddresses = evidence
+check("ordinary addresses with no default still block the link", !missingLink.needsVPNLink(in: addressed, excluding: nil))
+addressed.ordinaryAddresses = nil
+check("no inventory is not evidence of no uplink", !missingLink.needsVPNLink(in: addressed, excluding: nil))
+let unindexed = try NativeRouteCoexistence(lost)
+check("no identity evidence is not a lease", !unindexed.needsVPNLink(in: lost, excluding: nil))
 func vpnRows(_ rows: String) throws -> [N.Route] {
     try io.routes("Destination Gateway Flags Netif\n" + rows, v6:false)
 }
@@ -500,11 +558,12 @@ func observe(_ seconds: Int, sent: UInt32, received: UInt32, index: UInt32 = 9) 
                         primary: { $0 ? "unrelated-secret" : "virtual30" })
 }
 check("only sanitized election and packet classes leave the observer",
-      try observe(0, sent: 1, received: 1) == "vpn-packets=unknown original-default4=scoped-only primary4=relay primary6=other dns-binding=relay")
+      try observe(0, sent: 1, received: 1) == "vpn-packets=unknown original-default4=scoped-only primary4=relay primary6=other dns-binding=relay ordinary-addresses=unknown")
 check("no heartbeat log flood", try observe(15, sent: 2, received: 2) == nil)
+during.ordinaryAddresses = evidence
 check("early traffic in both directions", try observe(30, sent: 2, received: 2)?.contains("packets=both") == true)
 check("unchanged election with only outbound VPN traffic remains observable, not a forced disconnect",
-      try observe(210, sent: 20, received: 2)?.contains("packets=out-only") == true)
+      try observe(210, sent: 20, received: 2) == "vpn-packets=out-only original-default4=scoped-only primary4=relay primary6=other dns-binding=relay ordinary-addresses=dual")
 check("traffic resumes", try observe(240, sent: 22, received: 6)?.contains("packets=both") == true)
 check("interface reuse is not traffic", try observe(270, sent: 30, received: 9, index: 10)?.contains("packets=unknown") == true)
 check("counter reset is not traffic", try observe(300, sent: 0, received: 0, index: 10)?.contains("packets=unknown") == true)

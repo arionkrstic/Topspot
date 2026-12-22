@@ -12,7 +12,7 @@ S = ROOT/'Topspot/RoutingHelper'
 with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
     binary = Path(tmp)/'coexistence'
     subprocess.run(['swiftc',str(ROOT/'Packages/PassthroughCore/Sources/HelperLogic/Routes.swift'),
-                    *(str(S/x) for x in ('NativeRouteCoexistence.swift','NativeRouteInventory.swift','NativeDNSVerification.swift')),
+                    *(str(S/x) for x in ('NativeRouteCoexistence.swift','NativeRouteInventory.swift','NativeDNSVerification.swift','VPNLinkLease.swift')),
                     str(ROOT/'Topspot/macOS/NativeRouteRemoval.swift'), str(ROOT/'tools/native-coexistence-fixtures/main.swift'),'-o',str(binary)],check=True)
     udp.bind(('127.0.0.1',0))
     udp.settimeout(7)

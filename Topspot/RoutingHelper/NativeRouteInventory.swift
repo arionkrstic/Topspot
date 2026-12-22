@@ -94,9 +94,22 @@ enum NativeRouteInventory {
         defer { freeifaddrs(first) }
         var types: [String: CoexistenceNetwork.Kind] = [:]
         var packets: [String: CoexistenceNetwork.Packets] = [:]
+        var ordinary = CoexistenceNetwork.AddressEvidence()
+        var complete = true
         for node in sequence(first: first, next: { $0.pointee.ifa_next }) {
-            guard let name = node.pointee.ifa_name else { continue }
+            guard let name = node.pointee.ifa_name else { complete = false; continue }
             let flags = Int32(bitPattern: node.pointee.ifa_flags)
+            if flags & Int32(IFF_UP) != 0, flags & Int32(IFF_LOOPBACK | IFF_POINTOPOINT) == 0,
+               let address = node.pointee.ifa_addr {
+                let family = Int32(address.pointee.sa_family)
+                if family == AF_INET || family == AF_INET6 {
+                    var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                                   nil, 0, NI_NUMERICHOST) == 0, let numeric = CIDR(String(cString: host)) {
+                        ordinary.observe(numeric.bytes)
+                    } else { complete = false }
+                }
+            }
             // Darwin getifaddrs exposes if_data only for the link-layer row.
             if flags & Int32(IFF_POINTOPOINT) != 0, node.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
                let raw = node.pointee.ifa_data {
@@ -110,7 +123,8 @@ enum NativeRouteInventory {
                 flags & Int32(IFF_POINTOPOINT) != 0 ? .pointToPoint : .ordinary
         }
         let v4 = try routes(run(.v4, until: deadline), v6: false), v6 = try routes(run(.v6, until: deadline), v6: true)
-        return .init(interfaces: types, routes: v4 + v6, resolvers: try resolvers(run(.dns, until: deadline)), packets: packets)
+        return .init(interfaces: types, routes: v4 + v6, resolvers: try resolvers(run(.dns, until: deadline)),
+                     packets: packets, ordinaryAddresses: complete ? ordinary : nil)
     }
     enum Query { case v4, v6, dns }
     // No shell, destinations, interface names, or caller-controlled arguments.

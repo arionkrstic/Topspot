@@ -50,7 +50,7 @@ targets:
     sources:
       - path: Topspot/RoutingHelper/main.swift
       # The same original engine sources used by the fork. No custom/in-process
-      # tunnel, generic VPN engine, shell, feth or hotspot controller is linked.
+      # tunnel, generic VPN engine, shell or hotspot controller is linked.
       - path: macOS/Helper/TunnelEngine.swift
       - path: macOS/Helper/EngineProcess.swift
       - path: macOS/Helper/StagedEngines.swift
@@ -60,6 +60,7 @@ targets:
       - path: Packages/TopspotCore/Sources/TopspotCore/RoutingLease.swift
       - path: Topspot/RoutingHelper/NativeRouteCoexistence.swift
       - path: Topspot/RoutingHelper/NativeRouteInventory.swift
+      - path: Topspot/RoutingHelper/VPNLinkLease.swift
       - path: Topspot/RoutingHelper/NativeDNSVerification.swift
       - path: Packages/PassthroughCore/Sources/HelperLogic/Routes.swift
       - path: Packages/TopspotCore/Sources/TopspotCore/RoutingHelperPolicy.swift

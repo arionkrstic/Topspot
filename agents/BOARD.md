@@ -1,4 +1,8 @@
-# Topspot · work board · 2026-12-21
+# Topspot · work board · 2026-12-22
+
+- `R1.1 | integration | fix/mac-route-election-26713f4 | Topspot/iOS, RoutingHelper, specs and tests | active: Freeze the candidate over 9796b84 for six read-only reviews. Portable checks passed; check reviewer access and collect findings before any device experiment.`
+
+- `R1.1 | PiP and VPN | fix/mac-route-election-26713f4 | Topspot/iOS, direct spec, RoutingHelper and regression fixtures | paused: Portable monitor, gateway, lease and 197 coexistence checks passed. No Apple compilation verified for this patch. Next after authorization: generate isolated projects and build both profiles; see evidence/RELAY-DISPLAY.md.`
 
 - `R1.1 | Routed follow-up | fix/mac-route-election-26713f4 | Mac menu and health, gateway lifecycle, widget, coexistence and transport performance | done: source reviewed and built unsigned. Loopback uploads passed 12 consecutive runs. Still open on hardware: app switching, private peer access beyond five minutes, speed and loaded latency.`
 

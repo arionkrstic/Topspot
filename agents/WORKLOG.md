@@ -1434,3 +1434,20 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Unsigned direct Mac and iOS builds including helper and widget succeeded. 589 portable core tests, 484 menu combinations, 64 route checks, 177 coexistence assertions, eight activity fixtures and both mux tests passed. Twelve repeated loopback upload runs passed after a failure before the fix. Independent review caught an ambiguous activity counter; a failing regression now passes by ending the extension on any new connection.
 - Blockers: No new signed install, device rendering, sustained background result, VPN reachability result or new throughput measurement. Protected DNS redirection was reproduced in a fixture, not established as the private outage cause.
 - Next: With local recovery available, compare the signed builds with the foreground baseline, including app switches, private peer reachability under load and restoration after Disconnect. See evidence/FOREGROUND-ROUTING.md.
+
+## 2026-12-21 · R1.1 · integration · fix/mac-route-election-26713f4 · active
+- Work: Check a user-started video-only PiP monitor and the direct Mac helper at 9796b84. Preserve the standard phone build.
+- Evidence: The Mac network monitor paused when only tunnel interfaces remained. This matches the upstream Darwin interface filter.
+- Blockers: Devicectl lists the paired phone as unavailable. No live routing changes.
+- Next: Exercise a narrow compatibility lease and music-safe monitor with isolated tests, then build both apps.
+## 2026-12-21 · R1.1 · integration · fix/mac-route-election-26713f4 · paused
+- Work: Over 9796b84, added opt-in direct phone PiP, a Pocket Mode handoff and local background sample accounting. Added passive ordinary-address classification. Rejected wrong-interface DNS and missing or reused tunnel identity. Excluded experimental link creation from normal builds.
+- Evidence: Linux passed the monitor and production transition harness, seven source checks, eight activity fixtures, Pocket Mode, lifecycle, mux handoff, lease and pipe checks, four routing gates and 197 coexistence assertions. Reproduced a stale gateway-mux fixture on base and candidate; corrected the double and checked for stale return warnings. Correction: the earlier network-down report does not establish which interfaces remained or why the VPN stopped. See evidence/RELAY-DISPLAY.md.
+- Blockers: Apple SDK build unresolved and device work paused. No installation, music, locked relay, Tailscale or speed claim. Independent review and crash cleanup proof pending before any privileged experiment.
+- Next: Rerun bash tools/tests/relay-display/test.sh and python3 tools/test-native-coexistence.py. After device authorization, generate isolated builds with the experimental link disabled and compare real requests against the previous signed baseline. Keep the prior installs for rollback.
+
+## 2026-12-22 · R1.1 · integration · fix/mac-route-election-26713f4 · active
+- Work: Freeze the iOS display, lifecycle, routing helper, specs and fixtures above 9796b84 for a six-part read-only code review. No release or deployment.
+- Evidence: Swift was not on the initial PATH. Re-ran relay-display and VPN-link tests with Swift 6.4.3 on Linux; both passed. Seven relay source checks, seven progress guards and 197 coexistence assertions passed. The staged patch matched the saved review snapshot before this log update.
+- Blockers: Independent findings, Apple compilation and hardware validation are outstanding.
+- Next: Verify the published review head, collect each review with file and line evidence and reproduce actionable defects in isolation. Keep experimental link creation disabled and leave installed builds unchanged.
