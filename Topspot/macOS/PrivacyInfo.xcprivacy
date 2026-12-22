@@ -28,7 +28,7 @@
 				<string>35F9.1</string>
 			</array>
 		</dict>
-		<!-- Topspot's Mac code does not use UserDefaults. The inherited PassthroughCore library linked into the app references it (inherited pairing, hotspot and hosting code that Topspot never calls); declared so the binary's references are covered. Read and written by this app only. -->
+		<!-- Local iPhone aliases and app preferences use this app’s own defaults only. -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>

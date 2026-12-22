@@ -3,6 +3,21 @@
 import Foundation
 import TopspotCore
 
+let a = PeerID("synthetic-b"), b = PeerID("synthetic-a")
+precondition(PhoneLabels.names(for: [a], aliases: [:])[a] == "iPhone")
+let fallback = PhoneLabels.names(for: [a,b], aliases: [:])
+precondition(fallback == [a: "iPhone 2", b: "iPhone 1"])
+precondition(fallback == PhoneLabels.names(for: [b,a], aliases: [a: " \n"]))
+precondition(PhoneLabels.names(for: [a,b], aliases: [a: "  Work  "])[a] == "Work")
+for alias in ["Work", "iPhone 1"] {
+    let names = PhoneLabels.names(for: [a,b], aliases: [a: alias, b: alias])
+    precondition(Set(names.values).count == 2 && !names.values.contains { $0.contains("synthetic") })
+}
+let collision = PhoneLabels.names(for: [a,b], aliases: [a: "iPhone 1"])
+precondition(collision[b] == "iPhone 1" && collision[a] == "iPhone 1 (2)")
+precondition(PhoneLabels.clean("Work\u{202E}spoof") == nil)
+precondition(PhoneLabels.clean(String(repeating: "a", count: 100))?.count == 32)
+
 let phases: [NativeRoutePhase] = [.disconnected, .authenticating, .establishingData, .preparingRelay,
     .preparingSystemNetworking, .awaitingAuthorization, .activatingInterface, .verifyingRoute,
     .connected, .recovering, .failed]
@@ -85,11 +100,14 @@ final class InertIO: NativeRouteEffects {
     var activationMayHaveReachedHelper = false
     var activationFailure: String? { nil }
     var ended = 0
+    var probes = 0
+    var cancellations = 0
+    func cancelVerification() { cancellations += 1 }
     func greet(_ completion: @escaping (Result<Void, NativeProbeFailure>) -> Void) { greeting = completion }
     func prepare(_ completion: @escaping (NativePreparation) -> Void) { registration = completion }
     func activate(_ completion: @escaping (String?) -> Void) { activationMayHaveReachedHelper = true; interface = completion }
     func verify(interface: String, _ completion: @escaping (Result<Void, NativeProbeFailure>) -> Void) {
-        precondition(interface == "utun42"); verification = completion
+        precondition(interface == "utun42"); probes += 1; verification = completion
     }
     func maintain(interface: String, _ completion: @escaping (Bool) -> Void) {
         precondition(interface == "utun42"); heartbeat = completion
@@ -132,21 +150,49 @@ third.verification?(.success(())); precondition(screen().verified && screen().re
 radio = .online(.bluetooth); precondition(screen().relay == "Bluetooth")
 radio = .online(.usb); precondition(screen().relay == "USB")
 let originalVerification = third.verification
-let expire = third.delays.first { $0.0 == 300 }!
+guard let expire = third.delays.first(where: { $0.0 == 60 }) else {
+    fatalError("Successful verification must schedule a recheck after 60 seconds")
+}
 expire.1()
-let expired = NativeMenuPresentation(phase: machine.phase, session: radio, proxyReady: listener,
-                                     cleanupUnverified: machine.cleanupUnverified, awaitingRecheck: true)
-precondition(!expired.verified && expired.internet == "Check needed" && expired.icon == "clock")
-machine.retry()
+precondition(third.probes == 2 && !screen().verified && !machine.canRecheckInternet,
+             "One minute must start a real routed probe without opening the menu")
+expire.1(); machine.retry()
+precondition(third.probes == 2, "No overlapping manual or timer checks")
 originalVerification?(.success(())); precondition(!screen().verified)
 third.verification?(.success(())); precondition(screen().verified)
+third.delays.last { $0.0 == 60 }!.1()
+precondition(third.probes == 3 && !screen().verified)
+let failed = third.verification
+failed?(.failure(.dns)); failed?(.success(()))
+precondition(machine.canRecheckInternet && !screen().verified && third.ended == 0)
+let waiting = NativeMenuPresentation(phase: machine.phase, session: radio, proxyReady: listener,
+    cleanupUnverified: false, awaitingRecheck: machine.canRecheckInternet)
+precondition(!waiting.verified && waiting.internet == "Retry scheduled")
+let retry = third.delays.last { $0.0 == 30 }!.1
+retry(); retry(); precondition(third.probes == 4 && !screen().verified)
+let hung = third.verification
+third.delays.last { $0.0 == 20 }!.1()
+hung?(.success(()))
+precondition(third.cancellations == 1 && machine.canRecheckInternet && !screen().verified)
+let pendingRetry = third.delays.last { $0.0 == 30 }!.1
+machine.retry(); pendingRetry(); precondition(third.probes == 5)
+third.verification?(.success(())); precondition(screen().verified)
+for _ in 0..<4 {
+    third.delays.last { $0.0 == 60 }!.1()
+    third.verification?(.failure(.transport))
+    precondition(!screen().verified && machine.canRecheckInternet)
+    third.delays.last { $0.0 == 30 }!.1()
+    third.verification?(.success(())); precondition(screen().verified)
+}
+third.delays.last { $0.0 == 60 }!.1()
+precondition(third.probes == 14 && !screen().verified)
 machine.disconnect(); radio = .stopped; listener = false
 precondition(!screen().verified && !screen().mayStart)
 machine.observedRestoration(of: "utun42")
 precondition(screen().mayStart && screen().title == "Disconnected")
 for (_, stale) in third.delays { stale() }
 third.verification?(.success(()))
-precondition(third.ended == 1 && !screen().verified && attempts.count == 3)
+precondition(third.ended == 1 && !screen().verified && attempts.count == 3 && third.probes == 14)
 print("Connection-to-menu rehearsal: consent, stale approval, unattributed/unfinished route, broken DNS, observed restoration, retry, verification, path display and disconnect.")
 
 // A resumed mux can remain ready from the listener's point of view, even when the
@@ -162,7 +208,9 @@ precondition(swaps.count == 1 && owner.ended == 0 && resumed.canRecheckInternet,
              "A completed brief handoff during verification must not create another route or reuse old proof")
 oldHTTPS?(.success(()))
 precondition(resumed.phase == .verifyingRoute && resumed.canRecheckInternet)
-resumed.retry()
+precondition(owner.cancellations == 1)
+owner.delays.last { $0.0 == 2 }!.1()
+precondition(owner.probes == 2)
 let replacement = owner.verification
 oldHTTPS?(.success(()))
 precondition(resumed.phase == .verifyingRoute)
@@ -170,6 +218,33 @@ replacement?(.success(()))
 precondition(resumed.phase == .connected)
 resumed.update(.switchingPath); resumed.update(.ready)
 precondition(resumed.canRecheckInternet && swaps.count == 1 && owner.ended == 0)
+owner.delays.last { $0.0 == 2 }!.1()
+resumed.update(.unavailable); owner.verification?(.success(()))
+precondition(resumed.phase == .recovering && resumed.cleanupUnverified)
 resumed.disconnect()
 precondition(owner.ended == 1)
-print("Resumed mux: stale HTTPS discarded, replacement needs fresh proof, route owner retained once.")
+
+var clock = 0.0
+let delayed = InertIO()
+let slow = NativeRouteSession(enabled: true, now: { clock }) { delayed }
+slow.connect(); slow.update(.ready)
+delayed.greeting?(.success(())); delayed.registration?(.installed); delayed.interface?("utun42")
+delayed.verification?(.success(())); delayed.delays.first { $0.0 == 60 }!.1()
+clock += 21; delayed.verification?(.success(()))
+precondition(slow.phase == .verifyingRoute && slow.canRecheckInternet)
+delayed.delays.last { $0.0 == 30 }!.1(); clock += 21
+delayed.verification?(.failure(.attribution))
+precondition(slow.phase == .failed && slow.cleanupUnverified)
+
+for failure: NativeProbeFailure? in [nil, .attribution, .tls, .response, .payload] {
+    let io = InertIO()
+    let route = NativeRouteSession(enabled: true) { io }
+    route.connect(); route.update(.ready)
+    io.greeting?(.success(())); io.registration?(.installed); io.interface?("utun42")
+    io.verification?(.success(())); io.delays.first { $0.0 == 60 }!.1()
+    if let failure { io.verification?(.failure(failure)) }
+    else { io.delays.first { $0.0 == 3 }!.1(); io.heartbeat?(false) }
+    io.verification?(.success(())); for (_, stale) in io.delays { stale() }
+    precondition(route.phase == .failed && route.cleanupUnverified && io.probes == 2 && io.ended == 1)
+}
+print("Automatic HTTPS refresh, timeout, retry, handoff, route loss, stale callbacks, disconnect and local labels passed.")

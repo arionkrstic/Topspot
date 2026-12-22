@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-21
 
-- `R1.1 | Routed follow-up | fix/mac-route-election-26713f4 | Mac menu and health, gateway lifecycle, widget, coexistence and transport performance | active: ordinary IPv4 HTTPS verified twice. Reproduce private peer loss and test each change before hardware claims.`
+- `R1.1 | Routed follow-up | fix/mac-route-election-26713f4 | Mac menu and health, gateway lifecycle, widget, coexistence and transport performance | done: source reviewed and built unsigned. Loopback uploads passed 12 consecutive runs. Still open on hardware: app switching, private peer access beyond five minutes, speed and loaded latency.`
 
 - `W1.2 | Trace integration | fix/mac-route-election-26713f4 | Phone peer labels and recorder regression | done: 70689c4 passed the export test and all 809 portable tests. No filter change.`
 

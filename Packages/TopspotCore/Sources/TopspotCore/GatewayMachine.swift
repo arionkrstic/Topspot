@@ -4,6 +4,8 @@ import Foundation
 public enum GatewayEvent: Equatable, Sendable {
     case userStart
     case userStop
+    case background
+    case foreground
     case controlConnected
     case controlLost
     /// The session layer proved this client holds a pairing (S1).
@@ -72,6 +74,7 @@ public struct GatewayMachine: Sendable {
     /// forgets what the previous link learned about its client.
     public private(set) var controlUp = false {
         didSet {
+            servingAtBackground = false
             authenticated = false
             clientFeatures = []
             armedProposalID = nil
@@ -122,6 +125,8 @@ public struct GatewayMachine: Sendable {
     /// link that reconnects during the grace window inherits nothing until it authenticates
     /// again, so neither its messages nor a data link count before then.
     private var authenticated = false
+    /// Scoped to this control link, never inherited by a reconnect, even from the same Mac.
+    private var servingAtBackground = false
     /// The one wake requested for the earliest deadline (P2.2).
     private var wakePlan = WakePlan()
 
@@ -135,6 +140,13 @@ public struct GatewayMachine: Sendable {
         self.dataSetupDeadlines = dataSetupDeadlines
         self.controlDeadlines = controlDeadlines
         self.demand = GatewayDemand(configuration: demand)
+    }
+
+    /// Counters are aggregate. Once any new connection opens we cannot prove
+    /// that progress comes from a transfer that existed at background entry.
+    public func canFinishTransfer(openConnections: Int, newConnections: Int, progressing: Bool) -> Bool {
+        acceptsClientMessages && active != nil && cellularAvailable && progressing
+            && newConnections == 0 && openConnections > 0
     }
 
     public var status: GatewaySessionStatus {
@@ -175,6 +187,22 @@ public struct GatewayMachine: Sendable {
 
     private mutating func apply(_ event: GatewayEvent, now: TimeInterval) -> [GatewayEffect] {
         switch event {
+        case .background:
+            servingAtBackground = acceptsClientMessages && active != nil
+            return []
+        case .foreground:
+            guard running else { return [] }
+            defer { servingAtBackground = false }
+            // Suspended timers may not have fired. Respect the original deadlines.
+            var effects = apply(.tick, now: now)
+            if !controlUp {
+                effects.append(.startAdvertising)
+            } else if servingAtBackground, active == nil, armed == nil, !pairingInProgress {
+                // Data vanished with no replacement pending. Reset this stranded BLE
+                // session for fresh authentication; goodbye would tell the Mac we stopped.
+                effects += dropClient()
+            }
+            return effects
         case .userStart:
             guard !running else { return [] }
             running = true

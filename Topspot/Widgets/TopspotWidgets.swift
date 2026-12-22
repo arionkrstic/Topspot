@@ -7,11 +7,10 @@ struct TopspotWidgets: WidgetBundle {
     var body: some Widget { GatewayLiveActivity() }
 }
 
-/// No frame loop and no activity-owned network access. The app publishes actual observations.
 struct GatewayLiveActivity: Widget {
     fileprivate typealias Context = ActivityViewContext<GatewayActivityAttributes>
 
-    fileprivate static func readout(_ c: Context) -> GatewayActivityReadout {
+    private static func readout(_ c: Context) -> GatewayActivityReadout {
         .init(stale: c.isStale, health: c.state.health, clients: c.state.clients,
               transport: c.state.transport, rateBytesPerSecond: c.state.rateBytesPerSecond,
               sessionBytes: c.state.sessionBytes, down: c.state.downBytesPerSecond, up: c.state.upBytesPerSecond)
@@ -20,201 +19,184 @@ struct GatewayLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: GatewayActivityAttributes.self) { c in
             let m = Self.readout(c)
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 9) {
-                    RelayMark(phase: m.phase).frame(width: 26, height: 20).accessibilityHidden(true)
-                    Text("Topspot").font(.headline)
-                    Spacer()
-                    if let total = m.total {
-                        Text("\(total) since start").font(.caption).monospacedDigit()
-                            .accessibilityLabel("Transferred since gateway start: " + total)
-                    }
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("Topspot").font(.subheadline.bold())
+                    uptime(c, m)
+                    Spacer(minLength: 0)
+                    total(m)
                 }
-                RelayHeadline(m: m, showDirections: true)
-                ViewThatFits(in: .horizontal) {
-                    HStack { metadata(c, m); Spacer(); action(c, m) }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 4) { metadata(c, m); action(c, m) }
-                }
+                .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                panel(c, m)
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
-            .foregroundStyle(Color(red: 0.99, green: 0.98, blue: 0.95))
-            .activityBackgroundTint(Color(red: 0.06, green: 0.08, blue: 0.09))
+            .background {
+                RadialGradient(colors: [m.tint.opacity(0.11), .clear], center: .leading,
+                               startRadius: 0, endRadius: 180)
+            }
+            .foregroundStyle(.white)
+            .activityBackgroundTint(Color(red: 0.025, green: 0.052, blue: 0.095))
+            .activitySystemActionForegroundColor(.white)
             .widgetURL(GatewaySessionLink.url(c.state.controlGeneration ?? c.attributes.session))
         } dynamicIsland: { c in
             let m = Self.readout(c)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 4) {
-                        RelayMark(phase: m.phase).frame(width: 18, height: 14).accessibilityHidden(true)
-                        Text(m.path ?? "Topspot").font(.caption)
-                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Topspot").font(.subheadline.bold())
+                        uptime(c, m)
+                    }.font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if let total = m.total {
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text("Gateway total").font(.caption2)
-                            Text(total).font(.caption).monospacedDigit()
-                        }.accessibilityElement(children: .combine)
-                    }
+                    total(m).font(.caption).multilineTextAlignment(.trailing)
+                        .lineLimit(2).minimumScaleFactor(0.75)
                 }
-                DynamicIslandExpandedRegion(.center) { RelayHeadline(m: m) }
                 DynamicIslandExpandedRegion(.bottom) {
-                    HStack { metadata(c, m); Spacer(); action(c, m) }
+                    panel(c, m).padding(.top, 3)
                 }
             } compactLeading: {
-                RelayMark(phase: m.phase).frame(width: 20, height: 16)
-                    .accessibilityLabel(m.spokenStatus)
+                RelayLight(m: m, small: true).frame(width: 20, height: 16)
             } compactTrailing: {
-                if let rate = m.rate {
-                    ViewThatFits(in: .horizontal) {
-                        Text(rate).font(.caption2).monospacedDigit().fixedSize()
-                        Image(systemName: m.symbol)
-                    }.accessibilityLabel("Sampled rate: " + rate)
-                } else {
-                    Image(systemName: m.symbol).accessibilityLabel(m.status)
+                ViewThatFits(in: .horizontal) {
+                    SampleNumber(text: m.compact).font(.caption2.bold()).fixedSize()
+                    Image(systemName: m.symbol)
                 }
+                .foregroundStyle(m.tint)
+                .accessibilityHidden(true) // The leading mark already speaks the full sample.
             } minimal: {
-                RelayMark(phase: m.phase).frame(width: 19, height: 16)
-                    .accessibilityLabel(m.spokenStatus)
+                RelayLight(m: m, small: true).frame(width: 19, height: 16)
             }
             .widgetURL(GatewaySessionLink.url(c.state.controlGeneration ?? c.attributes.session))
+            .keylineTint(m.tint)
         }
     }
 
-    @ViewBuilder private func metadata(_ c: Context, _ m: GatewayActivityReadout) -> some View {
-        if let clients = m.clients {
-            VStack(alignment: .leading, spacing: 1) {
-                Text([m.path, clients].compactMap { $0 }.joined(separator: " · "))
-                HStack(spacing: 3) {
-                    Text("Uptime")
-                    Text(c.attributes.startedAt, style: .timer).monospacedDigit()
-                }.accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Gateway uptime")
-                    .accessibilityValue(Text(c.attributes.startedAt, style: .timer))
-            }.font(.caption).accessibilityElement(children: .combine)
-        } else {
-            Label("Open for current status", systemImage: "arrow.up.right").font(.caption)
+    @ViewBuilder private func uptime(_ c: Context, _ m: GatewayActivityReadout) -> some View {
+        if m.clients != nil {
+            HStack(spacing: 3) {
+                Image(systemName: "timer")
+                Text(c.attributes.startedAt, style: .timer).monospacedDigit()
+            }
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Gateway uptime")
+            .accessibilityValue(Text(c.attributes.startedAt, style: .timer))
         }
     }
 
-    @ViewBuilder private func action(_ c: Context, _ m: GatewayActivityReadout) -> some View {
-        if m.canRefresh, let id = c.state.controlGeneration ?? c.attributes.session, let token = c.state.refreshTicket {
-            Button(intent: RefreshGatewayStatus(session: id, ticket: token)) {
-                Label("Refresh", systemImage: "arrow.clockwise")
-                    .font(.caption.weight(.semibold))
-            }.buttonStyle(.bordered).accessibilityLabel("Refresh this gateway’s status")
-        } else if let url = GatewaySessionLink.url(c.state.controlGeneration ?? c.attributes.session) {
-            Link(destination: url) { Text("Details").font(.caption.weight(.semibold)) }
+    @ViewBuilder private func total(_ m: GatewayActivityReadout) -> some View {
+        if let bytes = m.total {
+            Text("\(bytes) since start").monospacedDigit().foregroundStyle(.secondary)
+                .layoutPriority(1)
+                .accessibilityLabel("Transferred since gateway start: " + bytes)
         }
+    }
+
+    private func panel(_ c: Context, _ m: GatewayActivityReadout) -> some View {
+        RelaySummary(m: m) {
+            if m.canRefresh, let id = c.state.controlGeneration ?? c.attributes.session,
+               let token = c.state.refreshTicket {
+                Button(intent: RefreshGatewayStatus(session: id, ticket: token)) {
+                    actionIcon("arrow.clockwise", m)
+                }.buttonStyle(.plain).accessibilityLabel("Refresh this gateway’s status")
+            } else if let url = GatewaySessionLink.url(c.state.controlGeneration ?? c.attributes.session) {
+                Link(destination: url) { actionIcon("arrow.up.right", m) }
+                    .accessibilityLabel("Open gateway details")
+            }
+        }
+    }
+
+    private func actionIcon(_ symbol: String, _ m: GatewayActivityReadout) -> some View {
+        Image(systemName: symbol).font(.body.weight(.semibold))
+            .foregroundStyle(m.tint).frame(width: 44, height: 44)
+            .background(m.tint.opacity(0.14), in: Circle())
+            .contentShape(Circle())
     }
 }
 
-private struct RelayHeadline: View {
+struct RelaySummary<Action: View>: View {
     let m: GatewayActivityReadout
-    var showDirections = false
+    @ViewBuilder let action: () -> Action
     @Environment(\.redactionReasons) private var redaction
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isLuminanceReduced) private var dimmed
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if redaction.contains(.invalidated) {
-                Text("Refreshing…").font(.headline).unredacted()
-            } else {
-                Text(m.status).font(.headline)
-                if showDirections, let down = m.down, let up = m.up {
-                    Text("Last sample: ↓ \(down)  ↑ \(up)").font(.caption)
-                        .monospacedDigit().contentTransition(reduceMotion || dimmed ? .identity : .numericText())
-                        .accessibilityLabel("Last sample: download " + down + ", upload " + up)
-                } else if let rate = m.rate {
-                    Text("Last sample: \(rate)").font(.system(.callout, design: .rounded).weight(.medium))
-                        .monospacedDigit().contentTransition(reduceMotion || dimmed ? .identity : .numericText())
-                        .accessibilityLabel("Sampled transfer rate: " + rate)
-                }
-            }
-        }.invalidatableContent().accessibilityElement(children: .combine)
-    }
-}
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-/// Mirrored relay: two arms with a single transfer point. Interrupted states also change
-/// shape (not just tint) so the mark remains meaningful in monochrome and Always On.
-private struct RelayMark: View {
-    let phase: GatewayActivityReadout.Phase
-    var shape: RelayGlyphGeometry.Direction = .arc
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isLuminanceReduced) private var dimmed
     var body: some View {
-        ZStack { canvas.id(phase).transition(reduceMotion || dimmed ? .identity : .opacity) }
-            .animation(reduceMotion || dimmed ? nil : .easeInOut(duration: 0.16), value: phase)
-    }
-    private var canvas: some View {
-        Canvas { context, size in
-            let g = RelayGlyphGeometry(width: size.width, height: size.height, direction: shape)
-            let color: Color
-            switch phase {
-            case .relay: color = .cyan
-            case .recovering, .unavailable: color = .orange
-            default: color = .gray
-            }
-            let ink = GraphicsContext.Shading.color(color)
-            for mirror in [false, true] {
-                func q(_ x: CGFloat, _ y: CGFloat) -> CGPoint { g.p(x, y, mirrored: mirror) }
-                var arm = Path()
-                arm.move(to: q(0.1,0.12))
-                switch shape {
-                case .arc:
-                    arm.addQuadCurve(to: q(g.nose,0.5), control: q(0.24,0.14))
-                    arm.addQuadCurve(to: q(0.1,0.88), control: q(0.24,0.86))
-                case .chevron:
-                    arm.addLine(to: q(g.nose,0.5)); arm.addLine(to: q(0.1,0.88))
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                if typeSize.isAccessibilitySize {
+                    RelayLight(m: m).frame(width: 44, height: 36).accessibilityHidden(true)
+                } else {
+                    RelayLight(m: m).frame(width: 76, height: 50).accessibilityHidden(true)
                 }
-                context.stroke(arm, with: ink, style: StrokeStyle(lineWidth: g.armStroke, lineCap: .round))
+                VStack(alignment: .leading, spacing: 2) {
+                    if redaction.contains(.invalidated) {
+                        Text("Refreshing…").unredacted()
+                    } else {
+                        Text(m.status).foregroundStyle(m.tint)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                        if let clients = m.clients {
+                            Text([m.path, clients].compactMap { $0 }.joined(separator: " · "))
+                                .font(.footnote).monospacedDigit()
+                        }
+                    }
+                }.font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                action()
             }
-            if phase == .relay {
-                context.fill(Path(ellipseIn: g.dot), with: ink)
-            } else if phase == .recovering || phase == .unavailable {
-                var slash = Path(); slash.move(to: g.p(0.43,0.73)); slash.addLine(to: g.p(0.57,0.27))
-                context.stroke(slash, with: ink, lineWidth: g.slashStroke)
+            if !redaction.contains(.invalidated), let rate = m.rate {
+                SampleLine(m: m, rate: rate)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .invalidatableContent()
     }
 }
 
-#if DEBUG
-// Canvas-only component previews. These are not captures from a signed app or OS activity.
-private struct RelayMarkComparison: PreviewProvider {
-    static var previews: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Curved relay")
-                ForEach([16, 20, 26], id: \.self) { w in
-                    RelayMark(phase: .relay).frame(width: CGFloat(w), height: CGFloat(w) * 0.8)
-                }
-                RelayMark(phase: .recovering).frame(width: 20, height: 16)
+private struct SampleLine: View {
+    let m: GatewayActivityReadout
+    let rate: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            if let down = m.down, let up = m.up {
+                HStack(spacing: 10) {
+                    caption
+                    direction("arrow.down", down, m.tint)
+                    direction("arrow.up", up, .cyan)
+                }.fixedSize()
             }
-            HStack {
-                Text("Angular relay")
-                ForEach([16, 20, 26], id: \.self) { w in
-                    RelayMark(phase: .relay, shape: .chevron).frame(width: CGFloat(w), height: CGFloat(w) * 0.8)
-                }
-                RelayMark(phase: .recovering, shape: .chevron).frame(width: 20, height: 16)
-            }
-            RelayHeadline(m: .init(stale: true, health: "Serving", clients: 1, transport: "USB",
-                                   rateBytesPerSecond: 5000, sessionBytes: 40000))
-            RelayHeadline(m: .init(stale: false, health: "Paused", clients: 1, transport: "USB",
-                                   rateBytesPerSecond: 5000, sessionBytes: 40000))
-            Text("Paused is unsupported; Stop removes the activity. Neither has live metrics.").font(.caption)
+            HStack(spacing: 8) { caption; SampleNumber(text: rate) }
+                .lineLimit(1).minimumScaleFactor(0.7)
         }
-        .padding().background(Color.black).foregroundStyle(Color.white)
-        .transaction { $0.disablesAnimations = true }
-        .previewDisplayName("Actual-size marks / stale / unsupported")
+        .font(.system(.callout, design: .rounded, weight: .semibold))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+    }
 
-        RelayHeadline(m: .init(stale: false, health: "Reconnecting", clients: 1, transport: "USB",
-                               rateBytesPerSecond: nil, sessionBytes: 20))
-            .environment(\.layoutDirection, .rightToLeft)
-            .dynamicTypeSize(.accessibility3)
-            .frame(width: 125, alignment: .leading)
-            .previewDisplayName("Narrow RTL, accessibility type")
+    private var caption: some View { Text("Last sample").font(.caption).foregroundStyle(.secondary) }
 
+    private func direction(_ arrow: String, _ value: String, _ color: Color) -> some View {
+        HStack(spacing: 2) {
+            Image(systemName: arrow).font(.caption.bold()).foregroundStyle(color)
+            SampleNumber(text: value)
+        }
+    }
+
+    private var spoken: String {
+        if let down = m.down, let up = m.up { return "Last sample: download \(down), upload \(up)" }
+        return "Sampled transfer rate: " + rate
     }
 }
-#endif
+
+private struct SampleNumber: View {
+    let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isLuminanceReduced) private var dimmed
+
+    var body: some View {
+        Text(text).monospacedDigit()
+            .contentTransition(reduceMotion || dimmed ? .identity : .numericText())
+            .animation(reduceMotion || dimmed ? nil : .easeOut(duration: 0.3), value: text)
+    }
+}

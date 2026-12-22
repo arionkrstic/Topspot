@@ -364,7 +364,7 @@ def build_gateway(work, connect=False):
             .replace('// PRODUCTION SESSION FIELDS',
                 between(source, '    private let server: SOCKS5Server', '    /// A connection the listener accepted'))
             .replace('// PRODUCTION TCP METHODS',
-                between(source, '    init(server: SOCKS5Server, stream: ByteStream)', '    // MARK: UDP over'))
+                between(source, '    init(server: SOCKS5Server, stream: ByteStream)', '    // MARK: Cellular-scoped DNS-over-TCP'))
             .replace('// PRODUCTION DESCRIBE AND CLOSE',
                 between(source, '    static func describe(', '    private func peer(')
                 + between(source, '    func close(reason:', '\n}\n')))

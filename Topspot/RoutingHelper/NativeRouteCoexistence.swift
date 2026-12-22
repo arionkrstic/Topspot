@@ -44,6 +44,10 @@ struct CoexistenceNetwork {
     var interfaces: [String: Kind]
     var routes: [Route]
     var resolvers: [Resolver]
+    struct Packets {
+        let index, sent, received: UInt32
+    }
+    var packets: [String: Packets] = [:]
     // Only the first unscoped resolver without a supplemental domain wins.
     var primary: Resolver? {
         resolvers.first { $0.scope == .global && $0.domain.isEmpty && !$0.mdns }
@@ -73,6 +77,63 @@ struct CoexistenceNetwork {
     }
 }
 
+// Passive observations only. A tunnel can answer DNS locally even with a dead
+// peer path. Neither aggregate traffic nor silence is a reason to end the lease.
+struct VPNPathObservation {
+    typealias Network = CoexistenceNetwork
+    private let vpn: String?
+    private let ordinary4: Set<String>
+    private var previous: Network.Packets?
+    private var next: ContinuousClock.Instant
+    private var remaining = 11 // at most once per 30 seconds, no catch-up bursts
+
+    init(_ plan: NativeRouteCoexistence, now: ContinuousClock.Instant) {
+        let baseline = plan.baseline
+        let candidates = plan.dnsTunnels.isEmpty ? Set(baseline.routes.filter {
+            !$0.scoped && !$0.unusable && !$0.ephemeral && !$0.isLocalHousekeepingLink &&
+            $0.prefix.prefixLength > 1 && baseline.interfaces[$0.iface] == .pointToPoint
+        }.map(\.iface)) : plan.dnsTunnels
+        // Don't combine unrelated tunnels' traffic, or guess which provider owns one.
+        vpn = candidates.count == 1 ? candidates.first : nil
+        ordinary4 = Set(baseline.routes.filter {
+            !$0.scoped && !$0.unusable && !$0.prefix.isIPv6 && $0.prefix.prefixLength == 0 &&
+            baseline.interfaces[$0.iface] == .ordinary
+        }.map(\.iface))
+        next = now
+    }
+
+    mutating func sample(_ network: Network, own: String, now: ContinuousClock.Instant,
+                         primary: (Bool) -> String?) -> String? {
+        guard let vpn, remaining > 0, now >= next else { return nil }
+        remaining -= 1
+        next = now.advanced(by: .seconds(30))
+        let current = network.packets[vpn]
+        let traffic: String
+        if let old = previous, let current, old.index == current.index,
+           current.sent >= old.sent, current.received >= old.received {
+            switch (current.sent > old.sent, current.received > old.received) {
+            case (true, true): traffic = "both"
+            case (true, false): traffic = "out-only"
+            case (false, true): traffic = "in-only"
+            case (false, false): traffic = "idle"
+            }
+        } else { traffic = "unknown" }
+        previous = current
+        func role(_ iface: String?) -> String {
+            guard let iface else { return "unknown" }
+            if iface == own { return "relay" }
+            if iface == vpn { return "vpn" }
+            return ordinary4.contains(iface) ? "original-v4" : "other"
+        }
+        let retained = network.routes.filter {
+            ordinary4.contains($0.iface) && !$0.unusable && !$0.prefix.isIPv6 && $0.prefix.prefixLength == 0
+        }
+        let underlay = ordinary4.isEmpty ? "none-before" : retained.isEmpty ? "missing" :
+            retained.allSatisfy(\.scoped) ? "scoped-only" : "unscoped"
+        return "vpn-packets=\(traffic) original-default4=\(underlay) primary4=\(role(primary(false))) primary6=\(role(primary(true))) dns-binding=\(role(network.primary?.iface))"
+    }
+}
+
 struct NativeRouteCoexistence {
     typealias Network = CoexistenceNetwork
     static let virtualDNS = "10.7.0.1"
@@ -84,6 +145,15 @@ struct NativeRouteCoexistence {
     let dnsSearchDomains: [String]
     let supplementalDNS: [String: [String]]
     let primaryRank = "First"
+    private struct DNSPath: Hashable {
+        let server: String
+        let scope: String?
+        let iface: String
+    }
+    private let protectedDNSPaths: Set<DNSPath>
+    fileprivate var dnsTunnels: Set<String> {
+        Set(protectedDNSPaths.map(\.iface).filter { baseline.interfaces[$0] == .pointToPoint })
+    }
     let preservingVPNDefaultDNS: Bool
     let usesCloudflareIPv6DNS: Bool
 
@@ -111,7 +181,10 @@ struct NativeRouteCoexistence {
                       // We publish unscoped; it must also work without binding to the original interface.
                       primary.servers.allSatisfy({ address in
                           let paths = snapshot.bestRoutes(to: address)
-                          return !paths.isEmpty && paths.allSatisfy { !$0.unusable && $0.prefix.prefixLength > 1 && snapshot.interfaces[$0.iface] == .pointToPoint }
+                          return !paths.isEmpty && paths.allSatisfy {
+                              !$0.unusable && $0.prefix.prefixLength > 1 && snapshot.interfaces[$0.iface] == .pointToPoint &&
+                              (primary.iface == nil || primary.iface == $0.iface)
+                          }
                       }) else { throw CoexistenceIssue.privateDNS }
                 dnsServers = primary.servers
                 preservingVPNDefaultDNS = true
@@ -151,9 +224,22 @@ struct NativeRouteCoexistence {
             }
         }
         supplementalDNS = fallback
-        for rule in Self.splitRules(snapshot) where !snapshot.splitDNSHasIndependentPath(rule, excluding: nil) {
-            throw CoexistenceIssue.privateDNS
+        var paths = Set<DNSPath>()
+        func protect(_ rule: Network.Resolver) throws {
+            guard !rule.mdns else { return }
+            guard snapshot.splitDNSHasIndependentPath(rule, excluding: nil) else { throw CoexistenceIssue.privateDNS }
+            for server in rule.servers {
+                guard let route = snapshot.bestRoutes(to: server, scopedTo: rule.iface).first else {
+                    throw CoexistenceIssue.privateDNS
+                }
+                paths.insert(.init(server: server, scope: rule.iface, iface: route.iface))
+            }
         }
+        for rule in Self.splitRules(snapshot) { try protect(rule) }
+        // The helper's default VPN probe and the search-domain copies are unbound.
+        if preservingVPNDefaultDNS { try protect(.init(servers: dnsServers)) }
+        for servers in fallback.values { try protect(.init(servers: servers)) }
+        protectedDNSPaths = paths
     }
 
     static func validDomain(_ s: String) -> Bool {
@@ -291,6 +377,13 @@ struct NativeRouteCoexistence {
             guard !routes.isEmpty, routes.allSatisfy({ !$0.unusable &&
                 (preservingVPNDefaultDNS ? current.interfaces[$0.iface] == .pointToPoint && $0.iface != name && $0.prefix.prefixLength > 1 : $0.iface == name)
             }) else { throw CoexistenceIssue.privateDNS }
+        }
+        // Presence of the old prefix does not prevent a host route from silently
+        // switching a protected resolver to a LAN or even a different tunnel.
+        for path in protectedDNSPaths {
+            let winners = current.bestRoutes(to: path.server, scopedTo: path.scope)
+            guard !winners.isEmpty, winners.allSatisfy({ !$0.unusable && $0.iface == path.iface })
+            else { throw CoexistenceIssue.privateDNS }
         }
         // Do not pin stale interface names via writes; a Tailscale restart, a removed
         // split domain, or a changed carrier subnet needs an honest re-evaluation.

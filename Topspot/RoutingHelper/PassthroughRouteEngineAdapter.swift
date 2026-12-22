@@ -12,6 +12,7 @@ enum PassthroughRouteEngineAdapter {
     private static var active: TunnelEngine?
     private(set) static var createdInterface: (String, UInt32)?
     private static var baseline: NativeRouteCoexistence?
+    private static var observation: VPNPathObservation?
     // All records are temporary: releasing the owning store removes this
     // instance's keys, including after partial startup or abrupt parent exit.
     private static var store: SCDynamicStore?
@@ -68,6 +69,7 @@ enum PassthroughRouteEngineAdapter {
                 election: { try snapshot.validateInitialActivation(interface: name) },
                 selectedResolver: { try snapshot.verifyResolverResponse(interface: name) })
             guard engine.isRunning, engine.interfaceName == name else { throw Failure.invalidState }
+            observation = VPNPathObservation(snapshot, now: .now)
             Logger(subsystem: "Topspot.routing", category: "passthrough-engine").notice("passthrough-utun-hev-child-v1: engine alive after election and selected-resolver response")
             return name
         } catch {
@@ -78,7 +80,17 @@ enum PassthroughRouteEngineAdapter {
 
     static func checkCoexistence() throws {
         guard let active, active.isRunning, let name = active.interfaceName, let baseline else { throw Failure.invalidState }
-        try baseline.validateAfterActivation(interface: name)
+        let current = try NativeRouteInventory.read()
+        try baseline.validateAfterActivation(current, interface: name)
+        // Reuse the renewal inventory. Never log raw interface names or DNS data.
+        if let summary = observation?.sample(current, own: name, now: .now, primary: { ipv6 in
+            guard let store = PassthroughRouteEngineAdapter.store else { return nil }
+            let key = ipv6 ? "State:/Network/Global/IPv6" : "State:/Network/Global/IPv4"
+            let state = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any]
+            return state?["PrimaryInterface"] as? String
+        }) {
+            Logger(subsystem: "Topspot.routing", category: "coexistence").notice("\(summary, privacy: .public)")
+        }
     }
 
     static func stop() {
@@ -86,6 +98,7 @@ enum PassthroughRouteEngineAdapter {
         active?.stop()
         active = nil
         baseline = nil
+        observation = nil
     }
 
     private static func publish(name: String, config: TunnelEngine.Config, snapshot: NativeRouteCoexistence) throws {

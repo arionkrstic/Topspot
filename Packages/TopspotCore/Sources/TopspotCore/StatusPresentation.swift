@@ -106,6 +106,38 @@ public struct StatusPresentation: Equatable, Sendable {
     }
 }
 
+/// Display only. Neither names nor discovery metadata select or authorize a peer.
+public enum PhoneLabels {
+    public static func clean(_ input: String) -> String? {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf8.count <= 256,
+              name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { return nil }
+        return String(name.prefix(32))
+    }
+
+    public static func names(for phones: [PeerID], aliases: [PeerID: String]) -> [PeerID: String] {
+        var names: [PeerID: String] = [:]
+        var used = Set<String>()
+        // Reserve unnamed labels first, so an alias cannot impersonate a fallback.
+        let ordered = phones.sorted { $0.raw < $1.raw }
+        for (index, phone) in ordered.enumerated() where aliases[phone].flatMap(clean) == nil {
+            let label = phones.count == 1 ? "iPhone" : "iPhone \(index + 1)"
+            names[phone] = label
+            used.insert(label.lowercased())
+        }
+        for phone in ordered {
+            guard let alias = aliases[phone].flatMap(clean) else { continue }
+            var label = alias, suffix = 1
+            while !used.insert(label.lowercased()).inserted {
+                suffix += 1
+                label = "\(alias) (\(suffix))"
+            }
+            names[phone] = label
+        }
+        return names
+    }
+}
+
 /// Primary Mac readout. A paired phone, healthy relay, accepted helper request and an
 /// ordinary Wi-Fi HTTP success are all weaker evidence than a verified system route.
 public struct NativeMenuPresentation: Equatable, Sendable {
@@ -130,7 +162,7 @@ public struct NativeMenuPresentation: Equatable, Sendable {
         relay = relayReady ? path.map { StatusPresentation.name($0) } : nil
         verified = phase == .connected && relayReady && !cleanupUnverified
         if verified { internet = "Verified" }
-        else if phase == .verifyingRoute && !cleanupUnverified { internet = awaitingRecheck ? "Check needed" : "Checking…" }
+        else if phase == .verifyingRoute && !cleanupUnverified { internet = awaitingRecheck ? "Retry scheduled" : "Checking…" }
         else { internet = "Not verified" }
         needsApproval = phase == .awaitingAuthorization && !cleanupUnverified
         mayStart = phase == .disconnected && !cleanupUnverified
@@ -156,7 +188,7 @@ public struct NativeMenuPresentation: Equatable, Sendable {
         case .activatingInterface:
             title = "Activating Mac networking"; networking = "Activating"; icon = "ellipsis.circle"
         case .verifyingRoute:
-            title = awaitingRecheck ? "Check the iPhone route" : "Verifying the iPhone route"
+            title = awaitingRecheck ? "Internet unverified · retrying" : "Checking Internet…"
             networking = "Interface active; Internet not verified"; icon = awaitingRecheck ? "clock" : "ellipsis.circle"
         case .connected:
             title = verified ? "Connected to iPhone" : "iPhone link interrupted"

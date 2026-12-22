@@ -1428,3 +1428,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Local monitor: two matching HTTP 200 responses using the new tunnel source. Private name still resolved when ping failed. Later baseline and direct HTTPS restored. Seven membership and 18 system-probe fixtures passed.
 - Blockers: Foreground only. VPN continuity failed and no controlled before/after performance comparison yet.
 - Next: Test failure and recovery with isolated fixtures, then build both Apple targets. Retain the prior signed builds for rollback.
+
+## 2026-12-21 · R1.1 · Routed follow-up · fix/mac-route-election-26713f4 · done
+- Work: Add recurring routed checks and a shorter menu with local phone names. Handle finite iPhone transfer completion and foreground recovery. Refresh the Live Activity. Protect VPN DNS route selection, preserve batching on reads and avoid aborting a draining stream on late credit.
+- Evidence: Unsigned direct Mac and iOS builds including helper and widget succeeded. 589 portable core tests, 484 menu combinations, 64 route checks, 177 coexistence assertions, eight activity fixtures and both mux tests passed. Twelve repeated loopback upload runs passed after a failure before the fix. Independent review caught an ambiguous activity counter; a failing regression now passes by ending the extension on any new connection.
+- Blockers: No new signed install, device rendering, sustained background result, VPN reachability result or new throughput measurement. Protected DNS redirection was reproduced in a fixture, not established as the private outage cause.
+- Next: With local recovery available, compare the signed builds with the foreground baseline, including app switches, private peer reachability under load and restoration after Disconnect. See evidence/FOREGROUND-ROUTING.md.

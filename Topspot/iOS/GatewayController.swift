@@ -6,6 +6,7 @@ import TopspotBluetooth
 import TopspotCore
 import TopspotNetwork
 import TopspotSecurity
+import UIKit
 
 /// The iPhone gateway: advertises over Bluetooth, authenticates paired Macs, answers
 /// mode proposals and accepts only the data path it armed. Runs on the main queue.
@@ -52,6 +53,7 @@ final class GatewayController: ObservableObject {
     @Published private(set) var controlConnected = false
     @Published private(set) var activeClient: PeerID?
     @Published private(set) var activeTransport: TransportKind?
+    @Published private(set) var awaitingTrafficAfterReturn = false
     /// P2.5: observed only by the screen's traffic rows, so a sample never re-renders the rest
     /// of the screen, and published only when a figure changed.
     let traffic = LiveValue(GatewayTraffic())
@@ -121,6 +123,8 @@ final class GatewayController: ObservableObject {
 
     private var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
     private var lifecycle: LifecycleTracer?
+    private var backgrounded = false
+    private var finishing: TransferFinish?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     /// The current sampler period (P2.2).
@@ -180,6 +184,60 @@ final class GatewayController: ObservableObject {
         cellularMonitor.start(queue: .main)
     }
 
+    // MARK: App visibility
+
+    /// One finite UIKit request per departure, never for advertising, an idle socket
+    /// or a new transfer. Denial and expiration release the request, not the gateway.
+    private final class TransferFinish {
+        var id: UIBackgroundTaskIdentifier = .invalid
+        let connectionsAtEntry: Int
+        init(connections: Int) { connectionsAtEntry = connections }
+
+        func end() {
+            guard id != .invalid else { return }
+            let token = id
+            id = .invalid
+            MainActor.assumeIsolated { UIApplication.shared.endBackgroundTask(token) }
+        }
+    }
+
+    @MainActor
+    func enteredBackground() {
+        guard !backgrounded else { return }
+        backgrounded = true
+        guard running else { return }
+        driver.post(.background)
+        let snapshot = socks.counter.snapshot()
+        let moving = snapshot.rx > meter.last.rx || snapshot.tx > meter.last.tx
+            || meter.downRate > 0 || meter.upRate > 0
+        guard gateway.canFinishTransfer(openConnections: snapshot.active, newConnections: 0, progressing: moving) else { return }
+        let request = TransferFinish(connections: snapshot.totalConnections)
+        request.id = UIApplication.shared.beginBackgroundTask(withName: "Finish relay transfer") { [weak self] in
+            // End this exact token even if the owner disappeared or another task began.
+            if self?.finishing === request { self?.finishing = nil }
+            request.end()
+        }
+        if request.id != .invalid { finishing = request }
+    }
+
+    // Like the rest of the adapter, driver effects and samples run on the main queue.
+    private func endTransferFinish() {
+        guard let request = finishing else { return }
+        finishing = nil
+        request.end()
+    }
+
+    func returnedToForeground() {
+        guard backgrounded else { return }
+        backgrounded = false
+        endTransferFinish()
+        guard running else { return }
+        driver.post(.foreground)
+        sample()
+        // A retained socket is not proof of progress. Idle alone is not failure either.
+        awaitingTrafficAfterReturn = activeTransport != nil
+    }
+
     // MARK: User actions
 
     func start() {
@@ -204,6 +262,7 @@ final class GatewayController: ObservableObject {
     /// Activity, whatever state the session was in.
     func stop() {
         guard running else { return }
+        endTransferFinish()
         driver.post(.userStop)
         running = false
         for kind in TransportKind.allCases { close(kind) }
@@ -582,6 +641,7 @@ final class GatewayController: ObservableObject {
         // session, ends it so no later peer can resume them.
         if muxOwner != nil, gateway.client != muxOwner { endMux() }
         refreshPublished()
+        if !controlConnected || activeTransport == nil || !cellularAvailable { endTransferFinish() }
         followClient()
         recordStatusIfChanged()
         activity.update(summary())
@@ -594,6 +654,7 @@ final class GatewayController: ObservableObject {
         assignIfChanged(\.status, gateway.status)
         assignIfChanged(\.activeClient, gateway.client)
         assignIfChanged(\.activeTransport, gateway.active)
+        if gateway.active == nil { assignIfChanged(\.awaitingTrafficAfterReturn, false) }
         assignIfChanged(\.controlConnected, controlProven && gateway.controlUp && gateway.client != nil && secure?.isEstablished == true)
         // P2.4 (docs/RADIO.md): low connection latency while the link is being set up or BLE
         // carries data, power-saving latency when BLE only carries control.
@@ -645,6 +706,13 @@ final class GatewayController: ObservableObject {
 
     private func sample() {
         let snapshot = socks.counter.snapshot()
+        let progressing = snapshot.rx > meter.last.rx || snapshot.tx > meter.last.tx
+        if progressing { assignIfChanged(\.awaitingTrafficAfterReturn, false) }
+        if let finishing, !gateway.canFinishTransfer(
+            openConnections: snapshot.active,
+            newConnections: snapshot.totalConnections - finishing.connectionsAtEntry,
+            progressing: progressing
+        ) { endTransferFinish() }
         meter.record(snapshot)
         let attended = gateway.client != nil
         traffic.set(GatewayTraffic(downloadRate: attended ? meter.downRate : 0, uploadRate: attended ? meter.upRate : 0,

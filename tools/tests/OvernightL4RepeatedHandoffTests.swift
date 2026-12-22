@@ -117,6 +117,51 @@ final class OvernightL4RepeatedHandoffTests: XCTestCase {
         return try ResumeRecord.decode(wire).map(\.muxState)
     }
 
+    // Model a server that closes its response before an upload ends. Its credit
+    // update is still in transit when the Mac has seen and sent both FINs.
+    func testLateWindowCannotResetACompletedUploadStillDrainingOnPhone() throws {
+        let link = End.pair(), held = Value<MuxStream?>(nil)
+        let mac = Mux(transport: link.out, isOpener: true, queue: DispatchQueue(label: "test.mac"))
+        let phone = Mux(transport: link.back, isOpener: false, queue: DispatchQueue(label: "test.phone"))
+        defer { mac.close(); phone.close() }
+        let opened = expectation(description: "phone accepted stream")
+        phone.onOpen = { _, stream in held.set(stream); opened.fulfill() }
+        mac.start(); phone.start()
+        let m = mac.open(port: MuxSession.socksPort)
+        wait(for: [opened], timeout: 3)
+        let p = try XCTUnwrap(held.value)
+        let reset = Value(false)
+        p.onTerminated = { _ in reset.set(true) }
+        let eof = expectation(description: "early download FIN")
+        m.receive(maximumLength: 1) { _, end, error in
+            XCTAssertTrue(end); XCTAssertNil(error); eof.fulfill()
+        }
+        p.send(nil, isComplete: true) { XCTAssertNil($0) }
+        wait(for: [eof], timeout: 3)
+        link.out.holdReads()
+        let first = Data(repeating: 17, count: 65536)
+        send(first, m)
+        XCTAssertEqual(read(first.count, from: p), first)
+        let delayedWindow = try XCTUnwrap(link.out.pendingOldRead())
+        let tail = Data(repeating: 22, count: 8192)
+        m.send(tail, isComplete: true) { XCTAssertNil($0) }
+        m.cancel()
+        XCTAssertTrue(states(of: mac).isEmpty)
+        delayedWindow()
+        mac.queue.sync {} // drain the late WINDOW, then any reply at the receiver
+        phone.queue.sync {}
+        XCTAssertFalse(reset.value, "late credit aborted a finished upload")
+        XCTAssertEqual(states(of: phone).count, 1)
+        XCTAssertEqual(read(tail.count, from: p), tail)
+        let done = expectation(description: "upload FIN follows tail")
+        p.receive(maximumLength: 1) { _, end, error in
+            XCTAssertTrue(end); XCTAssertNil(error); done.fulfill()
+        }
+        wait(for: [done], timeout: 3)
+        p.cancel()
+        XCTAssertTrue(states(of: phone).isEmpty)
+    }
+
     func testRepeatedRebindDoesNotDuplicateACompletedOldReadOrLoseSuspendedWrites() throws {
         var link = End.pair()
         let scope = MuxSession.id(for: Data(repeating: 0x19, count: 32))

@@ -54,6 +54,8 @@ public protocol NativeRouteEffects: AnyObject {
     func prepare(_ completion: @escaping (NativePreparation) -> Void)
     func activate(_ completion: @escaping (String?) -> Void)
     func verify(interface: String, _ completion: @escaping (Result<Void, NativeProbeFailure>) -> Void)
+    /// Cancel any outstanding HTTPS work without stopping the owned interface.
+    func cancelVerification()
     func maintain(interface: String, _ completion: @escaping (Bool) -> Void)
     func after(_ seconds: Double, _ body: @escaping () -> Void)
     var activationMayHaveReachedHelper: Bool { get }
@@ -63,6 +65,8 @@ public protocol NativeRouteEffects: AnyObject {
     func invalidate()
 }
 public extension NativeRouteEffects {
+    // Effects with no outstanding network work need no cancellation.
+    func cancelVerification() {}
     var failedInterface: String? { nil }
     var maintenanceFailure: String? { nil }
 }
@@ -86,6 +90,7 @@ public final class NativeRouteSession {
     private var relay: NativeRelayState = .awaitingControl
     private var proofGeneration: UInt64 = 0
     private var verifyBusy = false
+    private var previouslyVerified = false
     private var handoff: UInt64 = 0
     private var holdingSwitch = false
     private var sleeping = false
@@ -106,6 +111,7 @@ public final class NativeRouteSession {
             cleanupInterface = interface ?? effects?.failedInterface.flatMap { Self.validInterface($0) ? $0 : nil }
         }
         beginSent = false; holdingSwitch = false; handoff &+= 1; interface = nil; proofGeneration &+= 1; verifyBusy = false
+        previouslyVerified = false
         let ended = effects; effects = nil; ended?.invalidate()
     }
     public func observedRestoration(of knownInterface: String) {
@@ -140,7 +146,8 @@ public final class NativeRouteSession {
         if next == .switchingPath, interface != nil,
            phase == .connected || phase == .verifyingRoute, let io = effects {
             holdingSwitch = true; handoff &+= 1; let candidate = handoff
-            proofGeneration &+= 1; verifyBusy = false
+            proofGeneration &+= 1; verifyBusy = false; previouslyVerified = false
+            io.cancelVerification()
             publish(.recovering, "Switching the phone connection; waiting for the new path.")
             io.after(1.5) { [weak self] in
                 guard let self, self.holdingSwitch, self.handoff == candidate else { return }
@@ -150,7 +157,8 @@ public final class NativeRouteSession {
         }
         if holdingSwitch && next == .ready {
             holdingSwitch = false; handoff &+= 1
-            publish(.verifyingRoute, "The phone link changed. Check Internet again to verify the new path.")
+            publish(.verifyingRoute, "The phone link changed. Checking the new path shortly.")
+            scheduleVerification(after: 2)
             return
         }
         if next != .ready && effects != nil {
@@ -261,26 +269,52 @@ public final class NativeRouteSession {
             }
         }
     }
+    // One-shot, completion-relative timers. A manual retry, handoff or teardown
+    // supersedes the timer even if the replacement uses the same interface name.
+    private func scheduleVerification(after delay: TimeInterval) {
+        let id = generation, proof = proofGeneration
+        effects?.after(delay) { [weak self] in
+            guard let self, self.live(id), self.proofGeneration == proof,
+                  let io = self.effects, let name = self.interface else { return }
+            self.verify(io, id, name)
+        }
+    }
+
     private func verify(_ io: NativeRouteEffects, _ id: UInt64, _ name: String) {
+        guard !verifyBusy, live(id), relay == .ready else { return }
         proofGeneration &+= 1; let proof = proofGeneration
         verifyBusy = true
         publish(.verifyingRoute, "Checking whether an ordinary HTTPS request uses Topspot’s interface.")
-        io.verify(interface: name) { [weak self] result in
+        let started = now()
+        let finish: (Result<Void, NativeProbeFailure>) -> Void = { [weak self] result in
             guard let self, self.live(id), self.proofGeneration == proof, self.verifyBusy else { return }
             self.verifyBusy = false
             switch result {
             case .success:
+                // The main queue may deliver a late result before its deadline callback.
+                guard (0..<20).contains(self.now() - started) else { return self.verificationFailed(.routeTimeout) }
+                self.previouslyVerified = true
                 self.publish(.connected, "The last HTTPS check went through Topspot’s interface.")
-                self.effects?.after(300) { [weak self] in
-                    guard let self, self.live(id), self.proofGeneration == proof, self.phase == .connected else { return }
-                    self.publish(.verifyingRoute, "The last Internet check is over five minutes old. Check again for a fresh result.")
-                }
-            case .failure(let reason): self.fail(reason.detail + " Cleanup requested; relay can be retried.")
+                self.scheduleVerification(after: 60)
+            case .failure(let reason): self.verificationFailed(reason)
             }
         }
+        io.verify(interface: name, finish)
         io.after(20) { [weak self] in
             guard let self, self.live(id), self.proofGeneration == proof, self.verifyBusy else { return }
-            self.fail(NativeProbeFailure.routeTimeout.detail + " Cleanup requested.")
+            self.verifyBusy = false
+            self.effects?.cancelVerification()
+            self.verificationFailed(.routeTimeout)
         }
+    }
+
+    private func verificationFailed(_ reason: NativeProbeFailure) {
+        // Only transient outages on a previously proven path can wait for recovery.
+        // Never treat a pulse as HTTPS evidence or retry past an ownership failure.
+        guard previouslyVerified, [.dns, .transport, .routeTimeout].contains(reason) else {
+            return fail(reason.detail + " Cleanup requested; relay can be retried.")
+        }
+        publish(.verifyingRoute, reason.detail + " Retrying automatically in 30 seconds.")
+        scheduleVerification(after: 30)
     }
 }

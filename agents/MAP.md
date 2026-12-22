@@ -1,5 +1,7 @@
 # Topspot · project map
 
+Routed follow-up: `NativeRouteSession` schedules `RouteTrial` verification. `PhoneLabels` formats Mac-local aliases. `GatewayMachine` and `GatewayController` handle background transitions. `RelayLight` draws the Live Activity. [Physical evidence and regression commands](../evidence/FOREGROUND-ROUTING.md).
+
 Phone DNS (R1.1): `SOCKS5Server` → `DNSRedirect` → `CellularDNS.swift` in `Packages/PassthroughCore`. Tests: `TopspotEgressPolicyTests.swift`; [scope and limits](../docs/SOCKS-PRIVACY.md).
 
 Direct Mac DNS (D35): `MenuView` → `RouteTrial` → `RoutingHelperClient` → `RouteIPC` → `PassthroughRouteEngineAdapter` → `NativeRouteCoexistence`. See [resolver selection](../docs/ROUTING.md) and `tools/tests/dns-startup/`.

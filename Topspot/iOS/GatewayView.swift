@@ -13,6 +13,7 @@ struct GatewayView: View {
     @AppStorage("topspot.introSeen") private var introSeen = false
     @State private var showIntro = false
     @State private var showPocketWarning = false
+    @State private var pocketRequested = false
     @State private var pocketMode = false
     private struct SessionRequest: Identifiable { let id: UUID }
     @State private var requestedSession: SessionRequest?
@@ -32,9 +33,6 @@ struct GatewayView: View {
                     pairedSection
                 }
                 Section {
-                    if !gateway.storageUnavailable {
-                        Button("Pocket Mode…") { showPocketWarning = true }
-                    }
                     NavigationLink("Diagnostics") { DiagnosticsView(gateway: gateway) }
                     Button("How Topspot works") { showIntro = true }
                 }
@@ -63,6 +61,7 @@ struct GatewayView: View {
                             LabeledContent("Bluetooth control", value: bluetoothText)
                             LabeledContent("Data link", value: gateway.activeTransport.map(GatewayActivity.title) ?? "None")
                             LabeledContent("Cellular", value: gateway.cellularAvailable ? "Available" : "Unavailable")
+                            returnNotice
                             Text("This iPhone does not verify Mac system routing or end-to-end Internet access.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
@@ -74,8 +73,12 @@ struct GatewayView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { requestedSession = nil } } }
             }
         }
-        .sheet(isPresented: $showPocketWarning) {
-            PocketModeWarning(onContinue: { showPocketWarning = false; pocketMode = true },
+        .sheet(isPresented: $showPocketWarning, onDismiss: {
+            // Wait until the warning has actually dismissed before presenting the cover.
+            pocketMode = pocketRequested && gateway.running && scenePhase == .active
+            pocketRequested = false
+        }) {
+            PocketModeWarning(onContinue: { pocketRequested = true; showPocketWarning = false },
                               onCancel: { showPocketWarning = false })
         }
         .fullScreenCover(isPresented: $pocketMode) {
@@ -87,11 +90,20 @@ struct GatewayView: View {
         }
         // P2.5: battery and heat readings only redraw this screen while it can be seen.
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { pocketRequested = false }
             if phase == .active { conditions.start() } else if phase == .background { conditions.stop() }
         }
     }
 
     // MARK: Sections
+
+    @ViewBuilder
+    private var returnNotice: some View {
+        if gateway.awaitingTrafficAfterReturn {
+            Text("No traffic seen since returning. If sharing has stalled, reconnect on the Mac.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
 
     private var statusSection: some View {
         Section {
@@ -104,6 +116,8 @@ struct GatewayView: View {
                 LabeledContent("Internet access", value: "Not verified by this iPhone")
             }
             if gateway.running {
+                returnNotice
+                Button("Pocket Mode…") { showPocketWarning = true }
                 Button("Stop gateway…", role: .destructive) { confirmStop = true }
                     .confirmationDialog("Disconnect every Mac and end this session?", isPresented: $confirmStop, titleVisibility: .visible) {
                         Button("Stop gateway", role: .destructive) { gateway.stop() }
@@ -114,7 +128,7 @@ struct GatewayView: View {
             }
         } footer: {
             if gateway.running {
-                Text("Stop disconnects every Mac and ends the Live Activity.")
+                Text("Switching apps or locking may pause sharing. Keep Topspot open or use Pocket Mode to stay awake and unlocked.")
             }
         }
     }

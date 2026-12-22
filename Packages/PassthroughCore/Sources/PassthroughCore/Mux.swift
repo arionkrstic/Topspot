@@ -327,8 +327,13 @@ public final class Mux: @unchecked Sendable {
             if let onOpen { onOpen(port, stream) } else { stream.cancel() }
         case .data, .fin, .reset, .window:
             guard let stream = streams[frame.stream] else {
-                // Late frames for a stream we already dropped.
-                if frame.kind != .reset { write(MuxFrame(.reset, stream: frame.stream)) }
+                // Modified for Topspot: a final WINDOW can cross our FIN after
+                // both halves close. Answering credit with RESET aborts the peer
+                // while it is still draining accepted bytes. Unknown DATA/FIN
+                // still get RESET; credit alone cannot open or revive a stream.
+                if frame.kind == .data || frame.kind == .fin {
+                    write(MuxFrame(.reset, stream: frame.stream))
+                }
                 return
             }
             stream.peerSawOpen = true

@@ -93,14 +93,24 @@ enum NativeRouteInventory {
         guard getifaddrs(&list) == 0, let first = list else { throw CoexistenceIssue.inventory }
         defer { freeifaddrs(first) }
         var types: [String: CoexistenceNetwork.Kind] = [:]
+        var packets: [String: CoexistenceNetwork.Packets] = [:]
         for node in sequence(first: first, next: { $0.pointee.ifa_next }) {
             guard let name = node.pointee.ifa_name else { continue }
             let flags = Int32(bitPattern: node.pointee.ifa_flags)
+            // Darwin getifaddrs exposes if_data only for the link-layer row.
+            if flags & Int32(IFF_POINTOPOINT) != 0, node.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_LINK),
+               let raw = node.pointee.ifa_data {
+                let data = raw.assumingMemoryBound(to: if_data.self).pointee
+                let index = if_nametoindex(name)
+                if index != 0 {
+                    packets[String(cString: name)] = .init(index: index, sent: data.ifi_opackets, received: data.ifi_ipackets)
+                }
+            }
             types[String(cString: name)] = flags & Int32(IFF_LOOPBACK) != 0 ? .loopback :
                 flags & Int32(IFF_POINTOPOINT) != 0 ? .pointToPoint : .ordinary
         }
         let v4 = try routes(run(.v4, until: deadline), v6: false), v6 = try routes(run(.v6, until: deadline), v6: true)
-        return .init(interfaces: types, routes: v4 + v6, resolvers: try resolvers(run(.dns, until: deadline)))
+        return .init(interfaces: types, routes: v4 + v6, resolvers: try resolvers(run(.dns, until: deadline)), packets: packets)
     }
     enum Query { case v4, v6, dns }
     // No shell, destinations, interface names, or caller-controlled arguments.

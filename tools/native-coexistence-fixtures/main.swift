@@ -461,4 +461,63 @@ refuses("opted-in rejects missing split DNS route", .privateDNS) {
         net(base4.replacingOccurrences(of: "100.64/10          link#9             UCS                 private9", with: "")),
         useCloudflareIPv6: true)
 }
+// A VPN can keep every advertised route while a more specific row wins.
+func shadowResolver(_ network: N, via iface: String, scoped: Bool = false) -> N {
+    var changed = network
+    changed.interfaces["other"] = .pointToPoint
+    changed.routes.append(.init(prefix: CIDR("100.100.100.100")!, gateway: "link#19",
+                                iface: iface, scoped: scoped, unusable: false, ephemeral: false))
+    return changed
+}
+refuses("split resolver cannot move to LAN behind an intact VPN prefix", .privateDNS) {
+    try p.validateAfterActivation(shadowResolver(active, via: "wiredA"), interface: "virtual30")
+}
+refuses("do not publish or probe a VPN resolver via another tunnel at startup", .privateDNS) {
+    _ = try NativeRouteCoexistence(shadowResolver(vpn, via: "other"))
+}
+let vpnActive = installed(vpn, v)
+refuses("a second tunnel cannot take the VPN default resolver", .privateDNS) {
+    try v.validateAfterActivation(shadowResolver(vpnActive, via: "other"), interface: "virtual30")
+}
+try p.validateAfterActivation(shadowResolver(active, via: "private9"), interface: "virtual30")
+try p.validateAfterActivation(shadowResolver(active, via: "wiredA", scoped: true), interface: "virtual30")
+try v.validateAfterActivation(vpnActive, interface: "virtual30")
+check("same-link host route, unrelated scoped row and recovery remain valid", true)
+// Replay a single VPN on an IPv4-only underlay. No endpoint or live probe.
+var before = b
+before.routes.removeAll { $0.prefix == CIDR("::/0") && !$0.scoped }
+let replay = try NativeRouteCoexistence(before)
+var during = installed(before, replay)
+for i in during.routes.indices where during.routes[i].prefix == CIDR("0.0.0.0/0") {
+    during.routes[i].scoped = true
+}
+during.resolvers[0].iface = "virtual30"
+var watch = VPNPathObservation(replay, now: start)
+func observe(_ seconds: Int, sent: UInt32, received: UInt32, index: UInt32 = 9) throws -> String? {
+    during.packets["private9"] = .init(index: index, sent: sent, received: received)
+    try replay.validateAfterActivation(during, interface: "virtual30")
+    return watch.sample(during, own: "virtual30", now: start.advanced(by: .seconds(seconds)),
+                        primary: { $0 ? "unrelated-secret" : "virtual30" })
+}
+check("only sanitized election and packet classes leave the observer",
+      try observe(0, sent: 1, received: 1) == "vpn-packets=unknown original-default4=scoped-only primary4=relay primary6=other dns-binding=relay")
+check("no heartbeat log flood", try observe(15, sent: 2, received: 2) == nil)
+check("early traffic in both directions", try observe(30, sent: 2, received: 2)?.contains("packets=both") == true)
+check("unchanged election with only outbound VPN traffic remains observable, not a forced disconnect",
+      try observe(210, sent: 20, received: 2)?.contains("packets=out-only") == true)
+check("traffic resumes", try observe(240, sent: 22, received: 6)?.contains("packets=both") == true)
+check("interface reuse is not traffic", try observe(270, sent: 30, received: 9, index: 10)?.contains("packets=unknown") == true)
+check("counter reset is not traffic", try observe(300, sent: 0, received: 0, index: 10)?.contains("packets=unknown") == true)
+for second in stride(from: 330, through: 450, by: 30) { _ = try observe(second, sent: 0, received: 0) }
+check("observation count is bounded", try observe(480, sent: 1, received: 1) == nil)
+var inactive = VPNPathObservation(try NativeRouteCoexistence(onlyBLE), now: start)
+check("no unrelated primary reads for a relay-only baseline",
+      inactive.sample(during, own: "virtual30", now: start, primary: { _ in fatalError() }) == nil)
+var multiple = before
+multiple.interfaces["other"] = .pointToPoint
+multiple.routes.append(.init(prefix: CIDR("198.51.100.0/24")!, gateway: "link#19", iface: "other",
+                             scoped: false, unusable: false, ephemeral: false))
+var dnsWatch = VPNPathObservation(try NativeRouteCoexistence(multiple), now: start)
+check("the unique VPN carrying protected DNS remains observable alongside unrelated interfaces",
+      dnsWatch.sample(during, own: "virtual30", now: start, primary: { _ in "private9" })?.contains("primary4=vpn") == true)
 print("\(count) assertions passed.")

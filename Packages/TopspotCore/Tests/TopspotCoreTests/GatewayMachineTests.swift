@@ -36,6 +36,88 @@ final class GatewayMachineTests: XCTestCase {
         XCTAssertEqual(gateway.status, .stopped)
     }
 
+    func testTransferFinishRequiresLiveSessionAndOriginalWork() {
+        var gateway = servingPeerWiFi()
+        func eligible(active: Int = 1, new: Int = 0, progress: Bool = true) -> Bool {
+            gateway.canFinishTransfer(openConnections: active, newConnections: new, progressing: progress)
+        }
+        XCTAssertTrue(eligible())
+        XCTAssertFalse(eligible(active: 0))
+        XCTAssertFalse(eligible(progress: false))
+        XCTAssertFalse(eligible(new: 1), "new work alone cannot extend the request")
+        XCTAssertFalse(eligible(active: 2, new: 1), "one idle original plus new traffic is not evidence")
+        XCTAssertFalse(eligible(new: -1))
+        _ = gateway.handle(.cellularChanged(false), now: 3)
+        XCTAssertFalse(eligible())
+        _ = gateway.handle(.cellularChanged(true), now: 4)
+        _ = gateway.handle(.controlLost, now: 5)
+        XCTAssertFalse(eligible())
+        _ = gateway.handle(.userStop, now: 6)
+        XCTAssertFalse(eligible())
+    }
+
+    func testForegroundPreservesLiveLinkAndStopWins() {
+        var gateway = servingPeerWiFi()
+        XCTAssertEqual(gateway.handle(.background, now: 3), [])
+        XCTAssertEqual(gateway.handle(.foreground, now: 40), [])
+        XCTAssertEqual(gateway.status, .serving(mac, .peerWiFi))
+        _ = gateway.handle(.background, now: 41)
+        _ = gateway.handle(.userStop, now: 42)
+        XCTAssertEqual(gateway.handle(.foreground, now: 43), [])
+        XCTAssertEqual(gateway.status, .stopped)
+    }
+
+    func testForegroundRecoversInterruptedLinkWithoutSendingStop() {
+        var gateway = servingPeerWiFi()
+        _ = gateway.handle(.background, now: 3)
+        _ = gateway.handle(.dataLinkClosed(.peerWiFi), now: 4)
+        XCTAssertEqual(gateway.handle(.foreground, now: 8), [.disconnectControl])
+        XCTAssertEqual(gateway.status, .waitingForClient)
+        XCTAssertTrue(gateway.running)
+        XCTAssertNil(gateway.client)
+        XCTAssertEqual(gateway.handle(.dataLinkBound(.peerWiFi), now: 9), [.closeData(.peerWiFi)])
+        _ = gateway.handle(.controlConnected, now: 10)
+        _ = gateway.handle(.clientAuthenticated(mac), now: 11)
+        XCTAssertEqual(gateway.status, .clientConnected(mac))
+    }
+
+    func testForegroundAllowsReplacementButRetiresExpiredAttempt() {
+        var gateway = servingPeerWiFi()
+        _ = gateway.handle(.background, now: 3)
+        _ = gateway.handle(.dataLinkClosed(.peerWiFi), now: 4)
+        _ = gateway.handle(propose(2, .auto, .peerWiFi), now: 5)
+        var late = gateway
+        XCTAssertEqual(gateway.handle(.foreground, now: 24), [])
+        XCTAssertEqual(gateway.armed, .peerWiFi)
+        XCTAssertEqual(late.handle(.foreground, now: 25), [.closeData(.peerWiFi), .disconnectControl])
+        XCTAssertNil(late.nextDeadline)
+    }
+
+    func testForegroundReassertsDiscoveryAndHonorsGrace() {
+        var gateway = servingPeerWiFi()
+        _ = gateway.handle(.background, now: 3)
+        _ = gateway.handle(.controlLost, now: 4)
+        var late = gateway
+        XCTAssertEqual(gateway.handle(.foreground, now: 33), [.startAdvertising])
+        XCTAssertEqual(gateway.status, .controlRecovering(mac))
+        XCTAssertEqual(late.handle(.foreground, now: 34), [.closeData(.peerWiFi), .startAdvertising])
+        XCTAssertEqual(late.status, .waitingForClient)
+    }
+
+    func testForegroundDoesNotResetNewControlOrPairing() {
+        var gateway = servingPeerWiFi()
+        _ = gateway.handle(.background, now: 3)
+        _ = gateway.handle(.dataLinkClosed(.peerWiFi), now: 4)
+        var pairing = gateway
+        _ = pairing.handle(.pairingInProgress(true), now: 5)
+        XCTAssertEqual(pairing.handle(.foreground, now: 6), [])
+        _ = gateway.handle(.controlLost, now: 5)
+        _ = gateway.handle(.controlConnected, now: 6)
+        _ = gateway.handle(.clientAuthenticated(otherMac), now: 7)
+        XCTAssertEqual(gateway.handle(.foreground, now: 8), [])
+        XCTAssertEqual(gateway.status, .clientConnected(otherMac))
+    }
+
     func testNothingIsAnsweredBeforeAuthentication() {
         var gateway = controlUp([mac], [.peerWiFi])
         let effects = gateway.handle(propose(1, .auto, .peerWiFi), now: 0)

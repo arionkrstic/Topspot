@@ -55,6 +55,7 @@ final class RouteTrial: ObservableObject {
 
     private func sync() {
         dispatchPrecondition(condition: .onQueue(.main))
+        if session.phase == .connected && phase != .connected { timeline.record(.routedProbeVerified) }
         phase = session.phase; detail = session.detail
         if session.cleanupUnverified && removal == nil {
             detail += " The helper did not return a complete ownership receipt. Disconnect and remove the helper in Advanced. Recheck the Mac’s network state independently before another attempt; Topspot cannot certify restoration here."
@@ -226,12 +227,14 @@ private final class MacRouteEffects: NativeRouteEffects {
     }
     func verify(interface: String, _ completion: @escaping (Result<Void, NativeProbeFailure>) -> Void) {
         let v = RoutedHTTPS(interface: interface, index: expectedIndex); verification = v
-        v.start { [weak self] result in
-            guard let self, !self.retired else { return }
+        v.start { [weak self, weak v] result in
+            guard let self, let v, !self.retired, self.verification === v else { return }
             self.verification = nil
-            if case .success = result { self.mark(.routedProbeVerified) }
             completion(result)
         }
+    }
+    func cancelVerification() {
+        verification?.cancel(); verification = nil
     }
     func after(_ seconds: Double, _ body: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
@@ -239,7 +242,7 @@ private final class MacRouteEffects: NativeRouteEffects {
         }
     }
     func invalidate() {
-        retired = true; greeting?.cancel(); greeting = nil; verification?.cancel(); verification = nil
+        retired = true; greeting?.cancel(); greeting = nil; cancelVerification()
         MainActor.assumeIsolated {
             if helper.activationServiceID != nil { mark(.restorationRequested) }
             helper.stop()

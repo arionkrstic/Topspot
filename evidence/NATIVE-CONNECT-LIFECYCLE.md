@@ -22,8 +22,10 @@ system routing, external probe, credentials, radio or hardware was used here.
   interface name and index can turn the route indicator green. This is evidence
   for one request, **not** proof of carrier accounting, all traffic or Tailscale.
 - The ownership heartbeat does not depend on the canary sites and has no arbitrary
-  60-second session ceiling. The green status expires after five minutes; the
-  user can recheck without reinstalling routes. A short authenticated handoff
+  60-second session ceiling. The coordinator starts another check 60 seconds
+  after a success, with a 20-second deadline. It clears verified status while
+  checking. Transient failures after success retry after 30 seconds without
+  reinstalling routes. Initial failures and attribution failures request cleanup. A short authenticated handoff
   retains the owned interface but clears Internet proof; a stalled handoff or
   lost relay requests removal. Sleep relinquishes the route. Wake cannot create
   permission or bypass pending cleanup.

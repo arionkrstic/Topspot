@@ -12,7 +12,9 @@
 | Idle latency | 41 ms |
 | Latency during download / upload | 372 / 717 ms |
 
-**What still breaks:** Switching away from the iPhone app interrupted internet access. Tailscale initially worked, then lost peer reachability while public HTTPS still worked. Upload and latency under load need investigation. This is one device result, not a throughput guarantee. [Test details](evidence/FOREGROUND-ROUTING.md) · [Mac checks](docs/NATIVE-MAC-CHECK.md)
+**Limits observed on that build:** Switching away from the iPhone app interrupted internet access. Tailscale initially worked, then lost peer reachability while public HTTPS still worked. Upload and latency under load need investigation. This is one device result, not a throughput guarantee. [Test details](evidence/FOREGROUND-ROUTING.md) · [Mac checks](docs/NATIVE-MAC-CHECK.md)
+
+**What changed since the run:** The Mac checks routed HTTPS every minute after success, shows fewer controls up front and lets you rename paired phones under **Advanced**. The iPhone can request limited time to finish active transfers and recover on return. The Live Activity now visualizes traffic instead of listing details. Two transport bugs were reproduced and fixed in tests. Neither a faster cellular upload nor continuous background or Tailscale operation has been verified. Keep the iPhone app visible for now.
 
 [Execution plan](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Design](docs/DESIGN.md) · [Upstream audit](docs/UPSTREAM.md) · [Test plan](evidence/README.md) · [Board](agents/BOARD.md) · [Map](agents/MAP.md) · [Contributor rules](AGENTS.md)
 
@@ -129,13 +131,15 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 **Do not set a persistent Wi-Fi SOCKS proxy.** Native system routing is the goal of Connect on a supported build. The current sandboxed build remains relay-only because macOS does not allow it to register this unsandboxed helper. It requires an authenticated relay, standard macOS helper approval, owned temporary routes and restoration on Disconnect. The old timed trial is historical; actual routed browsing and rollback must be checked separately. See [routing design and acceptance](docs/ROUTING.md).
 
 - [x] **R1.1 · Foreground IPv4** — Confirm an ordinary HTTPS response, body digest and source address on the direct build’s tunnel.
+- [x] **R1.1 · Regression checks** — Verify automatic routed checks, stale callbacks, protected DNS paths, batching and uploads that outlive a response in controlled tests.
 - [ ] **R1.1** Review helper privileges; exclude discovery and relay traffic. Verify DNS, IPv4, IPv6, QUIC, captive networks, VPN conflicts and fail-closed choice.
 - [ ] **R1.2** Exercise crash, sleep, wake, stale routes and user changes. Restore only owned state. Test separate closed-lid opt-in, warning, battery and thermal release.
 
 ### I1 · Native status surfaces
 
 - [ ] **I1.1** Finish Mac menu, phone dashboard, confirmed pairing, per-mode availability and recovery reasons. Check accessibility and onboarding denials.
-- [ ] **I1.2** Implement throttled ActivityKit and Dynamic Island status with stale and ended states. Stop ends all clients and activity. No destinations on lock screen.
+- [x] **I1.2 · Presentation** — Build the Live Activity and Dynamic Island views with measured traffic, reduced motion and stale states.
+- [ ] **I1.2** Verify the new presentation, stale state, privacy, Stop and foreground recovery on the phone.
 
 ### Q1 · Release validation
 
@@ -153,6 +157,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-21 · R1.1 — Both Apple targets built unsigned. Added automatic Mac checks, local phone names, finite transfer completion, a simpler Live Activity and protected DNS checks. Fixed excess writes and a late reset during upload. [Measured behavior and outstanding checks](evidence/FOREGROUND-ROUTING.md).
 
 - 2026-12-21 · R1.1 — Safari and ordinary IPv4 HTTPS worked on the direct build. Private peer access failed later in the same session. See [measurements](evidence/FOREGROUND-ROUTING.md).
 

@@ -107,7 +107,7 @@ Test-only tool outside the repository: Python `noiseprotocol` 0.3.1 (MIT) genera
 | `Packages/PassthroughCore/Sources/PassthroughCore/Splice.swift` | Treat an unsuccessful final write as a stream error; do not retain the negotiated relay waiting for EOF in the other direction. Successful half-close behavior is unchanged. | 2026-12-20 |
 | `Packages/PassthroughCore/Sources/PassthroughCore/DNSRedirect.swift` | Added `deviceServer(from:)` (the phone's resolver or nil) and `refusal(for:)` (a DNS REFUSED answer). `server(from:)` result unchanged. Marked in the file header. Share single-question and EDNS bounds checks with the new cellular adapter. | 2026-12-19, 2026-12-21 |
 
-- Topspot changes to inherited `Packages/PassthroughCore/Sources/PassthroughCore/Mux.swift`: invalidate queued read callbacks when their transport is detached, and allow opt-in in-memory stream correlation in controlled fixtures. No wire-format or cryptographic changes.
+- Topspot changes to inherited `Packages/PassthroughCore/Sources/PassthroughCore/Mux.swift`: invalidate queued read callbacks when their transport is detached, allow opt-in in-memory stream correlation in controlled fixtures, and ignore late WINDOW credit for removed streams instead of resetting a peer that is still draining an upload. Unknown DATA and FIN still receive RESET. No wire-format or cryptographic changes.
 
 ## R1.1 restore: modified upstream files (2026-12-20)
 

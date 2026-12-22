@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import PassthroughCore
 import TopspotBluetooth
@@ -31,6 +32,23 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     @Published private(set) var pendingRemovals: Set<PeerID> = []
     var availablePhones: [PeerID] { pairedPhones.filter { !pendingRemovals.contains($0) } }
     @Published var selectedPhone: PeerID?
+    @Published private(set) var phoneAliases: [PeerID: String] = [:]
+    var displayedPhone: PeerID? { status == .stopped ? selectedPhone : sessionPhone }
+    var phoneNames: [PeerID: String] { PhoneLabels.names(for: pairedPhones, aliases: phoneAliases) }
+
+    // Pairing conveys a key, not a trusted device name. Keep user labels local,
+    // separate from Keychain authorization, discovery and exported diagnostics.
+    private static func aliasKey(_ phone: PeerID) -> String {
+        let digest = SHA256.hash(data: Data(("topspot.localLabel:" + phone.raw).utf8))
+        return "topspot.phoneAlias." + Data(digest).base64EncodedString()
+    }
+
+    func rename(_ phone: PeerID, to input: String) {
+        guard availablePhones.contains(phone) else { return }
+        let alias = PhoneLabels.clean(input)
+        UserDefaults.standard.set(alias, forKey: Self.aliasKey(phone))
+        phoneAliases[phone] = alias
+    }
     /// The iPhone this session was started with. The picker can change mid-session, so
     /// control and data events use this, never `selectedPhone`.
     private var sessionPhone: PeerID?
@@ -146,6 +164,9 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         let peers = startup.peers
         pairedPhones = Array(peers).sorted { $0.raw < $1.raw }
         selectedPhone = pairedPhones.first
+        for phone in pairedPhones {
+            phoneAliases[phone] = UserDefaults.standard.string(forKey: Self.aliasKey(phone)).flatMap(PhoneLabels.clean)
+        }
         driver = makeDriver(pairedPeers: peers)
         proxy.endpoint.onAvailability = { [weak self] value in
             self?.proxyAvailability = value
@@ -422,6 +443,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         if selectedPhone == phone { selectedPhone = availablePhones.first }
         // Leave its retry row and process-local block intact when persistence fails.
         guard (try? store.revoke(phone)) != nil else { return }
+        UserDefaults.standard.removeObject(forKey: Self.aliasKey(phone))
+        phoneAliases[phone] = nil
         pairedPhones.removeAll { $0 == phone }
         pendingRemovals.remove(phone)
         record(.lifecycle("pairingRevoked"))

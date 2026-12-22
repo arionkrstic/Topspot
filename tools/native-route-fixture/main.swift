@@ -124,8 +124,10 @@ do {
     check(s.phase == .failed && !e.calls.contains("begin"),"lost prepare cannot advance")
 }
 do {
-    let e=Effects(),s=make(e);begin(s,e);e.verified?(.success(()));e.fire(300)
-    check(s.phase == .verifyingRoute && !e.calls.contains("stop"),"expired proof not green, healthy ownership retained")
+    let e=Effects(),s=make(e);begin(s,e);e.verified?(.success(()));e.fire(60)
+    check(s.phase == .verifyingRoute && !e.calls.contains("stop"),"checking again without renewing stale proof")
+    check(e.calls.filter{$0=="verify:utun17"}.count == 2,"scheduled refresh sends a second check")
+    e.verified?(.failure(.transport))
     s.retry();e.verified?(.success(()));check(s.phase == .connected && e.calls.filter{$0=="begin"}.count==1,"user rechecks without route churn")
 }
 do {

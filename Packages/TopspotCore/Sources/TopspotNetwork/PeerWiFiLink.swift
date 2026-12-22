@@ -363,8 +363,9 @@ public final class SecureConnection {
                 do {
                     // Past the deadline, bytes that arrive before the timer runs still fail.
                     let records = try self.session.receive(data, now: self.clock())
-                    // The initiator's key confirmation is written here, ahead of all it sends after `.ready`.
-                    self.flush()
+                    // Handshake output must precede `.ready`. Once ready, reads must not
+                    // break the send-side batch waiting for a write completion.
+                    if !self.announcedReady { self.flush() }
                     guard !self.stopped else { return }
                     if self.session.isEstablished, !self.announcedReady {
                         self.announcedReady = true

@@ -17,7 +17,8 @@ Topspot lets your own Mac use your own iPhone's cellular data. The two devices t
 | What | Where | Details |
 |---|---|---|
 | The device's own key | Keychain, on each device | A private key made on the device. Kept only on this device: not synced through iCloud Keychain and not usable on another device. |
-| Paired devices | Keychain, on each device | The public key of each device you paired with. No device names, no times. The apps label a paired device "Mac" or "iPhone" followed by six characters derived from its key. |
+| Paired devices | Keychain, on each device | Public pairing keys, not the phone’s system name. The Mac displays “iPhone” with a number when needed. |
+| Optional phone labels | Mac app preferences | A name you choose under Advanced → Rename. It stays separate from the pairing key, is not sent to the phone or exported with diagnostics, and can be cleared by saving a blank name. |
 | Failed pairing attempts | Keychain, on each device | On the iPhone: the times of recent failed pairing attempts (at most 32) and when any pairing lockout ends, so that repeated guessing stays slowed down across restarts. The Mac saves an empty record and does not use it. |
 | Settings | iPhone: the app's own storage | Only whether you have seen the welcome screen. The Mac app stores no settings: its data mode returns to Auto and Keep awake to off each time it opens. |
 | Connection timeline | Memory only, on each device | A list of connection events (see "Diagnostics" below), up to 4,096 session entries, plus up to 64 routing milestones on the Mac. It is lost when the app quits and is never written to disk by Topspot. |
@@ -35,7 +36,7 @@ Topspot's links are encrypted and only paired devices can use them, but some rad
 
 ## Your internet traffic
 
-- When you press **Connect** in the native-routing build, Topspot verifies the route with an HTTPS request to Apple’s connectivity page, with example.org as an alternative. Explicitly rechecking can repeat the request. The contacted service can see ordinary HTTPS connection metadata, including a source network address and timing. These requests do not send your diagnostics or your browsing history. A separate local relay handshake does not contact an external site.
+- When you press **Connect** in the native-routing build, Topspot verifies the route with an HTTPS request to Apple’s connectivity page, with example.org as an alternative. While routed, Topspot schedules another check 60 seconds after a successful check. A temporary DNS, network or timeout failure on a previously verified route schedules a retry after 30 seconds. An explicit retry or a path change can also trigger a check. Disconnect cancels pending checks. The contacted service can see ordinary HTTPS connection metadata, including a source network address and timing. These requests do not send your diagnostics or your browsing history. A separate local relay handshake does not contact an external site.
 
 - The native routing helper uses a local relay on the Mac at 127.0.0.1, port 17890. It accepts connections only from the Mac itself. Any app or user account on the Mac can use it while Topspot is connected.
 - The traffic travels to the iPhone over an encrypted link that only your paired devices can open. The iPhone then opens the connection your app asked for, over cellular only (never over Wi-Fi), and it refuses private and local network addresses.
@@ -45,6 +46,8 @@ Topspot's links are encrypted and only paired devices can use them, but some rad
 - Sites reached through the phone see the cellular connection’s public network address. Your carrier carries the traffic as it carries the iPhone's own.
 
 In a native-routing build, choosing **Connect** requests changes to the Mac’s routing and DNS through a signed helper. macOS may require approval in System Settings. **Disconnect** requests restoration of the settings Topspot owns. If restoration has not been independently confirmed, the menu says so. Do not enable a persistent Wi-Fi proxy for Topspot.
+
+The Mac helper may log a short series of local VPN observations while routing. The entries describe packet direction, interface roles, default route availability and DNS binding. They omit names, addresses, packet contents and exact counts. They do not test a specific private peer.
 
 ## Diagnostics you choose to share
 
