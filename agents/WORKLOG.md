@@ -1451,3 +1451,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Swift was not on the initial PATH. Re-ran relay-display and VPN-link tests with Swift 6.4.3 on Linux; both passed. Seven relay source checks, seven progress guards and 197 coexistence assertions passed. The staged patch matched the saved review snapshot before this log update.
 - Blockers: Independent findings, Apple compilation and hardware validation are outstanding.
 - Next: Verify the published review head, collect each review with file and line evidence and reproduce actionable defects in isolation. Keep experimental link creation disabled and leave installed builds unchanged.
+
+## 2026-12-22 · R1.1 · Dot integration · dot/topspot-r11-fixes-adcc5b1 · active
+- Work: Claim six offline reliability lanes and shared integration records, preserving the base and main.
+- Evidence: Confirmed base adcc5b1 and tracked TrafficPiP blob ada8cce against the pinned source.
+- Blockers: No Apple SDK or physical testing authorized in this round.
+- Next: Run baseline regression cases, isolate focused fixes and integrate portable evidence.

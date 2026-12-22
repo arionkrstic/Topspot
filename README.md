@@ -159,6 +159,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-22 · R1.1 — Started separate offline follow-up for build isolation, monitor lifecycle and helper cleanup.
+
 - 2026-12-22 · R1.1 — Prepared the background and VPN changes for six independent reviews. Portable display, link lifecycle and coexistence checks passed again. Device gates remain open.
 
 - 2026-12-21 · R1.1 — Added a direct-only traffic PiP prototype, background byte observations and passive VPN diagnostics. 197 synthetic and loopback coexistence checks passed. Interface creation stays out of normal builds. [Results and limits](evidence/RELAY-DISPLAY.md).
