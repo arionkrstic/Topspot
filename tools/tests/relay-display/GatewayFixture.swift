@@ -7,33 +7,64 @@ final class UIApplication {
     static let shared = UIApplication()
     enum State { case active, background }
     var applicationState = State.active, isProtectedDataAvailable = true
-    var issued = 0, ended: [Int] = [], deny = false
+    var issued = 0, ended: [Int] = [], deny = false, expireDuringBegin = false
     var callbacks: [() -> Void] = []
     func beginBackgroundTask(withName: String, expirationHandler: @escaping () -> Void) -> Int {
         if deny { return .invalid }
-        issued += 1; callbacks.append(expirationHandler); return issued
+        issued += 1; callbacks.append(expirationHandler)
+        if expireDuringBegin { expirationHandler() }
+        return issued
     }
     func endBackgroundTask(_ id: Int) { ended.append(id) }
 }
 final class Monitor { var showingVideo = true }
 struct Reading { var rx: Int64 = 0, tx: Int64 = 0, active = 1, totalConnections = 1 }
-final class Counter { var value = Reading(); func snapshot() -> Reading { value } }
-struct Socks { var counter = Counter() }
+final class Counter { var value = Reading(); func snapshot() -> Reading { value }; func reset() { value = Reading() } }
+struct Socks { var counter = Counter(); func start() throws {}; func stop() {} }
+struct GatewayTraffic {}
+struct PublishedTraffic { func set(_ value: GatewayTraffic) {} }
+struct Activity { func start() {}; func end() {} }
+enum TraceEvent { case recovery(Int) }
 struct Meter {
     var last = Reading(), downRate = 0, upRate = 0
+    mutating func reset() { self = Meter() }
     mutating func record(_ value: Reading) { last = value }
 }
+enum TransportKind: CaseIterable { case bluetooth, peerWiFi, usb }
+final class Channel { var isEstablished = true }
 final class Machine {
-    enum Event { case background, foreground }
+    var active: TransportKind?, client: Int?
+    enum Event { case background, foreground, usbAttachment(Bool), userStart, userStop }
+    var onPost: ((Event) -> Void)?
     var events: [Event] = []
-    func post(_ event: Event) { events.append(event) }
+    func post(_ event: Event) { events.append(event); onPost?(event) }
     func canFinishTransfer(openConnections: Int, newConnections: Int, progressing: Bool) -> Bool {
         openConnections > 0 && newConnections == 0 && progressing
     }
 }
 final class Controller {
     let socks = Socks(), driver = Machine(), gateway = Machine(), trafficMonitor: Monitor? = Monitor()
-    var running = true, activeTransport: Int? = 1, awaitingTrafficAfterReturn = false
+    var running = true, activeClient: Int?, activeTransport: TransportKind?, awaitingTrafficAfterReturn = false
+    var liveConnectionID: UUID?, connectionAtDeparture: UUID?, transferProgress = RelayProgressWindow()
+    var streams: [TransportKind:Int] = [:], bleData: Channel? = Channel()
+    let traffic = PublishedTraffic(), activity = Activity()
+    static let recovery = 0
+    var identity: Int? = 1, secure: Int?, bluetoothCentral: UUID?, quarantined = false
+    func record(_ event: TraceEvent) {}
+    func stopSampling() {}; func startSampling() {}; func endMux() {}; func beginControlSession() {}
+    func close(_ path: TransportKind) { streams[path] = nil }
+    init() {
+        driver.onPost = { [weak self] event in
+            if case .userStop = event { self?.transition(peer: nil, path: nil) }
+        }
+        transition(peer: 1, path: .peerWiFi)
+    }
+    func transition(peer: Int?, path: TransportKind?, established: Bool = true) {
+        gateway.client = peer; gateway.active = path
+        streams = path.map { [$0: 1] } ?? [:]; bleData?.isEstablished = established
+        // PUBLISH CONNECTION
+    }
+    func refreshPublished() { activeClient = gateway.client; activeTransport = gateway.active }
     var meter = Meter(), backgrounded = false, backgroundTraffic: BackgroundTraffic?
     var lastBackgroundTraffic: BackgroundTraffic.Summary?
     private var finishing: TransferFinish?
@@ -71,6 +102,7 @@ final class Controller {
         app.deny = true; app.applicationState = .background; c.value.tx += 1; controller.enteredBackground()
         app.applicationState = .active; c.value.rx += 100; controller.returnedToForeground()
         precondition(controller.lastBackgroundTraffic?.readings == 0 && app.ended == [1,2])
+        Lane4Diagnostics.run()
         print("PASS production gateway transitions: duplicate, denied, expired, stale expiration, new stream, early foreground callback")
     }
 }

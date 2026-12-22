@@ -12,18 +12,29 @@ struct GatewayView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("topspot.introSeen") private var introSeen = false
     @State private var showIntro = false
-    @State private var showPocketWarning = false
-    @State private var pocketRequested = false
-    @State private var pocketMode = false
+    @State private var pocket = PocketConsent()
     #if TOPSPOT_TRAFFIC_PIP
     @StateObject private var monitor = TrafficPiP()
-    private func cancelPocketHandoff() {
+    @State private var monitorConnectionID: UUID?
+
+    private func stopMonitor() {
+        monitorConnectionID = nil
         _ = monitor.consumeRestore(active: false, running: false)
+        monitor.stop()
     }
+
+    private func startMonitor(for origin: UUID?) {
+        guard !monitor.open, let origin, origin == gateway.pocketConnection else { return }
+        monitor.start(gateway)
+        monitorConnectionID = monitor.open ? origin : nil
+    }
+
     private func restorePocket() {
-        if monitor.consumeRestore(active: scenePhase == .active, running: gateway.running) {
-            showPocketWarning = true
-        }
+        let origin = monitorConnectionID
+        let sameConnection = origin != nil && origin == gateway.pocketConnection
+        guard monitor.consumeRestore(active: scenePhase == .active, running: sameConnection) else { return }
+        monitorConnectionID = nil
+        pocket.request(origin: origin, live: gateway.pocketConnection, foreground: scenePhase == .active)
     }
     #endif
     private struct SessionRequest: Identifiable { let id: UUID }
@@ -63,12 +74,13 @@ struct GatewayView: View {
         .onChange(of: monitor.open) { _, open in if !open { restorePocket() } }
         .onChange(of: monitor.restore) { _, restore in if restore { restorePocket() } }
         .onChange(of: scenePhase) { _, phase in if phase == .active { restorePocket() } }
-        .onChange(of: gateway.running) { _, running in
-            if !running { monitor.stop(); restorePocket(); pocketMode = false; showPocketWarning = false }
-        }
-        .onChange(of: gateway.activeTransport) { _, link in if link == nil { monitor.stop(); cancelPocketHandoff() } }
-        .onChange(of: gateway.activeClient) { _, _ in monitor.stop(); cancelPocketHandoff() }
         #endif
+        .onChange(of: gateway.pocketConnection) { _, live in
+            pocket.invalidate(live: live, foreground: scenePhase == .active)
+            #if TOPSPOT_TRAFFIC_PIP
+            if let origin = monitorConnectionID, origin != live { stopMonitor() }
+            #endif
+        }
         .onOpenURL { url in
             guard let id = GatewaySessionLink.id(url) else { return }
             requestedSession = SessionRequest(id: id)
@@ -94,16 +106,10 @@ struct GatewayView: View {
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { requestedSession = nil } } }
             }
         }
-        .sheet(isPresented: $showPocketWarning, onDismiss: {
-            // Wait until the warning has actually dismissed before presenting the cover.
-            pocketMode = pocketRequested && gateway.running && scenePhase == .active
-            pocketRequested = false
-        }) {
-            PocketModeWarning(onContinue: { pocketRequested = true; showPocketWarning = false },
-                              onCancel: { showPocketWarning = false })
-        }
-        .fullScreenCover(isPresented: $pocketMode) {
-            PocketModeView { pocketMode = false }
+        // Keep warning and dimmed display inside one ticketed presentation. No
+        // dismissal callback can grant consent or reopen a cover after cancellation.
+        .fullScreenCover(item: pocketPresentation) { request in
+            PocketPresentationView(request: request, pocket: $pocket, gateway: gateway)
         }
         .onAppear {
             conditions.start()
@@ -111,7 +117,7 @@ struct GatewayView: View {
         }
         // P2.5: battery and heat readings only redraw this screen while it can be seen.
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { pocketRequested = false }
+            pocket.invalidate(live: gateway.pocketConnection, foreground: phase == .active)
             if phase == .active { conditions.start() } else if phase == .background { conditions.stop() }
         }
     }
@@ -137,24 +143,27 @@ struct GatewayView: View {
                 LabeledContent("Internet access", value: "Not verified by this iPhone")
             }
             if gateway.running {
+                let origin = gateway.pocketConnection // Capture the connection represented by these buttons.
                 returnNotice
                 #if TOPSPOT_TRAFFIC_PIP
                 if monitor.open {
                     TrafficPreview(player: monitor).aspectRatio(640.0 / 288, contentMode: .fit)
                         .accessibilityLabel("Live traffic, download above upload, in megabits per second")
-                    Button("Close PiP") { monitor.stop() }
-                } else if gateway.activeTransport != nil {
-                    Button { monitor.start(gateway) } label: { Label("Traffic PiP", systemImage: "pip.enter") }
+                    Button("Close PiP") { stopMonitor() }
+                } else if origin != nil {
+                    Button { startMonitor(for: origin) } label: { Label("Traffic PiP", systemImage: "pip.enter") }
                     Text("Expand for Pocket Mode. Locking may pause sharing.").font(.caption).foregroundStyle(.secondary)
                 }
                 if let message = monitor.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
                 #endif
                 Button("Pocket Mode…") {
+                    guard let origin, origin == gateway.pocketConnection else { return }
                     #if TOPSPOT_TRAFFIC_PIP
-                    monitor.stop()
+                    stopMonitor()
                     #endif
-                    showPocketWarning = true
+                    pocket.request(origin: origin, live: gateway.pocketConnection, foreground: scenePhase == .active)
                 }
+                .disabled(origin == nil)
                 Button("Stop gateway…", role: .destructive) { confirmStop = true }
                     .confirmationDialog("Disconnect every Mac and end this session?", isPresented: $confirmStop, titleVisibility: .visible) {
                         Button("Stop gateway", role: .destructive) { gateway.stop() }
@@ -253,6 +262,13 @@ struct GatewayView: View {
 
     // MARK: Wording
 
+    private var pocketPresentation: Binding<PocketConsent.Request?> {
+        let presented = pocket.ticket
+        return Binding(get: { pocket.ticket }, set: { value in
+            if value == nil, let presented { pocket.cancel(presented) }
+        })
+    }
+
     private var removalPresented: Binding<Bool> {
         Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })
     }
@@ -298,6 +314,31 @@ struct GatewayView: View {
 
     static func bytes(_ count: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+    }
+}
+
+private extension GatewayController {
+    var pocketConnection: UUID? { running ? liveConnectionID : nil }
+}
+
+private struct PocketPresentationView: View {
+    let request: PocketConsent.Request
+    @Binding var pocket: PocketConsent
+    @ObservedObject var gateway: GatewayController
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var permitsDisplay: Bool {
+        pocket.permitsDisplay(request, live: gateway.pocketConnection, foreground: scenePhase == .active)
+    }
+
+    var body: some View {
+        if permitsDisplay {
+            PocketModeView(isCurrent: { permitsDisplay }, onExit: { pocket.cancel(request) })
+        } else if pocket.isCurrent(request, live: gateway.pocketConnection, foreground: scenePhase == .active) {
+            PocketModeWarning(
+                onContinue: { pocket.confirm(request, live: gateway.pocketConnection, foreground: scenePhase == .active) },
+                onCancel: { pocket.cancel(request) })
+        }
     }
 }
 

@@ -5,5 +5,5 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 src=Topspot/RoutingHelper/VPNLinkLease.swift
 swiftc "$src" tools/tests/vpn-link/main.swift -o "$t/ownership"
 "$t/ownership"
-swiftc -parse-as-library "$src" tools/tests/vpn-link/pipe.swift -o "$t/pipe"
+swiftc -D TOPSPOT_VPN_LINK_FIXTURE -parse-as-library "$src" tools/tests/vpn-link/pipe.swift -o "$t/pipe"
 "$t/pipe"

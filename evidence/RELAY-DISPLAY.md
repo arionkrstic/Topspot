@@ -38,3 +38,39 @@ The existing bounded observation now records whether up, ordinary interfaces hav
 4. Observe protected DNS and peer traffic past five minutes, both by name and numeric address. Correlate with ordinary address availability, original default, VPN packet direction and resolver binding. Stop on loss of protections; verify ordinary Wi-Fi, DNS, private access and route cleanup after Disconnect. Never replace private DNS with a public fallback.
 
 Rollback: disable the monitor by using the prior direct source, not by editing device settings. No newer installation is implied by this record.
+
+## R1.1 follow-up · 2026-12-22 · offline integration
+
+Base: `adcc5b1`. The Standard and Direct projects now have different phone metadata outputs. Standard stays Bluetooth-peripheral-only; Direct alone contains the opt-in video monitor's audio mode. The unsigned Apple smoke checks both generation orders, processed metadata, target membership and experimental-flag exclusion. A Linux fixture reproduced the shared-output bug; 22 build-tooling cases pass after the split. XcodeGen and the Apple SDK were unavailable on this runner.
+
+- **PiP:** Fixed stop during a pending start, callbacks from retired players, stale sample bars and prior audio-configuration restoration. The extracted adapter reproduces the pending-stop failure on the base. It exercises the same lifecycle functions against inert AVKit, UIKit and audio interfaces. No audio is rendered by the monitor. Real music coexistence, system notifications and PiP window behavior are still unverified.
+- **Pocket Mode:** The warning and display share one presentation ticket bound to the current connection. Replacement, loss, cancellation and leaving the foreground invalidate it. The base's deferred sheet dismissal could enter Pocket Mode after a live connection was replaced; the controlled candidate rejects that transition and stale callbacks.
+- **Background diagnostics:** Retire previous observations and grants at the correct connection boundary. Require monotonic, recent progress in both counters (neither may reset) to attribute moving bytes. The extracted production adapter reproduced four failures on the base and passes the new lifecycle, grant and counter fixtures.
+- **Experimental helper:** Refuse ambiguous ownership before changing or destroying a link. Require the tagged interface instance and expected overlay, leave late cleanup observable after a timeout, and use bounded output and owned-child reaping for helper commands. The base reproduced erroneous cleanup of an unexpected first observation and loss of a later clean child exit. The new suite covers 25 simulated lifecycles, parser guards, four fixed-command cases, refusal of ignored or auto-reaped child exits, and real unprivileged pipe behavior including abrupt Linux parent exit. Darwin interface checks and mutations are not atomic; ambiguous partial creation or forced death can still leave state. Neither profile enables the experiment.
+- **Independent regression:** Cover audio rollback after activation denial, later owner changes, delayed notification delivery, combined monitor/background timelines and both products' resolved compiler settings. The base retained modified categories after failed activation and accepted the experimental define in 16 resolved-settings cases. The candidate rejects all 16 and passes four clean controls.
+
+Portable entry points (Swift 6.2.4 on Linux):
+
+```sh
+python3 tools/test_apple_smoke.py
+bash tools/tests/relay-display/test.sh
+python3 tools/tests/relay-display/lane2/test.py
+python3 tools/tests/topspot-ios/pocket-confirmation/test.py
+python3 -B tools/tests/r11-monitor-regressions/test.py -v
+python3 tools/tests/test-relay-monitor.py
+bash tools/tests/vpn-link/test.sh
+python3 tools/test-native-coexistence.py
+python3 tools/tests/test_overnight_l5_routing_gates.py
+python3 tools/tests/topspot-ios/gateway-mux/test.py
+python3 tools/tests/topspot-ios/gateway-handoff/test.py
+bash tools/tests/topspot-ios/gateway-lifecycle/test.sh
+bash tools/tests/topspot-ios/activity/test.sh
+swift test --package-path Packages/TopspotCore
+python3 agents/test_progress.py
+```
+
+Swift 6.2.4 could not type-check the original chained DNS packet expression. An equivalent sequence of typed byte appends keeps the query wire bytes unchanged and allows the existing exact-byte and loopback tests to run.
+
+Integrated Linux result: 815 package tests and 197 coexistence assertions passed, plus all 14 portable entry points above other than the separately counted package command (including the four existing gateway/handoff/activity entries). Two existing Swift 5 concurrency warnings in the inherited mux remain.
+
+Next: run `python3 tools/apple-smoke.py --device-sdk` on a macOS runner with Xcode and XcodeGen. Then, separately approved, check actual PiP, music, brightness, background relay and restoration. Use the preceding branch commits or base `adcc5b1` for source rollback. Do not enable the experimental helper based on fixtures.

@@ -1463,3 +1463,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Shared output reproduced on adcc5b1. On Linux, 22 build-tooling checks and seven progress guards passed; the Swift 6.2.4 compiler builds the isolated fixtures.
 - Blockers: Actual XcodeGen generation, Apple SDK compilation and device checks remain unsupported on this runner.
 - Next: Integrate PiP, Pocket Mode, diagnostics, helper ownership and independent tests. Revert this commit to undo the plist split.
+
+## 2026-12-22 · R1.1 · Dot integration · dot/topspot-r11-fixes-adcc5b1 · done
+- Work: Integrated isolated lifecycle and diagnostics lanes, guarded experimental lease ownership, and added independent audio, counter and resolved-build fixtures. Kept the experiment off. Split the DNS fixture packet construction into typed appends to unblock the Swift 6.2.4 checker without changing bytes.
+- Evidence: On Linux, 815 package tests, 197 coexistence assertions, the selected phone and helper regressions, 22 build-tooling checks and seven progress fixtures passed. The Swift parser accepted both phone flags and the Darwin-conditional helper. See evidence/RELAY-DISPLAY.md.
+- Blockers: Apple SDK compile and signed/runtime behavior not verified. Darwin name-based checks and mutation are not atomic; keep the lease disabled. No device, music, background transfer or real routing acceptance.
+- Next: Run python3 tools/apple-smoke.py --device-sdk on a macOS runner. Request approval before physical checks. Revert these branch-only commits to undo the candidate; main and the review pin were not targeted.

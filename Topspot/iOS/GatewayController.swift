@@ -53,6 +53,8 @@ final class GatewayController: ObservableObject {
     @Published private(set) var controlConnected = false
     @Published private(set) var activeClient: PeerID?
     @Published private(set) var activeTransport: TransportKind?
+    /// Process-local UI generation only. Never derived from or exported with a peer identifier.
+    @Published private(set) var liveConnectionID: UUID?
     @Published private(set) var awaitingTrafficAfterReturn = false
     /// P2.5: observed only by the screen's traffic rows, so a sample never re-renders the rest
     /// of the screen, and published only when a figure changed.
@@ -124,8 +126,14 @@ final class GatewayController: ObservableObject {
     private var trace = TraceRecorder(origin: ProcessInfo.processInfo.systemUptime)
     private var lifecycle: LifecycleTracer?
     private var backgrounded = false
+    private var connectionAtDeparture: UUID?
+    private var transferProgress = RelayProgressWindow()
     #if TOPSPOT_TRAFFIC_PIP
     weak var trafficMonitor: TrafficPiP?
+    func trafficMovieTotals() -> (down: Int64, up: Int64) {
+        let value = socks.counter.snapshot()
+        return (down: value.rx, up: value.tx)
+    }
     private var backgroundTraffic: BackgroundTraffic?
     @Published private(set) var lastBackgroundTraffic: BackgroundTraffic.Summary?
     #endif
@@ -210,24 +218,33 @@ final class GatewayController: ObservableObject {
     func enteredBackground() {
         guard !backgrounded else { return }
         backgrounded = true
+        // A departure without a live relay is still a new visit, not the previous trial.
+        connectionAtDeparture = nil
+        #if TOPSPOT_TRAFFIC_PIP
+        backgroundTraffic = nil
+        lastBackgroundTraffic = nil
+        #endif
         guard running else { return }
         driver.post(.background)
+        guard let liveConnectionID else { return }
+        connectionAtDeparture = liveConnectionID
         let snapshot = socks.counter.snapshot()
+        let instant = ContinuousClock.now
         #if TOPSPOT_TRAFFIC_PIP
-        if activeTransport != nil {
-            backgroundTraffic = BackgroundTraffic(at: .now, rx: snapshot.rx, tx: snapshot.tx)
-        }
+        backgroundTraffic = BackgroundTraffic(at: instant, rx: snapshot.rx, tx: snapshot.tx)
         #endif
-        let moving = snapshot.rx > meter.last.rx || snapshot.tx > meter.last.tx
-            || meter.downRate > 0 || meter.upRate > 0
+        let moving = transferProgress.moving(at: instant, rx: snapshot.rx, tx: snapshot.tx)
         guard gateway.canFinishTransfer(openConnections: snapshot.active, newConnections: 0, progressing: moving) else { return }
         let request = TransferFinish(connections: snapshot.totalConnections)
+        finishing = request
         request.id = UIApplication.shared.beginBackgroundTask(withName: "Finish relay transfer") { [weak self] in
             // End this exact token even if the owner disappeared or another task began.
             if self?.finishing === request { self?.finishing = nil }
             request.end()
         }
-        if request.id != .invalid { finishing = request }
+        // Expiration/retirement can win even if UIKit has not returned its token yet.
+        if finishing !== request { request.end() }
+        else if request.id == .invalid { finishing = nil }
     }
 
     // Like the rest of the adapter, driver effects and samples run on the main queue.
@@ -240,8 +257,10 @@ final class GatewayController: ObservableObject {
     func returnedToForeground() {
         guard backgrounded else { return }
         backgrounded = false
+        let departure = connectionAtDeparture
+        connectionAtDeparture = nil
         #if TOPSPOT_TRAFFIC_PIP
-        if let run = backgroundTraffic { lastBackgroundTraffic = run.finish(at: .now) }
+        lastBackgroundTraffic = backgroundTraffic?.finish(at: .now)
         backgroundTraffic = nil
         #endif
         endTransferFinish()
@@ -249,7 +268,31 @@ final class GatewayController: ObservableObject {
         driver.post(.foreground)
         sample()
         // A retained socket is not proof of progress. Idle alone is not failure either.
-        awaitingTrafficAfterReturn = activeTransport != nil
+        awaitingTrafficAfterReturn = departure != nil && departure == liveConnectionID
+    }
+
+    /// Run after effect cleanup and before publishing the new client. Healthy
+    /// same-client handoffs retain their identity; an actual gap, including a
+    /// same-kind BLE re-arm awaiting its handshake, retires the old generation.
+    private func syncLiveConnection() {
+        let hasBoundPath = gateway.active.map { kind in
+            streams[kind] != nil && (kind != .bluetooth || bleData?.isEstablished == true)
+        } ?? false
+        let live = running && gateway.client != nil && hasBoundPath
+        guard live != (liveConnectionID != nil) || (live && activeClient != gateway.client) else { return }
+        connectionAtDeparture = nil
+        endTransferFinish()
+        #if TOPSPOT_TRAFFIC_PIP
+        backgroundTraffic = nil
+        if lastBackgroundTraffic != nil { lastBackgroundTraffic = nil }
+        #endif
+        assignIfChanged(\.awaitingTrafficAfterReturn, false)
+        transferProgress = RelayProgressWindow()
+        if live {
+            let snapshot = socks.counter.snapshot()
+            _ = transferProgress.record(at: .now, rx: snapshot.rx, tx: snapshot.tx)
+        }
+        liveConnectionID = live ? UUID() : nil
     }
 
     // MARK: User actions
@@ -280,8 +323,9 @@ final class GatewayController: ObservableObject {
     func stop() {
         guard running else { return }
         endTransferFinish()
+        connectionAtDeparture = nil
         #if TOPSPOT_TRAFFIC_PIP
-        backgroundTraffic = nil
+        lastBackgroundTraffic = nil; backgroundTraffic = nil
         #endif
         driver.post(.userStop)
         running = false
@@ -660,6 +704,7 @@ final class GatewayController: ObservableObject {
         // A mux carries one client's streams; any change of client, or the end of the
         // session, ends it so no later peer can resume them.
         if muxOwner != nil, gateway.client != muxOwner { endMux() }
+        syncLiveConnection()
         refreshPublished()
         if !controlConnected || activeTransport == nil || !cellularAvailable { endTransferFinish() }
         followClient()
@@ -737,11 +782,11 @@ final class GatewayController: ObservableObject {
             }
         }
         #endif
-        let progressing = snapshot.rx > meter.last.rx || snapshot.tx > meter.last.tx
+        let progressing = liveConnectionID != nil && transferProgress.record(at: .now, rx: snapshot.rx, tx: snapshot.tx)
         if progressing { assignIfChanged(\.awaitingTrafficAfterReturn, false) }
         if let finishing, !gateway.canFinishTransfer(
             openConnections: snapshot.active,
-            newConnections: snapshot.totalConnections - finishing.connectionsAtEntry,
+            newConnections: snapshot.totalConnections == finishing.connectionsAtEntry ? 0 : 1,
             progressing: progressing
         ) { endTransferFinish() }
         meter.record(snapshot)

@@ -17,9 +17,11 @@ enum PassthroughRouteEngineAdapter {
     private static var vpnLink: VPNLinkLease?
     private static var attemptedLink = false
     private static func supportVPN(_ plan: NativeRouteCoexistence, _ current: CoexistenceNetwork, own: String?) {
-        guard !attemptedLink, plan.needsVPNLink(in: current, excluding: own) else { return }
+        guard !attemptedLink, plan.needsVPNLink(in: current, excluding: own),
+              let overlay = NativeRouteCoexistence.overlayForLink(in: current, excluding: own),
+              let index = current.packets[overlay.iface]?.index else { return }
         attemptedLink = true
-        vpnLink = try? VPNLinkLease.start()
+        vpnLink = try? VPNLinkLease.start(overlay: overlay, index: index)
         let outcome = vpnLink?.alive == true ? "ready" : "unavailable"
         Logger(subsystem: "Topspot.routing", category: "coexistence").notice("overlay visibility link: \(outcome, privacy: .public)")
     }
@@ -114,8 +116,12 @@ enum PassthroughRouteEngineAdapter {
         #if TOPSPOT_EXPERIMENTAL_VPN_LINK
         if vpnLink?.stop() == false {
             Logger(subsystem: "Topspot.routing", category: "coexistence").error("overlay visibility cleanup unconfirmed")
+            // Keep an uncertain owner: a later stop can observe its exit; no
+            // second experimental child may be started over an unknown one.
+            attemptedLink = true
+        } else {
+            vpnLink = nil; attemptedLink = false
         }
-        vpnLink = nil; attemptedLink = false
         #endif
         store = nil
         active?.stop()

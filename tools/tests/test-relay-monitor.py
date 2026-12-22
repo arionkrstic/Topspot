@@ -26,7 +26,7 @@ class Relay(unittest.TestCase):
             self.assertNotIn(flag, (root/spec).read_text())
         for file, token in [('main.swift', 'VPNLinkLease.flag'),
                             ('VPNLinkLease.swift', 'final class VPNLinkLease'),
-                            ('PassthroughRouteEngineAdapter.swift','VPNLinkLease.start()')]:
+                            ('PassthroughRouteEngineAdapter.swift','VPNLinkLease.start(overlay: overlay, index: index)')]:
             code = (root/'Topspot/RoutingHelper'/file).read_text().split(token)[0]
             self.assertIn(flag, code.split('#if')[-1].splitlines()[0], file)
             self.assertNotIn('#endif',code.split('#if')[-1],file)
@@ -49,7 +49,10 @@ class Relay(unittest.TestCase):
         stop = code.split('func stop()',1)[1].split('private func releaseAudio()',1)[0]
         self.assertLess(stop.index('releaseAudio()'), stop.index('player.stopPictureInPicture()'))
         self.assertIn('self.pip === player', stop)
-        self.assertIn('gateway.activeClient', (ios/'GatewayView.swift').read_text().split('monitor.open)',1)[1].split('.onOpenURL',1)[0])
+        view = (ios/'GatewayView.swift').read_text()
+        turnover = view.split('.onChange(of: gateway.pocketConnection)', 1)[1].split('.onOpenURL', 1)[0]
+        self.assertIn('origin != live { stopMonitor() }', turnover)
+        self.assertIn('running ? liveConnectionID : nil', view)
         self.assertIn('audio.category == .playback',code)
     def test_vpn_wiring(self):
         code = (root/'Topspot/RoutingHelper/PassthroughRouteEngineAdapter.swift').read_text()

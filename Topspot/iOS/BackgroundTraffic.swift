@@ -1,3 +1,34 @@
+// Per-live-connection evidence of byte progress. A reset in either direction,
+// a long callback gap or a retired connection invalidates the comparison. Never
+// infer current work from a cached display rate.
+struct RelayProgressWindow {
+    static let maximumGap: Duration = .seconds(5)
+    static func advanced(rx: Int64, tx: Int64, fromRX: Int64, fromTX: Int64) -> Bool {
+        rx >= fromRX && tx >= fromTX && (rx > fromRX || tx > fromTX)
+    }
+
+    private var last: (at: ContinuousClock.Instant, rx: Int64, tx: Int64)?
+    private var changeSince: ContinuousClock.Instant?
+
+    mutating func record(at: ContinuousClock.Instant, rx: Int64, tx: Int64) -> Bool {
+        if let last, at < last.at { return false }
+        defer { last = (at, rx, tx) }
+        let moved = last.map {
+            $0.at.duration(to: at) <= Self.maximumGap &&
+                Self.advanced(rx: rx, tx: tx, fromRX: $0.rx, fromTX: $0.tx)
+        } ?? false
+        changeSince = moved ? last?.at : nil
+        return moved
+    }
+
+    func moving(at: ContinuousClock.Instant, rx: Int64, tx: Int64) -> Bool {
+        guard let last, at >= last.at, last.at.duration(to: at) <= Self.maximumGap,
+              rx >= last.rx, tx >= last.tx else { return false }
+        return rx > last.rx || tx > last.tx ||
+            (changeSince.map { $0.duration(to: at) <= Self.maximumGap } ?? false)
+    }
+}
+
 // In-memory observations only. A callback gap isn't proof of suspension, nor is
 // a protected-data transition an exact timestamp for the screen locking.
 struct BackgroundTraffic {
@@ -28,8 +59,8 @@ struct BackgroundTraffic {
         summary.longestGap = max(summary.longestGap, gap.components.seconds)
         // The attended sampler runs every 1–4 seconds. Never attribute a burst
         // after a long gap, a counter reset or a foreground catch-up to PiP.
-        guard gap <= .seconds(5), rx >= previousRX, tx >= previousTX,
-              rx > previousRX || tx > previousTX else { return }
+        guard gap <= RelayProgressWindow.maximumGap,
+              RelayProgressWindow.advanced(rx: rx, tx: tx, fromRX: previousRX, fromTX: previousTX) else { return }
         summary.progress += 1
         if previousVideo && videoOnly { summary.videoProgress += 1 }
         if previousUnavailable && !protectedData && !finishing { summary.protectedProgress += 1 }

@@ -159,6 +159,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-22 · R1.1 — Hardened PiP, Pocket Mode, background diagnostics and experimental lease cleanup; portable checks passed. [Evidence and remaining Apple checks](evidence/RELAY-DISPLAY.md#r11-follow-up--2026-12-22--offline-integration).
+
 - 2026-12-22 · R1.1 — Isolated Standard and Direct phone plist output; portable build contracts pass.
 
 - 2026-12-22 · R1.1 — Started separate offline follow-up for build isolation, monitor lifecycle and helper cleanup.

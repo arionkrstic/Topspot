@@ -8,6 +8,7 @@ import UIKit
 ///
 /// Status: not yet compiled on an Apple SDK; no energy measurement yet.
 struct PocketModeView: View {
+    let isCurrent: () -> Bool
     let onExit: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var session = PocketModeSession()
@@ -51,6 +52,8 @@ struct PocketModeView: View {
     }
 
     private func enter() {
+        // Presentation and appearance are separate callbacks. Recheck consent on entry.
+        guard isCurrent() else { exit(); return }
         let current = PocketModeSession.Display(brightness: Double(UIScreen.main.brightness),
                                                 idleTimerDisabled: UIApplication.shared.isIdleTimerDisabled)
         switch session.enter(under: conditions, display: current) {

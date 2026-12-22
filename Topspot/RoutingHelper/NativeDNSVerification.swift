@@ -13,7 +13,13 @@ enum NativeDNSVerification {
         [UInt8(id >> 8), UInt8(truncatingIfNeeded: id), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 1]
     }
     static func addressQuery(id: UInt16) -> [UInt8] {
-        Array(query(id: id).prefix(12)) + [7] + Array("example".utf8) + [3] + Array("org".utf8) + [0,0,1,0,1]
+        var packet = Array(query(id: id).prefix(12))
+        packet.append(7)
+        packet.append(contentsOf: "example".utf8)
+        packet.append(3)
+        packet.append(contentsOf: "org".utf8)
+        packet.append(contentsOf: [0, 0, 1, 0, 1])
+        return packet
     }
 
     static func answersAddress(_ b: [UInt8], id: UInt16) -> Bool {
