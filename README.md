@@ -4,7 +4,15 @@
 
 [Current work](agents/BOARD.md) · [Engineering log](agents/WORKLOG.md) · [Mandatory recording rules](AGENTS.md)
 
-**Peer Wi-Fi carried DNS and HTTPS on a real Mac and iPhone. System-wide routing is still unverified.** The normal signed iPhone app and a routing-disabled Mac test client passed 48 checks across three connections, including a page load after 45 seconds idle. Only test requests used the relay. The Mac stayed connected to Wi-Fi; these runs do not establish operation without an access point or independently verify carrier egress. Use the current revision’s [native Mac checks](docs/NATIVE-MAC-CHECK.md) and do not infer a device result from an unsigned build. The [direct-distribution candidate](evidence/PASSTHROUGH-RESTORE-HANDOFF.md) now uses the original Passthrough engine; the standard sandboxed build deliberately stays relay-only. Neither the upstream installer nor a successful build proves system-wide access.
+**The direct Mac build routed ordinary web traffic through an iPhone.** On a real pair, Safari completed a speed test and two independent HTTPS requests returned the expected content from the Topspot tunnel without a proxy. The phone app was in the foreground. The standard sandboxed Mac build is still relay-only.
+
+| One foreground run | Result |
+|---|---:|
+| Download / upload | 265.17 / 4.44 Mbps |
+| Idle latency | 41 ms |
+| Latency during download / upload | 372 / 717 ms |
+
+**What still breaks:** Switching away from the iPhone app interrupted internet access. Tailscale initially worked, then lost peer reachability while public HTTPS still worked. Upload and latency under load need investigation. This is one device result, not a throughput guarantee. [Test details](evidence/FOREGROUND-ROUTING.md) · [Mac checks](docs/NATIVE-MAC-CHECK.md)
 
 [Execution plan](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Design](docs/DESIGN.md) · [Upstream audit](docs/UPSTREAM.md) · [Test plan](evidence/README.md) · [Board](agents/BOARD.md) · [Map](agents/MAP.md) · [Contributor rules](AGENTS.md)
 
@@ -120,6 +128,7 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 **Do not set a persistent Wi-Fi SOCKS proxy.** Native system routing is the goal of Connect on a supported build. The current sandboxed build remains relay-only because macOS does not allow it to register this unsandboxed helper. It requires an authenticated relay, standard macOS helper approval, owned temporary routes and restoration on Disconnect. The old timed trial is historical; actual routed browsing and rollback must be checked separately. See [routing design and acceptance](docs/ROUTING.md).
 
+- [x] **R1.1 · Foreground IPv4** — Confirm an ordinary HTTPS response, body digest and source address on the direct build’s tunnel.
 - [ ] **R1.1** Review helper privileges; exclude discovery and relay traffic. Verify DNS, IPv4, IPv6, QUIC, captive networks, VPN conflicts and fail-closed choice.
 - [ ] **R1.2** Exercise crash, sleep, wake, stale routes and user changes. Restore only owned state. Test separate closed-lid opt-in, warning, battery and thermal release.
 
@@ -144,6 +153,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 - [ ] **X2.2** Benchmark against the same peer Wi-Fi controls. Keep disabled unless it improves a measured limitation.
 
 ## Progress
+
+- 2026-12-21 · R1.1 — Safari and ordinary IPv4 HTTPS worked on the direct build. Private peer access failed later in the same session. See [measurements](evidence/FOREGROUND-ROUTING.md).
 
 - 2026-12-21 · R1.1 — After Start on the phone, three forced peer Wi-Fi sessions passed 16/16, 19/19 and 13/13 checks with clean teardown. Phone DNS, verified HTTPS, IPv4 and IPv6 worked. System routing stayed off.
 

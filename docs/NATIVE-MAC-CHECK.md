@@ -8,7 +8,7 @@ Run `sh tools/tests/topspot-macos/native-menu/test.sh` in the checkout with Swif
 
 ## Current release gate
 
-The **standard sandboxed app** is relay-only. The separate **TopspotDirect** build wires Connect to the original Passthrough engine; no matching signed install, physical connectivity or system restoration has been verified in this run. Do not change the sandboxed profile or the system proxy as a workaround. Start with the [Passthrough restore: build, evidence and next device test](../evidence/PASSTHROUGH-RESTORE-HANDOFF.md); the checks below require separate approval for installation and temporary networking. For today’s relay, use the [foreground W1 procedure](../evidence/W1-first-demo-procedure.md).
+The **standard sandboxed app** is relay-only. The signed **TopspotDirect** app routed ordinary IPv4 HTTPS on a physical pair. [Foreground run and limits](../evidence/FOREGROUND-ROUTING.md). Keep the gateway visible. Do not depend on private VPN access during a test: private reachability failed while public HTTPS kept working. Keep a local way to disconnect. Do not change the system proxy or disable a VPN to make a test pass.
 
 ## Attended check on your own Mac and iPhone
 

@@ -1422,3 +1422,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Teardown: Each peer connection closed at the client’s request after the last check. All three listeners closed, the raw resolver snapshots matched, the Wi-Fi default route and proxy settings were unchanged and the routing helper did not start.
 - Blockers: No independent carrier attribution, phone background test, access-point removal, QUIC or ordinary Mac system routing. The isolated result does not complete either parent gate.
 - Next: Only with approval for live routing, follow docs/NATIVE-MAC-CHECK.md on the signed direct Mac app. Check ordinary DNS and HTTPS without proxy flags, VPN exclusions, then Disconnect and compare network state. Keep the prior signed builds for rollback.
+
+## 2026-12-21 · R1.1 · Routed follow-up · fix/mac-route-election-26713f4 · active
+- Work: Record the physical result and begin separate work on Mac health and phone labels, iOS background transitions, Live Activity visuals, VPN coexistence, upload and loaded latency.
+- Evidence: Local monitor: two matching HTTP 200 responses using the new tunnel source. Private name still resolved when ping failed. Later baseline and direct HTTPS restored. Seven membership and 18 system-probe fixtures passed.
+- Blockers: Foreground only. VPN continuity failed and no controlled before/after performance comparison yet.
+- Next: Test failure and recovery with isolated fixtures, then build both Apple targets. Retain the prior signed builds for rollback.

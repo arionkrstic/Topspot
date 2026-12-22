@@ -1,5 +1,7 @@
 # Topspot · work board · 2026-12-21
 
+- `R1.1 | Routed follow-up | fix/mac-route-election-26713f4 | Mac menu and health, gateway lifecycle, widget, coexistence and transport performance | active: ordinary IPv4 HTTPS verified twice. Reproduce private peer loss and test each change before hardware claims.`
+
 - `W1.2 | Trace integration | fix/mac-route-election-26713f4 | Phone peer labels and recorder regression | done: 70689c4 passed the export test and all 809 portable tests. No filter change.`
 
 - `R1.1 | DNS integration | fix/mac-route-election-26713f4 | Direct Mac setting, versioned start and resolver checks | done: signed and installed 70689c4, launch and unchanged networking verified. VPN default still takes precedence.`
