@@ -32,8 +32,10 @@ TARGETS = {
 }
 NOTICES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md",
            "Config/Notices/SwiftCrypto-NOTICE.txt", "Config/Notices/SwiftASN1-NOTICE.txt")
+PHONE_PLISTS = {"Topspot": "Topspot/iOS/Info.plist",
+               "TopspotDirect": "Config/TopspotPhoneDirect-Info.plist"}
 METADATA = (
-    "Topspot/macOS/Info.plist", "Topspot/iOS/Info.plist", "Topspot/Widgets/Info.plist",
+    "Topspot/macOS/Info.plist", *PHONE_PLISTS.values(), "Topspot/Widgets/Info.plist",
     "Topspot/macOS/TopspotMac.entitlements",
 )
 
@@ -58,6 +60,75 @@ def plist(path):
 def canonical(path):
     # Preserve plist value types (Python's == alone would equate True with 1).
     return plistlib.dumps(plist(path), sort_keys=True)
+
+
+SWIFT_SETTING_KEYS = ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS",
+                      "SWIFT_FLAGS", "SWIFT_DRIVER_SWIFT_FRONTEND_EXEC")
+
+
+def check_no_experimental_link(settings, label):
+    for key, value in settings.items():
+        if key.partition("[")[0] in SWIFT_SETTING_KEYS:
+            check("TOPSPOT_EXPERIMENTAL_VPN_LINK" not in str(value),
+                  label + ": experimental VPN link flag set in " + key)
+
+
+def phone_membership(objects, profile):
+    """Inspect generated project objects, not text matches in the unmerged YAML."""
+    targets = {obj["name"]: obj for obj in objects.values() if obj.get("isa") == "PBXNativeTarget"}
+    for obj in objects.values():
+        if obj.get("isa") == "XCBuildConfiguration":
+            check_no_experimental_link(obj["buildSettings"], profile)
+    phone = targets["TopspotPhone"]
+    path = PHONE_PLISTS[profile]
+    configs = objects[phone["buildConfigurationList"]]["buildConfigurations"]
+    check(bool(configs), profile + ": missing phone configurations")
+    for config in configs:
+        settings = objects[config]["buildSettings"]
+        check(settings.get("INFOPLIST_FILE") == path, profile + ": wrong phone metadata input")
+        flags = settings.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "")
+        flags = flags.split() if isinstance(flags, str) else flags
+        check(("TOPSPOT_TRAFFIC_PIP" in flags) == (profile == "TopspotDirect"),
+              profile + ": wrong phone PiP compiler condition")
+
+    def members(target, phase_type):
+        paths = []
+        for phase_id in target["buildPhases"]:
+            phase = objects[phase_id]
+            if phase["isa"] == phase_type:
+                for file_id in phase["files"]:
+                    ref = objects[objects[file_id]["fileRef"]]
+                    paths.append(ref.get("path") or ref["name"])
+        return sorted(paths)
+
+    sources = members(phone, "PBXSourcesBuildPhase")
+    resources = members(phone, "PBXResourcesBuildPhase")
+    # Both projects compile the same source list. Only Direct enables its #if.
+    for target_name, target in targets.items():
+        has_monitor = any(Path(p).name == "TrafficPiP.swift" for p in members(target, "PBXSourcesBuildPhase"))
+        check(has_monitor == (target_name == "TopspotPhone"), profile + ": wrong PiP target membership")
+    metadata_names = {Path(p).name for p in PHONE_PLISTS.values()}
+    check(not any(Path(p).name in metadata_names for p in resources),
+          profile + ": raw phone metadata in Copy Bundle Resources")
+    return sources, resources
+
+
+def generate_profiles(source):
+    """Scratch only. Verify both existing project/input pairs after each generation."""
+    generated = set()
+    for current in ("Topspot", "TopspotDirect", "Topspot"):
+        subprocess.run(["xcodegen", "generate", "--spec", current + ".yml"], check=True, cwd=source)
+        generated.add(current)
+        memberships = []
+        for profile in sorted(generated):
+            modes = ["bluetooth-peripheral"] + (["audio"] if profile == "TopspotDirect" else [])
+            check(plist(source / PHONE_PLISTS[profile]).get("UIBackgroundModes") == modes,
+                  profile + ": generated phone background modes changed")
+            project = source / (profile + ".xcodeproj") / "project.pbxproj"
+            data = subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", str(project)])
+            memberships.append(phone_membership(plistlib.loads(data)["objects"], profile))
+        check(all(m == memberships[0] for m in memberships),
+              "Direct and Standard phone source/resource membership differs")
 
 
 def check_bundle(bundle, source, platform):
@@ -233,10 +304,10 @@ def check_routing_settings(raw, target, *, native=False):
     except (ValueError, KeyError, TypeError) as exc:
         raise CheckFailed(target + ": invalid resolved build settings") from exc
     settings = matches[0]
+    check_no_experimental_link(settings, target)
     condition = "TOPSPOT_NATIVE_ROUTING"
     resolved = str(settings.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "")).split()
-    for key in ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", "OTHER_SWIFT_FLAGS",
-                "SWIFT_FLAGS", "SWIFT_DRIVER_SWIFT_FRONTEND_EXEC"):
+    for key in SWIFT_SETTING_KEYS:
         value = str(settings.get(key, ""))
         check("TOPSPOT_ROUTING_TRIAL" not in value, target + ": routing trial flag set in resolved " + key)
         if key != "SWIFT_ACTIVE_COMPILATION_CONDITIONS":
@@ -323,7 +394,7 @@ def main():
     args = parser.parse_args()
     check(sys.platform == "darwin", "requires macOS with Xcode and an iOS Simulator SDK")
     check_build_environment()
-    for name in ("git", "tar", "xcodegen", "xcodebuild", "xcrun"):
+    for name in ("git", "tar", "plutil", "xcodegen", "xcodebuild", "xcrun"):
         check(shutil.which(name), "missing required tool: " + name)
     def git(*args):
         return subprocess.check_output(["git", "-C", str(ROOT), *args]).decode().strip()
@@ -345,7 +416,7 @@ def main():
         subprocess.run(["tar", "-xf", str(archive), "-C", str(source)], check=True)
         archive.unlink()
         before = {p: canonical(source / p) for p in METADATA}
-        subprocess.run(["xcodegen", "generate", "--spec", "Topspot.yml"], check=True, cwd=source)
+        generate_profiles(source)
         drift = [p for p in METADATA if canonical(source / p) != before[p]]
         if drift:
             print("Generated metadata differs semantically: " + ", ".join(drift),

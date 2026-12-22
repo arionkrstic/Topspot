@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-22
 
-- `R1.1 | Dot integration | dot/topspot-r11-fixes-adcc5b1 | iOS lifecycle and specs, RoutingHelper ownership, portable regressions | active: base adcc5b1 verified; next run regression fixtures, integrate six isolated lanes and check the progress guard; no Apple SDK or physical trial in this round.`
+- `R1.1 | Dot integration | dot/topspot-r11-fixes-adcc5b1 | iOS lifecycle and specs, RoutingHelper ownership, portable regressions | active: base adcc5b1 verified; build profiles now have separate plist outputs and 22 portable build checks pass. Next: integrate lifecycle and helper lanes. No Apple SDK or physical trial in this round.`
 
 - `R1.1 | integration | fix/mac-route-election-26713f4 | Topspot/iOS, RoutingHelper, specs and tests | active: Freeze the candidate over 9796b84 for six read-only reviews. Portable checks passed; check reviewer access and collect findings before any device experiment.`
 

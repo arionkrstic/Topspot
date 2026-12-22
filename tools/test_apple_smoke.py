@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -98,6 +99,81 @@ class Fixtures(unittest.TestCase):
                 add_fixture(app, self.source.parent)
             apps[platform] = app
         return apps
+
+    def test_phone_profile_outputs_match_each_spec_without_aliasing(self):
+        # Read the two shipping phone targets, not identically named schemes or other targets.
+        records = {}
+        for name in ("Topspot", "TopspotDirect"):
+            spec = (smoke.ROOT / (name + ".yml")).read_text().split("  TopspotPhone:\n", 1)[1]
+            target = re.split(r"^  [^ #]", spec, maxsplit=1, flags=re.M)[0]
+            target = re.sub(r"^\s*#[^\n]*\n", "", target, flags=re.M)
+            path = re.search(r"^    info:\n      path: (.+)$", target, re.M)[1]
+            modes = re.search(r"^        UIBackgroundModes(?::REPLACE)?: \[(.+)\]$", target, re.M)[1]
+            records[name] = (smoke.ROOT / path, [m.strip() for m in modes.split(",")])
+        self.assertNotEqual(records["Topspot"][0].resolve(), records["TopspotDirect"][0].resolve(),
+                            "second generator overwrites the first project's phone metadata")
+        common = []
+        for name, (path, modes) in records.items():
+            info = smoke.plist(path)
+            self.assertEqual(info.pop("UIBackgroundModes"), modes)
+            self.assertEqual(modes, ["bluetooth-peripheral"] + (["audio"] if name == "TopspotDirect" else []))
+            common.append(info)
+        self.assertEqual(*common, "the Direct overlay must inherit the rest of the phone metadata")
+
+    def test_generated_phone_target_contract(self):
+        for profile, path in smoke.PHONE_PLISTS.items():
+            with self.subTest(profile=profile):
+                objects = {
+                    "phone": {"isa": "PBXNativeTarget", "name": "TopspotPhone",
+                              "buildConfigurationList": "configs", "buildPhases": ["sources", "resources"]},
+                    "widget": {"isa": "PBXNativeTarget", "name": "TopspotWidgets", "buildPhases": []},
+                    "configs": {"buildConfigurations": ["debug"]},
+                    "debug": {"isa": "XCBuildConfiguration", "buildSettings": {"INFOPLIST_FILE": path,
+                              "SWIFT_ACTIVE_COMPILATION_CONDITIONS": ("$(inherited) TOPSPOT_TRAFFIC_PIP"
+                                                                      if profile == "TopspotDirect" else "")}},
+                    "sources": {"isa": "PBXSourcesBuildPhase", "files": ["monitor"]},
+                    "resources": {"isa": "PBXResourcesBuildPhase", "files": []},
+                    "monitor": {"fileRef": "monitorRef"}, "monitorRef": {"path": "TrafficPiP.swift"},
+                    "raw": {"fileRef": "rawRef"}, "rawRef": {"path": "Info.plist"},
+                }
+                self.assertEqual(smoke.phone_membership(objects, profile), (["TrafficPiP.swift"], []))
+                for obj, key, bad_value, error in [
+                        ("debug", "buildSettings", {"INFOPLIST_FILE": "wrong"}, "metadata input"),
+                        ("debug", "buildSettings", {"INFOPLIST_FILE": path, "SWIFT_ACTIVE_COMPILATION_CONDITIONS":
+                            "" if profile == "TopspotDirect" else "TOPSPOT_TRAFFIC_PIP"}, "compiler condition"),
+                        ("debug", "buildSettings", {"OTHER_SWIFT_FLAGS[sdk=macosx*]":
+                              ["-D", "TOPSPOT_EXPERIMENTAL_VPN_LINK"]}, "experimental VPN link"),
+                        ("sources", "files", [], "target membership"),
+                        ("widget", "buildPhases", ["sources"], "target membership"),
+                        ("resources", "files", ["raw"], "Copy Bundle Resources")]:
+                    with self.subTest(obj=obj, key=key), patch.dict(objects[obj], {key: bad_value}):
+                        with self.assertRaisesRegex(smoke.CheckFailed, error):
+                            smoke.phone_membership(objects, profile)
+
+    def test_generation_rechecks_the_previous_project_in_either_order(self):
+        # Simulate only generator side effects, not a native XcodeGen run.
+        for overwrite in (None, ("TopspotDirect", 1), ("Topspot", 2)):
+            with self.subTest(overwrite=overwrite):
+                calls = []
+                source = self.source.parent
+                def generate(cmd, *, check, cwd):
+                    current = Path(cmd[-1]).stem
+                    self.assertEqual(cwd, source)
+                    calls.append(current)
+                    modes = ["bluetooth-peripheral"] + (["audio"] if current == "TopspotDirect" else [])
+                    write(source / smoke.PHONE_PLISTS[current], {"UIBackgroundModes": modes})
+                    if overwrite == (current, calls.count(current)):
+                        other = next(p for p in smoke.PHONE_PLISTS if p != current)
+                        write(source / smoke.PHONE_PLISTS[other], {"UIBackgroundModes": modes})
+                with patch.object(smoke.subprocess, "run", side_effect=generate), \
+                        patch.object(smoke.subprocess, "check_output", return_value=plistlib.dumps({"objects": {}})), \
+                        patch.object(smoke, "phone_membership", return_value=([], [])):
+                    if overwrite:
+                        with self.assertRaisesRegex(smoke.CheckFailed, "background modes changed"):
+                            smoke.generate_profiles(source)
+                    else:
+                        smoke.generate_profiles(source)
+                        self.assertEqual(calls, ["Topspot", "TopspotDirect", "Topspot"])
 
     def test_products_and_cross_format_plists(self):
         for platform, app in self.products().items():

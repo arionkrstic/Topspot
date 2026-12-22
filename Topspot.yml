@@ -187,6 +187,8 @@ targets:
     deploymentTarget: "17.5"
     sources:
       - path: Topspot/iOS
+        # This is Standard's processed metadata, not a Direct app resource.
+        excludes: [Info.plist]
       # Preserve Passthrough's original, unmodified legal files in the app.
       # THIRD_PARTY_NOTICES.md inventories the inherited repository, not the linked product graph.
       - path: LICENSE

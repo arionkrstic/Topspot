@@ -1457,3 +1457,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Confirmed base adcc5b1 and tracked TrafficPiP blob ada8cce against the pinned source.
 - Blockers: No Apple SDK or physical testing authorized in this round.
 - Next: Run baseline regression cases, isolate focused fixes and integrate portable evidence.
+
+## 2026-12-22 · R1.1 · Dot integration · dot/topspot-r11-fixes-adcc5b1 · active
+- Work: Integrate separate phone metadata paths and build membership checks, preserving each profile’s intended modes.
+- Evidence: Shared output reproduced on adcc5b1. On Linux, 22 build-tooling checks and seven progress guards passed; the Swift 6.2.4 compiler builds the isolated fixtures.
+- Blockers: Actual XcodeGen generation, Apple SDK compilation and device checks remain unsupported on this runner.
+- Next: Integrate PiP, Pocket Mode, diagnostics, helper ownership and independent tests. Revert this commit to undo the plist split.
