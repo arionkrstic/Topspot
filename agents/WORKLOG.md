@@ -1505,3 +1505,27 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Swift 6.2.4 on Linux: 817 package tests, 21 other portable entry points (including 197 coexistence assertions), and syntax parses of four Apple profile configurations passed.
 - Blockers: Apple SDK builds, rendering and physical checks remain unverified.
 - Next: Complete focused fail-first regressions, inspect integrated ownership and pass the frozen source to independent review.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-refine-592b5ca · active
+- Work: Integrate disjoint changes to pairing presentation, rate continuity, stale cable watcher events, Auto delay provenance and actual project selection for unsigned builds.
+- Evidence: Inert before/after fixtures reproduced expired/answered prompts, suspension/reset rates, direct PiP retirement, stale USB callbacks and old-delay promotions; separate profile fixtures verified the new build command matrix.
+- Blockers: Independent review and full integrated checks pending; no Apple SDK on this executor.
+- Next: Review frozen sources, fix blockers with original owners, and publish only verified changes to this branch.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-refine-592b5ca · active
+- Work: Correct iPhone pairing instructions for a Mac that already has a paired phone; show the Advanced path as well as the first-use action.
+- Evidence: Independent review traced the real action labels on a fresh and already paired Mac. The first integrated tree passed 818 package tests, 22 other portable checks and five Apple-target syntax parses.
+- Blockers: Final recheck pending; no Apple SDK compile or rendering.
+- Next: Rerun exact portable gates, independently verify the correction and push only to the refinement branch.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-refine-592b5ca · active
+- Work: Match the relay headline to the usable pairing prompt; suppress obsolete setup hints without removing the relay status or Stop action.
+- Evidence: The prior tree reproduced the contradictory active-invite hint. The correction uses the same explicit invitation expiry schedule for the headline and pairing controls.
+- Blockers: Exact final portable and independent review checks in progress.
+- Next: Verify both prompt fixes on the exact tree, then document and publish the return branch.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-refine-592b5ca · done
+- Work: Recheck both independent pairing findings on corrected sources; finish portable acceptance and document the Apple handoff.
+- Evidence: Exact reviewed code and fixtures passed 818 Swift tests, 22 other portable entry points, 197 coexistence assertions and five Apple-target syntax parses. Independent gateway replay passed after both UI corrections; see evidence/NATIVE-REFINE.md.
+- Blockers: No Apple SDK/type-check, native rendering, signed apps or physical networking verified.
+- Next: Run python3 tools/apple-smoke.py --device-sdk on an isolated Apple runner; seek separate approval for devices and live routing. Pinned source 592b5ca is the rollback.

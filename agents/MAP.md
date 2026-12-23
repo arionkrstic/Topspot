@@ -1,5 +1,7 @@
 # Topspot · project map
 
+Native refinement: `GatewayPairingPhase` and `PairingPresentationClock` keep iPhone pairing guidance current; `RelayRateInterval` serves the phone and PiP; USB watcher generations and shared demand probe activation retire stale observations. [Exact scope and Apple handoff](../evidence/NATIVE-REFINE.md).
+
 Native polish: `GatewayReadout` drives iPhone next steps and `MacMenuProfile` keeps the Mac menu and menu-bar icon consistent by build profile. `GatewayRefreshGate` separates queued observations from display submission. [Evidence and runnable checks](../evidence/NATIVE-POLISH.md).
 
 R1.1 experiments: `TrafficMovie` and `TrafficPiP` present aggregate rates; `BackgroundTraffic` measures sampler gaps. `NativeRouteInventory` collects address-family flags. `VPNLinkLease` is experimental, disabled in normal builds. [Checks and boundaries](../evidence/RELAY-DISPLAY.md).

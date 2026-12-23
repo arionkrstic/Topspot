@@ -10,6 +10,7 @@ enum ActivityUIDismissalPolicy { case immediate }
 struct ActivityContent<State> { let state: State; let staleDate: Date? }
 private var submitted: [GatewayActivityAttributes.ContentState] = []
 private var onCurrent: (() -> Void)?
+private var afterSubmission: (() -> Void)?
 private var lastDisplayed: GatewayActivityAttributes.ContentState?
 private var suspendNextUpdate: (() -> Void)?
 private var continueUpdate: CheckedContinuation<Void, Never>?
@@ -29,6 +30,7 @@ final class Activity<A: ActivityAttributes> {
         }
         lastDisplayed = state
         submitted.append(state)
+        let notified = afterSubmission; afterSubmission = nil; notified?()
         if state.health == "Waiting" { onCurrent?() }
     }
     func end(_ content: ActivityContent<A.ContentState>?, dismissalPolicy: ActivityUIDismissalPolicy) async {
@@ -84,5 +86,26 @@ final class Activity<A: ActivityAttributes> {
         guard !replayed, reads == 1 else { fatalError("Queued update rearmed a consumed ticket") }
         second.end()
         print("Displayed refresh remains usable through a stalled SDK update and queued replacement; no replay.")
+
+        // Feed two genuine intervals separated by an unavailable interval. A
+        // same-generation counter discontinuity must remove the displayed rate
+        // even when the previous number and its refresh ticket are not yet stale.
+        let meter = GatewayActivity()
+        meter.currentSummary = { original }; meter.start()
+        let t = ProcessInfo.processInfo.systemUptime
+        func expect(_ expected: Int64?, after observation: () -> Void) async {
+            await withCheckedContinuation { next in
+                afterSubmission = { next.resume() }
+                observation()
+                meter.update(original)
+            }
+            precondition(lastDisplayed?.rateBytesPerSecond == expected, "SDK rate differs from phone observation")
+        }
+        meter.recordTrafficBaseline(now: t - 3)
+        await expect(32) { meter.observeTraffic(down: 24, up: 8, now: t - 2) }
+        await expect(nil) { meter.recordTrafficBaseline(now: t - 1) }
+        await expect(0) { meter.observeTraffic(down: 0, up: 0, now: t) }
+        meter.end()
+        print("Live Activity cleared a numeric rate at counter discontinuity; the next measured idle interval published zero.")
     }
 }

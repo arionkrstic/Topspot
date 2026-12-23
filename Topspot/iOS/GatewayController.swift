@@ -60,7 +60,7 @@ final class GatewayController: ObservableObject {
     /// of the screen, and published only when a figure changed.
     let traffic = LiveValue(GatewayTraffic())
     @Published private(set) var pairedClients: [PeerID] = []
-    @Published private(set) var pairingCode: String?
+    @Published private(set) var pairingPhase: GatewayPairingPhase = .idle
     @Published private(set) var pairingMessage: String?
     /// True while failed attempts have paused pairing. The screen reads the time left from
     /// `pairingLockoutRemaining(at:)`; this only says to show it.
@@ -103,12 +103,12 @@ final class GatewayController: ObservableObject {
     private var window = PairingWindow()
     private var pairingConsent = GatewayPairingConsent()
     private let activity = GatewayActivity()
-    private var meter = TrafficMeter(windowSize: 2)
     private struct TrafficScope: Equatable {
         let connection: UUID
         let transport: TransportKind
     }
     private var trafficScope: TrafficScope?
+    private var rateInterval = RelayRateInterval()
     private var sampler: Timer?
     private var bleFlowGate = BLEFlowTraceGate.recommended
     private var pairing: (responder: PairingResponder, confirmation: PairingConfirmation?)?
@@ -145,6 +145,7 @@ final class GatewayController: ObservableObject {
     private var finishing: TransferFinish?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var trafficObservationTime: ContinuousClock.Instant { .now }
     /// The current sampler period (P2.2).
     private var samplerInterval: TimeInterval = 1
     /// Wall-clock seconds for the pairing window and its persisted ledger (gap 4): uptime
@@ -288,6 +289,11 @@ final class GatewayController: ObservableObject {
         connectionAtDeparture = nil
         endTransferFinish()
         #if TOPSPOT_TRAFFIC_PIP
+        // A backgrounded view may not redraw or tick again. End the player
+        // while retiring its connection rather than waiting for SwiftUI.
+        if liveConnectionID != nil {
+            MainActor.assumeIsolated { trafficMonitor?.stop() }
+        }
         backgroundTraffic = nil
         if lastBackgroundTraffic != nil { lastBackgroundTraffic = nil }
         #endif
@@ -311,7 +317,7 @@ final class GatewayController: ObservableObject {
         lastBackgroundTraffic = nil; backgroundTraffic = nil
         #endif
         socks.counter.reset()
-        meter.reset()
+        rateInterval = RelayRateInterval()
         traffic.set(GatewayTraffic())
         try? socks.start()
         running = true
@@ -354,6 +360,7 @@ final class GatewayController: ObservableObject {
         refreshPairingLock()
         guard opened else {
             // The pairing screen shows the time left while `pairingLocked` is set.
+            pairingPhase = .idle
             pairingMessage = nil
             return
         }
@@ -363,7 +370,10 @@ final class GatewayController: ObservableObject {
             return
         }
         pairingConsent.openNewWindow()
-        pairingMessage = "On your Mac, choose Pair an iPhone."
+        if let until = window.openUntil {
+            pairingPhase = .discoverable(until: Date(timeIntervalSince1970: until))
+        }
+        pairingMessage = nil
         advertiseWithIdentity()
         // A window that lapses unused while stopped must not leave BLE advertising on: nothing
         // else stops it (an exchange that starts ends through `endPairing`, which does).
@@ -799,7 +809,7 @@ final class GatewayController: ObservableObject {
         }
         guard scope != trafficScope else { return }
         trafficScope = scope
-        meter.reset()
+        rateInterval = RelayRateInterval()
         traffic.update { $0.rates = nil }
         #if TOPSPOT_TRAFFIC_PIP
         MainActor.assumeIsolated { trafficMonitor?.resetTrafficMeasurement() }
@@ -807,6 +817,7 @@ final class GatewayController: ObservableObject {
     }
 
     private func sample() {
+        let sampledAt = trafficObservationTime
         let snapshot = socks.counter.snapshot()
         #if TOPSPOT_TRAFFIC_PIP
         if backgrounded, backgroundTraffic != nil {
@@ -826,17 +837,20 @@ final class GatewayController: ObservableObject {
             newConnections: snapshot.totalConnections == finishing.connectionsAtEntry ? 0 : 1,
             progressing: progressing
         ) { endTransferFinish() }
-        let rates: GatewayTraffic.Rates?
+        var rates = traffic.value.rates
         if trafficScope != nil {
-            let hadBaseline = meter.lastDate != nil
-            meter.record(snapshot)
-            rates = hadBaseline ? .init(down: meter.downRate, up: meter.upRate) : nil
-        } else {
-            rates = nil
-        }
+            switch rateInterval.read(at: sampledAt, down: snapshot.rx, up: snapshot.tx) {
+            case .unchanged: break // A duplicate callback is not a fresh observation.
+            case .unavailable:
+                rates = nil
+                activity.recordTrafficBaseline(now: now)
+            case .measured(let down, let up):
+                rates = .init(down: down, up: up)
+                activity.observeTraffic(down: down, up: up, now: now)
+            }
+        } else { rates = nil }
         traffic.set(GatewayTraffic(rates: rates,
                                    downloaded: snapshot.rx, uploaded: snapshot.tx, openConnections: snapshot.active))
-        if let rates { activity.observeTraffic(down: rates.down, up: rates.up, now: now) }
         // Reports what only the gateway sees (D18): cumulative bytes from the Internet and the
         // queue toward the Mac, read only while BLE carries data (peer Wi-Fi and USB socket
         // buffers are not visible here). The machine reports only to the authenticated client
@@ -1167,6 +1181,8 @@ final class GatewayController: ObservableObject {
                 endPairing("Pairing failed.", failed: true)
             case .ready(let responder, let offer):
                 pairing = (responder, nil)
+                pairingPhase = .exchanging
+                pairingMessage = nil
                 // D1.6: the exchange holds this link, so its authentication deadline is suspended
                 // until the pairing ends; without this the gateway drops the link after 10 s.
                 driver.post(.pairingInProgress(true))
@@ -1183,8 +1199,7 @@ final class GatewayController: ObservableObject {
             pairing = current
             // The confirmation's own deadline runs from here; nothing else calls its tick.
             schedulePairingTimeout()
-            pairingCode = outcome.code
-            pairingMessage = "Check that your Mac shows the same code."
+            pairingPhase = .compare(outcome.code)
         case .confirm(let tag):
             confirm { $0.receivedPeerConfirmation(tag, now: now) }
         case .abort:
@@ -1204,6 +1219,7 @@ final class GatewayController: ObservableObject {
     }
 
     private func pairingStorageUnavailable() {
+        pairingPhase = .idle
         pairingMessage = "Pairing is unavailable: this iPhone could not save its pairing record. Try again."
         if !running { peripheral.stopAdvertising() }
     }
@@ -1233,6 +1249,9 @@ final class GatewayController: ObservableObject {
         let actions = step(&confirmation)
         current.confirmation = confirmation
         pairing = current
+        if case .awaitingPeer = confirmation.state, case .compare(let code) = pairingPhase {
+            pairingPhase = .waitingForMac(code: code)
+        }
         perform(actions)
     }
 
@@ -1270,7 +1289,7 @@ final class GatewayController: ObservableObject {
         pairingConsent.finishAttempt()
         // D1.6: a link still up and unauthenticated gets a full authentication deadline again.
         driver.post(.pairingInProgress(false))
-        pairingCode = nil
+        pairingPhase = .idle
         pairingMessage = message
         refreshPairingLock()
         if !running { peripheral.stopAdvertising() }

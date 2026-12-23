@@ -7,7 +7,6 @@ root = here.parents[2]
 ios = root / 'Topspot/iOS'
 source = (ios/'GatewayController.swift').read_text()
 pip = (ios/'TrafficPiP.swift').read_text()
-stats = (root/'Packages/PassthroughCore/Sources/PassthroughCore/Stats.swift').read_text()
 summary = (root/'Packages/TopspotCore/Sources/TopspotCore/ActivityThrottle.swift').read_text()
 
 def between(text, first, last):
@@ -27,10 +26,9 @@ readout = between(source, '    var readout: GatewayReadout', '    // MARK: Traff
 methods = totals + transitions + actions + settings + sample + readout
 cellular_end = 'self.driver.post(.cellularChanged(available))'
 cellular = source[source.index('                let available = path.status'):source.index(cellular_end) + len(cellular_end)]
-models = (between(stats, 'public struct ThroughputSample', 'public enum ByteFormat')
-          + source[source.index('struct GatewayTraffic:'):]
+models = (source[source.index('struct GatewayTraffic:'):]
           + between(summary, 'public struct GatewaySummary', '/// Decides when to push')
-          + (ios/'GatewayReadout.swift').read_text().removeprefix('import TopspotCore\n'))
+          + (ios/'GatewayReadout.swift').read_text().replace('import TopspotCore\n', ''))
 monitor = between(pip, '    func resetTrafficMeasurement()', '    private func frame(')
 with tempfile.TemporaryDirectory() as work:
     fixture = Path(work)/'Gateway.swift'

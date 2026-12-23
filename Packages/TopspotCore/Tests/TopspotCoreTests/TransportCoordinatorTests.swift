@@ -356,6 +356,41 @@ final class TransportCoordinatorTests: XCTestCase {
         XCTAssertNil(measurement.sample.interactiveLatency)
     }
 
+    func testBLERebindDoesNotPromoteOnDelayFromTheRetiredBLEPath() throws {
+        // The same control link survives a short Wi-Fi handoff and fallback to a new
+        // BLE data path. Answers (and timeout) still measure control, not the new data path.
+        for answerAt: Double? in [2.6, 2.95, nil] {
+            var c = coordinatorOnBluetoothInAuto()
+            _ = c.record(steady(1))
+            let ping = try XCTUnwrap(pingsIn(c.record(steady(2)).effects).first)
+            if answerAt == 2.6 { _ = c.handle(.received(.pong(ping)), now: 2.6) }
+            let up = try XCTUnwrap(proposals(c.observe(DemandSample(
+                time: 2.65, offeredBytesPerSecond: 0, queuedBytes: 100_000))).first)
+            XCTAssertEqual(up.transport, .peerWiFi)
+            _ = c.handle(.received(.modeDecision(ModeDecision(proposalID: up.id, accepted: true))), now: 2.7)
+            _ = c.handle(.dataReady(.peerWiFi), now: 2.75)
+            let down = try XCTUnwrap(proposals(c.handle(.dataFailed(.peerWiFi), now: 2.8)).first)
+            XCTAssertEqual(down.transport, .bluetooth)
+            _ = c.handle(.received(.modeDecision(ModeDecision(proposalID: down.id, accepted: true))), now: 2.85)
+            _ = c.handle(.dataReady(.bluetooth), now: 2.9)
+            if answerAt == 2.95 { _ = c.handle(.received(.pong(ping)), now: 2.95) }
+
+            let step = c.record(steady(answerAt == nil ? 7 : 3))
+            XCTAssertEqual(try XCTUnwrap(c.lastControlRoundTrip), (answerAt ?? 7) - 2, accuracy: 1e-9)
+            XCTAssertNil(try XCTUnwrap(step.measurement).sample.interactiveLatency)
+            XCTAssertEqual(c.lastRecommendation, .stay)
+            XCTAssertTrue(proposals(step.effects).isEmpty)
+
+            // A probe entirely on the new BLE path still promotes on real delay.
+            let freshPing = try XCTUnwrap(pingsIn(step.effects).first
+                                          ?? pingsIn(c.record(steady(7)).effects).first)
+            _ = c.handle(.received(.pong(freshPing)), now: 7.7)
+            let fresh = c.record(steady(8))
+            XCTAssertEqual(try XCTUnwrap(fresh.measurement?.sample.interactiveLatency), 0.7, accuracy: 1e-9)
+            XCTAssertEqual(proposals(fresh.effects).map(\.transport), [.peerWiFi])
+        }
+    }
+
     func testDemandInputCountsOnlyWhileThePeerIsAuthenticated() throws {
         let report = GatewayDemandReport(queuedBytes: 90_000, oldestQueuedAgeMilliseconds: 900,
                                          bytesFromInternet: 1_000, spanMilliseconds: 0)

@@ -42,6 +42,9 @@ private final class Effects: NativeRouteEffects {
     func invalidate() { invalidations += 1 }
 }
 
+private final class Radio { var onAvailability: ((BluetoothAvailability) -> Void)? }
+private final class MenuObserver { var notices = 0; func send() { notices += 1 } }
+
 private final class Client: ControlLinkAdapter, DataPathAdapter, WakeScheduler {
     let phone = PeerID("fixture")
     let effects = Effects()
@@ -62,6 +65,13 @@ private final class Client: ControlLinkAdapter, DataPathAdapter, WakeScheduler {
     func openData(_ kind: TransportKind) {}
     func closeData(_ kind: TransportKind) { dataLinks.removeValue(forKey: kind); detach(kind) }
     func schedule(at time: TimeInterval, _ fire: @escaping () -> Void) {}
+
+    // PRODUCTION PAIRING RADIO GETTER
+    let central = Radio(), objectWillChange = MenuObserver()
+    // Replaced with the shipping subscription by the harness; neither radios nor menus open.
+    func wireRadio() {
+        // PRODUCTION RADIO SUBSCRIPTION
+    }
 
     // PRODUCTION ADAPTER METHODS
 
@@ -142,6 +152,17 @@ private final class Client: ControlLinkAdapter, DataPathAdapter, WakeScheduler {
             check(route.phase == phase && route.detail == originalDetail && c.effects.invalidations == invalidations,
                   "readiness notifications alone preserve the pending helper recovery")
         }
+        let idle = Client()
+        idle.wireRadio()
+        idle.central.onAvailability?(.unknown) // prime the driver's stopped-state observation
+        idle.central.onAvailability?(.unauthorized)
+        check(idle.driver.machine.status == .stopped && idle.pairingBluetooth == .unauthorized
+                && idle.objectWillChange.notices == 1, "first-use Pair controls must observe denied Bluetooth even with unchanged stopped status")
+        idle.central.onAvailability?(.unauthorized)
+        check(idle.objectWillChange.notices == 1, "a duplicate Bluetooth event must not refresh idle Pair controls")
+        idle.central.onAvailability?(.poweredOn)
+        check(idle.driver.machine.status == .stopped && idle.pairingBluetooth == .poweredOn
+                && idle.objectWillChange.notices == 2, "recovery must enable Pair without an unrelated session event")
         checkRecoveryPresentation(check)
         await checkRemovalRace(check)
         if failures > 0 { exit(1) }

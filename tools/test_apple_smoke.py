@@ -296,6 +296,47 @@ class Fixtures(unittest.TestCase):
         for scheme in smoke.TARGETS:
             self.assertFalse((self.work / scheme).exists())
 
+    def test_device_sdk_checks_both_actual_profiles_without_flag_overrides(self):
+        # Command selection is portable to test; it is not an Apple compilation.
+        with patch.object(smoke.subprocess, "run"), patch.object(smoke, "verify_mac_inert") as verify, \
+                patch.object(smoke, "compile_command") as compile, patch.object(smoke, "check_product") as inspect, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(smoke.run_builds(self.work, self.source.parent, include_device_sdk=True), [])
+        matrix = set()
+        derived_paths = set()
+        for compile_call, check_call in zip(compile.call_args_list, inspect.call_args_list):
+            cmd = compile_call.args[0]
+            project = Path(cmd[cmd.index("-project") + 1]).stem
+            dest = cmd[cmd.index("-destination") + 1]
+            derived = Path(cmd[cmd.index("-derivedDataPath") + 1])
+            matrix.add((project, dest))
+            derived_paths.add(derived)
+            self.assertIn(derived, check_call.args[0].parents)
+            self.assertEqual(check_call.kwargs.get("profile"), project)
+            self.assertFalse(any(x.startswith("TOPSPOT_ROUTING_PROFILE=") for x in cmd))
+            self.assertIn("CODE_SIGNING_ALLOWED=NO", cmd)
+            self.assertIn("CODE_SIGNING_REQUIRED=NO", cmd)
+            self.assertNotIn("-allowProvisioningUpdates", cmd)
+            self.assertEqual(cmd[-1], "build")
+        self.assertEqual(matrix, {(p, dest) for p in ("Topspot", "TopspotDirect")
+                                 for dest in ("platform=macOS", "generic/platform=iOS Simulator",
+                                              "generic/platform=iOS")})
+        self.assertEqual(len(derived_paths), 6)
+        self.assertEqual([c.kwargs.get("native", False) for c in verify.call_args_list], [False, True])
+
+    def test_built_phone_background_modes_belong_to_its_selected_profile(self):
+        app = self.products()["iOS"]
+        path = app / "Info.plist"
+        info = smoke.plist(path)
+        for profile, modes in [("Topspot", ["bluetooth-peripheral"]),
+                               ("TopspotDirect", ["bluetooth-peripheral", "audio"])]:
+            with self.subTest(profile=profile):
+                write(path, {**info, "UIBackgroundModes": modes})
+                smoke.check_product(app, self.source, "iOS", profile=profile)
+                other = "Topspot" if profile == "TopspotDirect" else "TopspotDirect"
+                with self.assertRaisesRegex(smoke.CheckFailed, "background declarations"):
+                    smoke.check_product(app, self.source, "iOS", profile=other)
+
     def test_generic_device_sdk_uses_separate_unsigned_product(self):
         with patch.object(smoke.subprocess, "run") as run, \
                 patch.object(smoke, "verify_mac_inert"), \
@@ -310,7 +351,7 @@ class Fixtures(unittest.TestCase):
         self.assertNotIn("-allowProvisioningUpdates", cmd)
         self.assertIn("CODE_SIGNING_REQUIRED=NO", cmd)
         self.assertIn("CODE_SIGNING_ALLOWED=NO", cmd)
-        self.assertEqual(product.call_args_list[-1].kwargs, {"ios_sdk": "iPhoneOS"})
+        self.assertEqual(product.call_args_list[-1].kwargs, {"ios_sdk": "iPhoneOS", "profile": "TopspotDirect"})
         self.assertEqual(product.call_args_list[-1].args[0].parent.name, "Debug-iphoneos")
         self.assertNotEqual(compile.call_args_list[-1].args[0], compile.call_args_list[-2].args[0])
 
@@ -372,8 +413,9 @@ class Fixtures(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(smoke.run_builds(self.work, self.source.parent, native_routing=True), [])
         (mac,), (phone,) = [call.args[:1] for call in compile.call_args_list]
-        self.assertIn("TOPSPOT_ROUTING_PROFILE=TOPSPOT_NATIVE_ROUTING", mac)
-        self.assertNotIn("TOPSPOT_ROUTING_PROFILE=TOPSPOT_NATIVE_ROUTING", phone)
+        for cmd in (mac, phone):
+            self.assertEqual(cmd[cmd.index("-project") + 1], "TopspotDirect.xcodeproj")
+            self.assertNotIn("TOPSPOT_ROUTING_PROFILE=TOPSPOT_NATIVE_ROUTING", cmd)
         self.assertEqual(verify.call_args.kwargs, {"native": True})
 
     def test_diagnostics_preserve_first_errors_and_bound_noise(self):

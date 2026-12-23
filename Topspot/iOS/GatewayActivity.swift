@@ -85,6 +85,14 @@ final class GatewayActivity {
         observed.record(down: down, up: up, now: now)
     }
 
+    /// A returning timer or counter reset is a baseline, not a zero measurement.
+    /// Invalidate an older numeric card even when its transport hasn't changed.
+    func recordTrafficBaseline(now: TimeInterval) {
+        guard activity != nil, let summary = currentSummary?() else { return }
+        _ = prepareSample(summary, at: now)
+        observed.recordBaseline(now: now)
+    }
+
     private func prepareSample(_ summary: GatewaySummary, at now: TimeInterval)
         -> GatewayRateObservation<TransportKind>.Value? {
         let path = summary.health == .serving && summary.clients > 0 ? summary.transport : nil

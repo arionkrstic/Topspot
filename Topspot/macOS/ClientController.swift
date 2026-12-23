@@ -52,6 +52,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     /// The iPhone this session was started with. The picker can change mid-session, so
     /// control and data events use this, never `selectedPhone`.
     private var sessionPhone: PeerID?
+    /// No target means session status is stopped even if the system has denied Bluetooth.
+    var pairingBluetooth: BluetoothAvailability { driver.machine.bluetooth }
     @Published private(set) var pairingCode: String?
     @Published private(set) var pairingMessage: String?
     @Published private(set) var keepAwakeNote: String?
@@ -465,7 +467,15 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     // MARK: Bluetooth
 
     private func wireCentral() {
-        central.onAvailability = { [weak self] in self?.driver.post(.bluetoothChanged($0)) }
+        central.onAvailability = { [weak self] availability in
+            guard let self else { return }
+            // With no session the driver has no status transition to publish. Refresh
+            // first-time pairing on radio changes without keeping another radio state.
+            if !self.driver.machine.isStarted, self.pairingBluetooth != availability {
+                self.objectWillChange.send()
+            }
+            self.driver.post(.bluetoothChanged(availability))
+        }
         central.onDiscovered = { [weak self] device in self?.discovered(device) }
         central.onLinkReady = { [weak self] _ in
             guard let self else { return }
@@ -1012,6 +1022,10 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         let actions = step(&confirmation)
         current.confirmation = confirmation
         pairing = current
+        if confirmation.state == .awaitingPeer, let code = pairingCode {
+            pairingCode = nil
+            pairingMessage = "Confirmed \(code.map(String.init).joined(separator: " ")) on this Mac. Choose Codes match on your iPhone to finish pairing."
+        }
         perform(actions)
     }
 

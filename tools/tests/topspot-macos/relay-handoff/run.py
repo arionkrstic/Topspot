@@ -19,7 +19,11 @@ members = ('var proxyIsUsable:', 'private func updateRoutingReadiness()', 'priva
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     fixture = tmp / 'Fixture.swift'
+    radio_getter = next(line for line in source.splitlines() if line.strip().startswith('var pairingBluetooth:'))
+    radio = source[source.index('        central.onAvailability ='):source.index('        central.onDiscovered =')]
     fixture.write_text((here / 'Fixture.swift').read_text().replace(
+        '    // PRODUCTION PAIRING RADIO GETTER', radio_getter).replace(
+        '        // PRODUCTION RADIO SUBSCRIPTION', radio).replace(
         '    // PRODUCTION ADAPTER METHODS', '\n'.join(map(member, members))))
     route = (root / 'Topspot/macOS/RouteTrial.swift').read_text()
     recovery = tmp / 'Recovery.swift'

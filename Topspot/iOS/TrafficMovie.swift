@@ -29,13 +29,36 @@ struct TrafficPiPLifetime {
     mutating func finish() { state = .idle }
 }
 
+/// A phone display rate needs two monotonic readings in the same live scope.
+/// A five-second window includes the idle four-second sampler and its tolerance.
+struct RelayRateInterval {
+    enum Reading {
+        case unchanged, unavailable
+        case measured(down: Double, up: Double)
+    }
+    private var last: (at: ContinuousClock.Instant, down: Int64, up: Int64)?
+
+    mutating func read(at: ContinuousClock.Instant, down: Int64, up: Int64) -> Reading {
+        guard down >= 0, up >= 0 else { last = nil; return .unavailable }
+        if let last, at <= last.at { return .unchanged }
+        let previous = last
+        last = (at, down, up)
+        guard let previous else { return .unavailable }
+        let elapsed = previous.at.duration(to: at)
+        guard elapsed <= .seconds(5), down >= previous.down, up >= previous.up else { return .unavailable }
+        let c = elapsed.components
+        let seconds = Double(c.seconds) + Double(c.attoseconds) / 1e18
+        return .measured(down: Double(down - previous.down) / seconds, up: Double(up - previous.up) / seconds)
+    }
+}
+
 /// Bounded live movie, never a history of peers or destinations.
 struct TrafficMovie {
     private(set) var samples: [(down: Double, up: Double)] = []
     private(set) var playing = false
     private var open = false
     private var pocket = false
-    private var previous: (at: ContinuousClock.Instant, down: Int64, up: Int64)?
+    private var interval = RelayRateInterval()
 
     mutating func begin(serving: Bool, foreground: Bool, mix: Bool) -> Bool {
         guard serving, foreground, mix, !open else { return false }
@@ -43,25 +66,18 @@ struct TrafficMovie {
         return true
     }
     mutating func resetTimeline() {
-        previous = nil
+        interval = RelayRateInterval()
         samples.removeAll(keepingCapacity: true)
     }
     /// A valid zero needs two actual snapshots too. Never splice a counter
     /// reset, scheduler gap or time spent paused into the next displayed bar.
     mutating func observe(at: ContinuousClock.Instant, down: Int64, up: Int64) {
         guard playing else { return }
-        guard down >= 0, up >= 0 else { resetTimeline(); return }
-        guard previous.map({ at > $0.at }) ?? true else { return }
-        let last = previous
-        previous = (at, down, up)
-        guard let last else { return }
-        let elapsed = last.at.duration(to: at)
-        guard elapsed <= .seconds(5), down >= last.down, up >= last.up else {
-            samples.removeAll(keepingCapacity: true); return
+        switch interval.read(at: at, down: down, up: up) {
+        case .unchanged: return
+        case .unavailable: samples.removeAll(keepingCapacity: true)
+        case .measured(let down, let up): append(down: down, up: up)
         }
-        let c = elapsed.components
-        let seconds = Double(c.seconds) + Double(c.attoseconds) / 1e18
-        append(down: Double(down - last.down) / seconds, up: Double(up - last.up) / seconds)
     }
     mutating func append(down: Double, up: Double) {
         guard playing else { return }
@@ -70,7 +86,6 @@ struct TrafficMovie {
     }
     mutating func pause(_ paused: Bool) {
         if open && !playing && !paused { resetTimeline() }
-        if paused { previous = nil }
         playing = open && !paused
     }
     mutating func end() { open = false; playing = false; resetTimeline() }

@@ -13,6 +13,17 @@ enum MacMenuProfile {
         ? "Requests system-wide routing through your iPhone. While connected, Topspot periodically checks Apple’s connectivity page or example.org."
         : "Only apps configured for the local SOCKS5 proxy use your iPhone. Your Mac’s network settings stay unchanged."
 
+    /// Pairing happens outside a relay session. The relay status is still .stopped
+    /// on first use even when the radio has explicitly refused access.
+    static func pairingRadioHint(_ radio: BluetoothAvailability) -> String? {
+        switch radio {
+        case .unauthorized: return "On this Mac, allow Topspot under System Settings → Privacy & Security → Bluetooth."
+        case .poweredOff: return "Turn on Bluetooth on this Mac to pair your iPhone."
+        case .unsupported: return "This Mac does not support Bluetooth LE pairing."
+        case .unknown, .poweredOn: return nil
+        }
+    }
+
     static func pairingCodeLabel(_ code: String) -> String {
         "Pairing code: " + code.map(String.init).joined(separator: " ")
     }

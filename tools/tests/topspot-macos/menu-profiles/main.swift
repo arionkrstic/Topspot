@@ -3,7 +3,9 @@
 import Foundation
 import TopspotCore
 
+var checks = 0
 func check(_ value: Bool, _ message: String) {
+    checks += 1
     if !value {
         FileHandle.standardError.write(Data(("FAIL: " + message + "\n").utf8))
         exit(1)
@@ -96,4 +98,19 @@ check(retry(screen(.recovering, permission), permission) == nil, "Retry cannot g
 check(MacMenuProfile.pairingCodeLabel("001023") == "Pairing code: 0 0 1 0 2 3",
       "the pairing accessibility label preserves leading zeroes and separates the digits")
 check(screen(.disconnected, .stopped).mayStart, "idle session keeps Connect")
+// No selected target means the session status stays stopped through all these radio
+// changes. Pairing must consult the actual Bluetooth observation, not the route header.
+var firstUse = SessionMachine(pairedPeers: [], localTransports: [.bluetooth], random: SystemRandomSource())
+let radioSteps: [(BluetoothAvailability, String?)] = [
+    (.unknown, nil), (.unauthorized, "Privacy & Security"), (.poweredOff, "Turn on Bluetooth"),
+    (.unsupported, "not support"), (.poweredOn, nil)
+]
+for (radio, instruction) in radioSteps {
+    _ = firstUse.handle(.bluetoothChanged(radio), now: 0)
+    let hint = MacMenuProfile.pairingRadioHint(firstUse.bluetooth)
+    check(firstUse.status == .stopped && firstUse.bluetooth == radio, "first-use observations are independent of the relay")
+    check(instruction.map { hint?.contains($0) == true } ?? (hint == nil),
+          "explain blocked pairing and re-enable after radio recovery")
+}
+print("\(checks) profile assertions.")
 print("Mac menu profile \(MacMenuProfile.routesSystemTraffic ? "Direct" : "Standard"): passed.")

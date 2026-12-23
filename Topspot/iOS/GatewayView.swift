@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import TopspotCore
 
 /// The gateway screen (D06): Start/Stop, who is connected and over which link, Bluetooth
@@ -46,7 +47,7 @@ struct GatewayView: View {
                 if gateway.storageUnavailable {
                     storageSection
                 } else {
-                    statusSection
+                    if gateway.running || !gateway.pairedClients.isEmpty { statusSection }
                     warningsSection
                     pairingSection
                     if gateway.running { displaySection }
@@ -122,7 +123,7 @@ struct GatewayView: View {
                         Button("Stop Relay", role: .destructive) { gateway.stop() }
                         Button("Cancel", role: .cancel) {}
                     }
-            } else {
+            } else if gateway.bluetooth == .poweredOn {
                 Button { gateway.start() } label: { Label("Start Relay", systemImage: "play.fill") }
             }
         } header: {
@@ -176,34 +177,28 @@ struct GatewayView: View {
 
     private var pairingSection: some View {
         Section {
-            if let code = gateway.pairingCode {
-                Text("Compare this code with the one on your Mac.")
-                Text(code).font(.system(.largeTitle, design: .monospaced))
-                    .accessibilityLabel("Pairing code: " + code.map(String.init).joined(separator: " "))
-                Button("Codes match") { gateway.answerPairingCode(matches: true) }
-                Button("Codes don’t match", role: .destructive) { gateway.answerPairingCode(matches: false) }
-            } else if gateway.pairingLocked {
-                // Counts down in wall-clock time, as the lockout itself is measured. P2.5: the
-                // text shows whole minutes, so it redraws only when that changes, not every second.
+            if gateway.pairingLocked {
+                // The lockout comes from the controller, not an app-side countdown or retry.
                 TimelineView(.explicit(Self.lockoutRedraws(remaining: gateway.pairingLockoutRemaining()))) { context in
                     let remaining = gateway.pairingLockoutRemaining(at: context.date)
                     if remaining > 0 {
                         Text("Too many failed attempts. You can pair again in \(Self.waitText(remaining)).")
                     } else {
-                        Button("Pair a Mac") { gateway.openPairingWindow() }
+                        pairingControls(at: Date())
                     }
                 }
             } else {
-                Button("Pair a Mac") { gateway.openPairingWindow() }
+                PairingPresentationClock(phase: gateway.pairingPhase) { date in
+                    pairingControls(at: date)
+                }
             }
             if let message = gateway.pairingMessage { Text(message).font(.footnote) }
             ForEach(gateway.pairedClients, id: \.self) { client in
-                HStack {
-                    Text(Self.label(client))
-                    Spacer()
+                Group {
                     if client == gateway.activeClient {
-                        Text(gateway.controlConnected ? "Connected" : "Reconnecting")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        LabeledContent(Self.label(client), value: gateway.controlConnected ? "Connected" : "Reconnecting")
+                    } else {
+                        Text(Self.label(client))
                     }
                 }
                 .swipeActions(allowsFullSwipe: false) {
@@ -211,12 +206,50 @@ struct GatewayView: View {
                 }
             }
         } header: {
-            Text("Macs")
+            Text(gateway.pairedClients.isEmpty ? "Pair your first Mac" : "Macs")
         } footer: {
             if !gateway.pairedClients.isEmpty {
                 Text("Swipe a Mac to remove it. Removing disconnects it at once.")
             }
         }
+    }
+
+    @ViewBuilder
+    private func pairingControls(at date: Date) -> some View {
+        switch gateway.pairingPhase.prompt(bluetooth: gateway.bluetooth, at: date) {
+        case .invite(let expired):
+            if expired { Text("The invitation expired. Open a new one when your Mac is ready.") }
+            else if gateway.pairedClients.isEmpty { Text("Pair first, then start the relay. Both devices will ask you to compare a code.") }
+            Button(expired ? "Invite Mac again" : "Pair a Mac") { gateway.openPairingWindow() }
+        case .unavailable(let reason, let offerSettings):
+            Text(reason)
+            if offerSettings, let settings = URL(string: UIApplication.openSettingsURLString) {
+                Link("Open Topspot Settings", destination: settings)
+            }
+        case .progress(let message):
+            Text(message)
+        case .digits(let code, let alreadyConfirmed):
+            Text(alreadyConfirmed ? "Confirmed on this iPhone. Finish on your Mac."
+                                  : "Compare all six digits with the code on your Mac.")
+            // At accessibility sizes a single row can overflow. Keep the same digit order
+            // when shown on two lines, and announce the complete code only once.
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: code).fixedSize()
+                Text(verbatim: String(code.prefix(3)) + "\n" + String(code.dropFirst(3)))
+            }
+            .font(.system(.largeTitle, design: .monospaced))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Pairing code: " + code.map(String.init).joined(separator: " "))
+            if !alreadyConfirmed {
+                Button("Codes match") { answerDisplayedCode(code, matches: true) }
+                Button("Codes don’t match", role: .destructive) { answerDisplayedCode(code, matches: false) }
+            }
+        }
+    }
+
+    private func answerDisplayedCode(_ code: String, matches: Bool) {
+        guard gateway.bluetooth == .poweredOn, gateway.pairingPhase == .compare(code) else { return }
+        gateway.answerPairingCode(matches: matches)
     }
 
     private var storageSection: some View {
@@ -272,19 +305,42 @@ struct GatewayView: View {
     }
 }
 
+/// The invite and any competing relay hint must both refresh at expiry, even if
+/// the running relay has no state to publish. No periodic redraw is needed.
+private struct PairingPresentationClock<Content: View>: View {
+    let phase: GatewayPairingPhase
+    @ViewBuilder let content: (Date) -> Content
+
+    var body: some View {
+        let now = Date()
+        if case .discoverable(let deadline) = phase, now < deadline {
+            TimelineView(.explicit([now, deadline])) { context in
+                content(max(context.date, Date()))
+            }
+        } else {
+            content(now)
+        }
+    }
+}
+
 private struct RelayHeadline: View {
     @ObservedObject var gateway: GatewayController
-    private var nextStep: String {
+    private func nextStep(at date: Date) -> String? {
         GatewayReadout.nextStep(for: gateway.relayPresentationStatus, bluetooth: gateway.bluetooth,
                                 cellular: gateway.cellularAvailable, hasPairedMac: !gateway.pairedClients.isEmpty,
-                                awaitingTraffic: gateway.awaitingTrafficAfterReturn)
+                                awaitingTraffic: gateway.awaitingTrafficAfterReturn,
+                                pairing: gateway.pairingPhase, at: date)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(gateway.readout.title)
                 .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            Text(nextStep).font(.subheadline).foregroundStyle(.secondary)
+            PairingPresentationClock(phase: gateway.pairingPhase) { date in
+                if let hint = nextStep(at: date) {
+                    Text(hint).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(.vertical, 4)
     }

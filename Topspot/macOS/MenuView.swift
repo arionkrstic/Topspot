@@ -43,7 +43,10 @@ struct MenuView: View {
                         }
                     }
                 } else if let phone = client.displayedPhone, let name = names[phone] {
-                    LabeledContent("iPhone", value: name)
+                    LabeledContent("iPhone") {
+                        Text(name).fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
                 if !client.availablePhones.isEmpty {
                     modeControls
@@ -101,21 +104,42 @@ struct MenuView: View {
 
     private var pairingControls: some View {
         Group {
-            if let code = client.pairingCode {
+            if let hint = MacMenuProfile.pairingRadioHint(client.pairingBluetooth) {
+                Text(hint).font(.footnote).fixedSize(horizontal: false, vertical: true)
+            } else if let code = client.pairingCode {
                 Text("Check that your iPhone shows the same code.")
                 Text(code).font(.system(.largeTitle, design: .monospaced))
                     .accessibilityLabel(MacMenuProfile.pairingCodeLabel(code))
                 HStack {
                     Button("Codes match") { client.answerPairingCode(matches: true) }
-                    Button("Don't match") { client.answerPairingCode(matches: false) }
+                    Button("Codes don’t match") { client.answerPairingCode(matches: false) }
                 }
             } else if let message = client.pairingMessage {
-                Text(message).font(.footnote).foregroundStyle(.secondary)
+                Text(message).font(.footnote).fixedSize(horizontal: false, vertical: true)
             }
-            // R1: a pairing still looking for an iPhone can be stopped (it also ends on its own).
-            if client.pairingCode == nil {
-                Button("Cancel pairing") { client.cancelPairing() }
+            // Escape cancels the exchange, never confirms or reports a mismatch.
+            Button("Cancel pairing") { client.cancelPairing() }
+                .keyboardShortcut(.cancelAction)
+        }
+    }
+
+    private func pairingEntry(_ title: String, route: NativeMenuPresentation) -> some View {
+        let hint = MacMenuProfile.pairingRadioHint(client.pairingBluetooth)
+        return VStack(alignment: .leading, spacing: 4) {
+            if route.mayStart && !client.pairingMode {
+                if let hint {
+                    Text(hint).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                } else if client.pairedPhones.isEmpty {
+                    Text("Open Topspot on your iPhone and choose Pair a Mac.")
+                        .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                }
             }
+            Button(title) {
+                guard client.menuPresentation(routing).mayStart, !client.pairingMode,
+                      MacMenuProfile.pairingRadioHint(client.pairingBluetooth) == nil else { return }
+                client.startPairing()
+            }
+            .disabled(!route.mayStart || client.pairingMode || hint != nil)
         }
     }
 
@@ -123,7 +147,8 @@ struct MenuView: View {
         Group {
             if route.mayStart {
                 if client.pairedPhones.isEmpty {
-                    Button("Pair an iPhone…") { client.startPairing() }
+                    pairingEntry("Pair an iPhone…", route: route)
+                        .buttonStyle(.borderedProminent)
                 } else if client.availablePhones.isEmpty {
                     Button("Review pending iPhone removal") { showAdvanced = true }
                     Text("Unlock your Mac, then retry removal in Advanced.").font(.caption)
@@ -144,8 +169,11 @@ struct MenuView: View {
             if routing.canCheckRestoration && !route.removingHelper {
                 Button("Check restoration") { routing.checkRestoration() }
             }
-            if route.needsApproval || routing.cleanupUnverified {
-                Button("Open System Settings") { routing.openSettings() }
+            if route.needsApproval {
+                Button("Open Login Items in System Settings…") { routing.openSettings() }
+            } else if routing.cleanupUnverified && !routing.canCheckRestoration {
+                Text("Inspect this Mac’s network configuration in System Settings → Network.")
+                    .font(.footnote).fixedSize(horizontal: false, vertical: true)
             }
             if let retry = availableRetry(route) {
                 if retry == .listener {
@@ -213,8 +241,7 @@ struct MenuView: View {
             if !client.pairedPhones.isEmpty {
                 Text("Paired iPhones").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                 pairedDevices(names)
-                Button("Pair another iPhone…") { client.startPairing() }
-                    .disabled(!route.mayStart || client.pairingMode)
+                pairingEntry("Pair another iPhone…", route: route)
                 Divider()
             }
             advancedTools
@@ -251,20 +278,24 @@ struct MenuView: View {
 
     private func pairedDevices(_ names: [PeerID: String]) -> some View {
         ForEach(client.pairedPhones, id: \.self) { phone in
-            VStack(alignment: .leading, spacing: 2) {
+            let name = names[phone] ?? "iPhone"
+            VStack(alignment: .leading, spacing: 4) {
+                // A long alias (including a disambiguating suffix) gets the row's
+                // full width; it never competes with the two management buttons.
+                Text(name).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Text(names[phone] ?? "iPhone").lineLimit(2).truncationMode(.middle)
-                    Spacer()
                     if client.pendingRemovals.contains(phone) {
                         Button("Retry removal") { client.revoke(phone) }.controlSize(.small)
+                            .accessibilityLabel("Retry removal of " + name)
                     } else {
                         Button("Rename…") {
                             alias = client.phoneAliases[phone] ?? ""
                             phoneToRename = phone
                         }.controlSize(.small)
+                        .accessibilityLabel("Rename " + name)
                         Button("Remove…") { phoneToRemove = phone }
                             .controlSize(.small)
-                            .accessibilityLabel("Remove " + (names[phone] ?? "iPhone"))
+                            .accessibilityLabel("Remove " + name)
                     }
                 }
                 if client.pendingRemovals.contains(phone) {
@@ -300,6 +331,13 @@ struct MenuView: View {
 
     private func sessionNotice(_ presentation: StatusPresentation, route: NativeMenuPresentation) -> String? {
         guard presentation.tone == .problem || presentation.tone == .warning else { return nil }
+        switch client.status {
+        case .permissionDenied:
+            return MacMenuProfile.pairingRadioHint(.unauthorized)
+        case .offline(.gatewayStopped):
+            return "Open Topspot on your iPhone. If the relay is stopped, choose Start Relay before reconnecting."
+        default: break
+        }
         // If the header is already the problem, only repeat the actionable detail.
         // A surviving relay is not by itself evidence of a failed (or verified) Internet check.
         if case .controlRecovering(dataStillFlowing: .some, attempt: _) = client.status {

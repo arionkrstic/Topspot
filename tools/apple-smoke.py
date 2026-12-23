@@ -5,6 +5,9 @@ Run from a clean, authorized checkout: python3 tools/apple-smoke.py
 Requires Git, XcodeGen, full Xcode, macOS and iOS Simulator SDKs. SwiftPM may
 download the project's declared dependencies. Build output is local; do not
 publish raw compiler logs or personal paths. No signing settings are needed.
+--device-sdk checks both actual distribution projects, including Direct-only
+phone code. Without it, the smaller smoke selects Standard (or Direct with
+--native-routing). Project settings, not CLI overrides, select the profile.
 Each scheme uses two build jobs and its own short-lived DerivedData. Dependencies
 are shared between schemes. A best-effort guard stops the build group below
 2 GiB free; this is not a disk quota. A bounded diagnostic summary is printed
@@ -36,7 +39,7 @@ PHONE_PLISTS = {"Topspot": "Topspot/iOS/Info.plist",
                "TopspotDirect": "Config/TopspotPhoneDirect-Info.plist"}
 METADATA = (
     "Topspot/macOS/Info.plist", *PHONE_PLISTS.values(), "Topspot/Widgets/Info.plist",
-    "Topspot/macOS/TopspotMac.entitlements",
+    "Topspot/macOS/TopspotMac.entitlements", "Config/PassthroughDirect.entitlements",
 )
 
 
@@ -71,6 +74,10 @@ def check_no_experimental_link(settings, label):
         if key.partition("[")[0] in SWIFT_SETTING_KEYS:
             check("TOPSPOT_EXPERIMENTAL_VPN_LINK" not in str(value),
                   label + ": experimental VPN link flag set in " + key)
+
+
+def phone_background_modes(profile):
+    return ["bluetooth-peripheral", "audio"] if profile == "TopspotDirect" else ["bluetooth-peripheral"]
 
 
 def phone_membership(objects, profile):
@@ -121,7 +128,7 @@ def generate_profiles(source):
         generated.add(current)
         memberships = []
         for profile in sorted(generated):
-            modes = ["bluetooth-peripheral"] + (["audio"] if profile == "TopspotDirect" else [])
+            modes = phone_background_modes(profile)
             check(plist(source / PHONE_PLISTS[profile]).get("UIBackgroundModes") == modes,
                   profile + ": generated phone background modes changed")
             project = source / (profile + ".xcodeproj") / "project.pbxproj"
@@ -171,7 +178,7 @@ def check_app_permissions(info, source, platform):
               platform + ": missing or changed " + key)
 
 
-def check_product(app, source, platform, *, ios_sdk="iPhoneSimulator"):
+def check_product(app, source, platform, *, ios_sdk="iPhoneSimulator", profile="Topspot"):
     info = check_bundle(app, source, platform)
     resources = app / "Contents" / "Resources" if platform == "macOS" else app
     for name in NOTICES:
@@ -191,8 +198,8 @@ def check_product(app, source, platform, *, ios_sdk="iPhoneSimulator"):
             raise CheckFailed("macOS: " + str(exc)) from exc
         return
     check(info.get("NSSupportsLiveActivities") is True and
-          info.get("UIBackgroundModes") == ["bluetooth-peripheral"],
-          "iOS: unexpected activity/background declarations")
+          info.get("UIBackgroundModes") == phone_background_modes(profile),
+          profile + " iOS: unexpected activity/background declarations")
     check(info.get("CFBundleURLTypes") == [{
         "CFBundleURLName": info["PassthroughID"] + ".session", "CFBundleURLSchemes": ["topspot"]
     }], "iOS: unexpected Topspot session URL registration")
@@ -350,26 +357,27 @@ def run_builds(work, source, *, include_device_sdk=False, native_routing=False):
     if include_device_sdk:
         targets.append(("TopspotPhone / iPhoneOS", "TopspotPhone", "generic/platform=iOS",
                         "Debug-iphoneos", "iOS", "iPhoneOS"))
-    for label, scheme, destination, products, platform, ios_sdk in targets:
+    profiles = ("Topspot", "TopspotDirect") if include_device_sdk else (
+        ("TopspotDirect",) if native_routing else ("Topspot",))
+    matrix = ((profile, *target) for profile in profiles for target in targets)
+    for profile, label, scheme, destination, products, platform, ios_sdk in matrix:
+        if profile == "TopspotDirect":
+            label = "Direct / " + label
         derived = work / label.replace(" / ", "-")
         try:
             sdk = ("macosx" if platform == "macOS" else
                    "iphoneos" if ios_sdk == "iPhoneOS" else "iphonesimulator")
             subprocess.run(["xcrun", "--sdk", sdk, "--show-sdk-version"], check=True)
-            command = ["xcodebuild", "-quiet", "-jobs", "2", "-project", "Topspot.xcodeproj",
+            command = ["xcodebuild", "-quiet", "-jobs", "2", "-project", profile + ".xcodeproj",
                        "-scheme", scheme, "-configuration", "Debug", "-destination",
                        destination, "-derivedDataPath", str(derived),
                        "-clonedSourcePackagesDirPath", str(work / "packages"),
                        "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "build"]
             if platform == "macOS":
-                if native_routing:
-                    command.insert(-1, "TOPSPOT_ROUTING_PROFILE=TOPSPOT_NATIVE_ROUTING")
-                    verify_mac_inert(command, source, native=True)
-                else:
-                    verify_mac_inert(command, source)
+                verify_mac_inert(command, source, native=profile == "TopspotDirect")
             compile_command(command, source, work)
             check_product(derived / "Build" / "Products" / products / "Topspot.app",
-                          source / "Topspot", platform, ios_sdk=ios_sdk)
+                          source / "Topspot", platform, ios_sdk=ios_sdk, profile=profile)
             print(label + ": unsigned build and bundle checks passed", flush=True)
         except (CheckFailed, subprocess.CalledProcessError) as exc:
             # Still attempt the other platform and show both outcomes in a single run.
@@ -388,9 +396,9 @@ def run_builds(work, source, *, include_device_sdk=False, native_routing=False):
 def main():
     parser = argparse.ArgumentParser(description="Compile and inspect committed Topspot products unsigned.")
     parser.add_argument("--device-sdk", action="store_true",
-                        help="also build the generic iPhoneOS target; never installs or requires an attached phone")
+                        help="build both actual projects for Mac, simulator and generic iPhoneOS; never install")
     parser.add_argument("--native-routing", action="store_true",
-                        help="compile the candidate Mac app/helper path without signing or installing")
+                        help="select the actual Direct project for the shorter smoke (--device-sdk always checks both)")
     args = parser.parse_args()
     check(sys.platform == "darwin", "requires macOS with Xcode and an iOS Simulator SDK")
     check_build_environment()

@@ -74,9 +74,18 @@ enum RateScope {
         check(renderer.last?.samples == 0 && monitor.stopCalls == 0 && monitor.movie.playing,
               "healthy handoff spliced PiP samples or stopped playback")
         observedIdle("Healthy Wi-Fi to USB handoff")
+        monitor.movie.end()
+        check(monitor.movie.consumePocket(active: true, running: true),
+              "measurement resets altered the monitor’s pending expansion on the same relay")
+        precondition(monitor.movie.begin(serving: true, foreground: true, mix: true))
+        precondition(monitor.movie.requestPocket(running: true))
 
         positive("Before same-path reconnect")
+        // No SwiftUI redraw or video timer between these events. The controller
+        // that owns the connection must request PiP stop as soon as it retires.
+        let stopsBeforeLoss = monitor.stopCalls
         c.transition(peer: 1, path: nil)
+        check(monitor.stopCalls == stopsBeforeLoss + 1, "relay loss did not directly stop the current monitor")
         check(c.observedRates() == nil, "data loss kept a cached rate")
         advance(1_500, 1_300)
         c.transition(peer: 1, path: .usb)
@@ -84,7 +93,9 @@ enum RateScope {
         baseline("USB rebound without an intervening timer tick")
         observedIdle("USB rebound")
         positive("Before client replacement")
+        let stopsBeforeReplacement = monitor.stopCalls
         c.transition(peer: 2, path: .usb)
+        check(monitor.stopCalls == stopsBeforeReplacement + 1, "replacement retained the old monitor without a view update")
         check(c.observedRates() == nil, "same transport carried rates from the prior client")
         baseline("Different client")
         observedIdle("Different client")
@@ -100,11 +111,32 @@ enum RateScope {
         c.transition(peer: 2, path: .bluetooth)
         baseline("Replacement BLE stream")
         observedIdle("Replacement BLE stream")
-        monitor.movie.end()
-        check(monitor.movie.consumePocket(active: true, running: true),
-              "measurement resets altered the monitor's pending expansion request")
+        // No path change: a timer can still be delayed by suspension, and
+        // either counter can reset. Do not replay an old/averaged rate as current.
+        positive("Before suspended sampler")
+        let previousReadings = c.activity.rateReadings
+        advance(1_000, 700); c.read(after: .seconds(12))
+        check(c.observedRates() == nil && !c.activity.hasRate && c.activity.rateReadings == previousReadings,
+              "suspended phone sampler displayed a rate spanning the gap")
+        check(c.traffic.value.downloaded == bytes.value.rx, "gap erased current cumulative bytes")
+        advance(40, 12); c.read(after: .seconds(2))
+        check(c.observedRates()?.down == 20 && c.observedRates()?.up == 6,
+              "next interval did not use the returning sample as its baseline")
+        let beforeReset = c.activity.rateReadings
+        bytes.value.tx = 1; bytes.value.rx += 30; c.read()
+        check(c.observedRates() == nil && !c.activity.hasRate && c.activity.rateReadings == beforeReset,
+              "one-sided counter reset produced live rates")
+        c.read(after: .seconds(5))
+        check(c.observedRates()?.up == 0 && c.observedRates()?.down == 0 && c.activity.hasRate,
+              "a valid idle interval exactly at the cadence limit was not zero")
+        let readingsAfterValidZero = c.activity.rateReadings
+        c.read(after: .zero)
+        check(c.activity.rateReadings == readingsAfterValidZero,
+              "duplicate timer callback re-dated a stale Activity sample")
+        check(!monitor.movie.consumePocket(active: true, running: true),
+              "an old expansion request survived connection loss")
 
         if !failures.isEmpty { for item in failures { print("FAIL: " + item) }; exit(1) }
-        print("PASS iOS rate provenance: cell/data/peer boundaries, healthy grace and handoff, cumulative totals and PiP")
+        print("PASS iOS rate provenance: cell/data/peer boundaries, gaps, resets, true zero, duplicate callbacks and immediate PiP retirement")
     }
 }

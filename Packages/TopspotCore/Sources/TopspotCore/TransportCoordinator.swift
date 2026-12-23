@@ -56,6 +56,9 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// No demotion is forwarded before this time; `-infinity` when none failed since the active
     /// transport last changed, `infinity` once the backoff budget is spent.
     public private(set) var demotionRetryNotBefore: TimeInterval = -.infinity
+    // Control can survive several data activations. A probe measures BLE data
+    // latency only if its entire round trip belongs to the same activation.
+    private var probeDataActivation: Int?
     private var demotionBackoff: RetryBackoff
     private var random: Random
 
@@ -130,6 +133,7 @@ public struct TransportCoordinator<Random: RandomSource> {
         }
         var effects = observe(measurement.sample, bluetoothDataHealthy: bluetoothDataHealthy)
         if let ping = probe.pingIfDue(now: reading.time, eligible: probeEligible(measurement.sample)) {
+            probeDataActivation = activationCount
             effects.append(.send(.ping(ping)))
         }
         return DemandStep(measurement: measurement, effects: effects)
@@ -197,7 +201,9 @@ public struct TransportCoordinator<Random: RandomSource> {
     /// BLE control round trips stand for interactive latency only while BLE carries the data.
     private mutating func noteRoundTrip(_ roundTrip: TimeInterval) {
         lastControlRoundTrip = roundTrip
-        if machine.active == .bluetooth { meter.noteInteractiveLatency(roundTrip) }
+        if machine.active == .bluetooth, probeDataActivation == activationCount {
+            meter.noteInteractiveLatency(roundTrip)
+        }
     }
 
     /// Probe only where the answer can matter and costs little: Auto, BLE carrying data that
@@ -262,6 +268,7 @@ public struct TransportCoordinator<Random: RandomSource> {
     private mutating func noteActivation(now: TimeInterval) {
         let current = machine.active
         guard current != policy.activeTransport else { return }
+        meter.forgetInteractiveLatency()
         policy.setActiveTransport(current, at: now)
         // A new working path starts a new demotion budget.
         demotionBackoff.reset()

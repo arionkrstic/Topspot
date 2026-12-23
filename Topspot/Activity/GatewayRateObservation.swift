@@ -22,6 +22,11 @@ struct GatewayRateObservation<Path: Equatable> {
         self.session = id; self.path = path; lastTime = nil; rates = nil
     }
 
+    mutating func recordBaseline(now: TimeInterval) {
+        lastTime = session != nil && path != nil && now.isFinite ? now : nil
+        rates = nil
+    }
+
     mutating func record(down: Double, up: Double, now: TimeInterval) {
         guard session != nil, path != nil, now.isFinite, down.isFinite, up.isFinite,
               down >= 0, up >= 0, down + up < 1e18 else {

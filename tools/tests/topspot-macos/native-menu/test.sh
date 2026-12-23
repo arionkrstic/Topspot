@@ -22,3 +22,5 @@ for profile in standard direct; do
         "$stage/core.o" -o "$stage/menu-$profile"
     "$stage/menu-$profile"
 done
+
+python3 tools/tests/topspot-macos/menu-profiles/pairing-panel.py

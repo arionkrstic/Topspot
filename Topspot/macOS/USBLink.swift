@@ -90,6 +90,9 @@ final class USBLink {
     private var listener: NWConnection?
     private var restart: DispatchWorkItem?
     private var watching = false
+    // Subscription callbacks can already be queued when a read fails or a watch is
+    // replaced. A matching device ID alone must not apply an old detach to a new link.
+    private var watchGeneration: UInt64 = 0
     private var usbmuxReachable = true
     /// usbmuxd device IDs of attached iPhones, in attach order. iPads are left out: an
     /// iPad is never a Topspot gateway.
@@ -113,6 +116,7 @@ final class USBLink {
     /// hotspot, Android or iroh code (D10).
     func start() {
         dispatchPrecondition(condition: .onQueue(.main))
+        guard !watching else { return }
         watching = true
         listen()
     }
@@ -132,17 +136,21 @@ final class USBLink {
     }
 
     private func listen() {
+        watchGeneration &+= 1
+        let watch = watchGeneration
         listener?.cancel()
         // usbmuxd answers a new Listen with one Attached message per device already on
         // the cable, so the list is rebuilt from scratch after every restart.
         iPhones = []
         listener = USBMux.listen(queue: .main) { [weak self] event in
-            DispatchQueue.main.async { self?.handle(event) }
+            DispatchQueue.main.async {
+                guard let self, self.watching, self.watchGeneration == watch else { return }
+                self.handle(event)
+            }
         }
     }
 
     private func handle(_ event: USBMux.Event) {
-        guard watching else { return }
         switch event {
         case .listening:
             usbmuxReachable = true
@@ -159,13 +167,16 @@ final class USBLink {
                 current?.close(Failure.detached)
             }
         case .failed:
-            // A connection can report waiting and then failed; restart once. Until the
-            // subscription is back the device list is unknown, so report no cable.
-            guard restart == nil else { return }
+            // Retire this watch before publishing failure; ignore subsequent reads or
+            // errors from the same socket while waiting for a fresh enumeration.
+            watchGeneration &+= 1
+            let retired = watchGeneration
+            listener?.cancel()
+            listener = nil
             usbmuxReachable = false
             iPhones = []
             let work = DispatchWorkItem { [weak self] in
-                guard let self, self.watching else { return }
+                guard let self, self.watching, self.watchGeneration == retired else { return }
                 self.restart = nil
                 self.listen()
             }

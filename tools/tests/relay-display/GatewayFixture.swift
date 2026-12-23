@@ -35,10 +35,12 @@ final class PublishedTraffic {
 }
 final class Activity {
     var rateReadings = 0
+    var hasRate = false
+    func recordTrafficBaseline(now: TimeInterval) { hasRate = false }
     var last: GatewaySummary?
     func start() {}; func end() {}
     func update(_ summary: GatewaySummary) { last = summary }
-    func observeTraffic(down: Double, up: Double, now: TimeInterval) { rateReadings += 1 }
+    func observeTraffic(down: Double, up: Double, now: TimeInterval) { rateReadings += 1; hasRate = true }
 }
 enum TraceEvent { case recovery(Int), cellular(Bool), bleFlow(BLEFlowSample) }
 struct BLEFlowSample { init(_ metrics: FlowMetrics) {} }
@@ -74,7 +76,7 @@ final class Monitor {
         func flush(removingDisplayedImage: Bool) { last = nil; flushes += 1 }
         func enqueue(_ frame: Frame) { last = frame }
     }
-    func stop() { stopCalls += 1 }
+    func stop() { stopCalls += 1; movie.cancelPocket(); movie.end() }
     func tryStart() {}
     func frame(cellular: Bool) -> Frame? { .init(cellular: cellular, samples: movie.samples.count) }
     func read() { tick() }
@@ -152,11 +154,15 @@ final class Controller {
         activity.update(summary())
     }
     func refreshPublished() { activeClient = gateway.client; activeTransport = gateway.active }
-    var meter = TrafficMeter(windowSize: 2), backgrounded = false, backgroundTraffic: BackgroundTraffic?
+    var backgrounded = false, backgroundTraffic: BackgroundTraffic?
     var lastBackgroundTraffic: BackgroundTraffic.Summary?
     private var finishing: TransferFinish?
     func assignIfChanged(_ key: ReferenceWritableKeyPath<Controller,Bool>, _ value: Bool) { self[keyPath:key] = value }
-    func read() { sample() }
+    var trafficObservationTime = ContinuousClock.now
+    func read(after elapsed: Duration = .seconds(1)) {
+        trafficObservationTime += elapsed
+        sample()
+    }
     func observedRates() -> GatewayTraffic.Rates? { traffic.value.rates }
     // METHODS
 }

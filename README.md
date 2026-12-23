@@ -159,6 +159,14 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-23 · R1.1 — Reviewed native refinement passed 818 package tests, 22 other portable entries and five Apple-target syntax checks. [Evidence and unsigned-build handoff](evidence/NATIVE-REFINE.md).
+
+- 2026-12-23 · R1.1 — Do not present setup advice that conflicts with an active iPhone pairing prompt; both surfaces update at invitation expiry.
+
+- 2026-12-23 · R1.1 — Correct the second-phone pairing instructions after independent review. Retest the corrected native candidate without hardware.
+
+- 2026-12-23 · R1.1 — Integrate fixes for pairing guidance, stale traffic measurements, retired USB callbacks and profile smoke coverage. Independent and aggregate checks pending.
+
 - 2026-12-23 · R1.1 — Reproduced the portable baseline: 817 package tests and 21 additional checks. Isolated refinement underway; no Apple SDK build or live route run.
 
 - 2026-12-23 · R1.1 — Begin bounded native usability and lifecycle refinement from the verified polish branch. Portable baseline pending; Apple SDK and device gates remain open.

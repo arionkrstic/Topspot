@@ -205,9 +205,13 @@ public struct DemandMeter: Sendable {
     /// The authenticated control generation ended. Drop its pending delay and remote
     /// observations, but retain local application counters and the sampling window.
     mutating func forgetControlMeasurements() {
-        windowLatency = nil
+        forgetInteractiveLatency()
         forgetGatewayReports()
     }
+
+    /// Keep counters and remote demand, but do not attribute an old BLE path's
+    /// measured delay to the next data path in the same sampling window.
+    mutating func forgetInteractiveLatency() { windowLatency = nil }
 
     /// A measured round trip of an interactive exchange. The window keeps its largest.
     public mutating func noteInteractiveLatency(_ latency: TimeInterval) {
