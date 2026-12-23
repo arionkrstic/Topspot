@@ -159,6 +159,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-23 · R1.1 — Reproduced the portable baseline: 817 package tests and 21 additional checks. Isolated refinement underway; no Apple SDK build or live route run.
+
 - 2026-12-23 · R1.1 — Begin bounded native usability and lifecycle refinement from the verified polish branch. Portable baseline pending; Apple SDK and device gates remain open.
 
 - 2026-12-23 · R1.1 — Reviewed and verified native polish on Linux: 817 package tests, 197 routing assertions and 21 portable entry points. [Checks and Apple handoff](evidence/NATIVE-POLISH.md).

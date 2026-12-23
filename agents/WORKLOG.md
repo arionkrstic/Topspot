@@ -1499,3 +1499,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Fetched 592b5caac32b813a3e61ff965df46b62ffc25924; Mac menu blob f68c6463c27a33a96dc412aa6919b8161b31e990.
 - Blockers: Linux only; Apple SDK type checks, rendering and device behavior are unverified.
 - Next: Run the native-polish portable baseline, then address verified findings; use the pinned base for a source rollback.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-refine-592b5ca · active
+- Work: Establish the baseline first, keep app/controller ownership separate and isolate each candidate.
+- Evidence: Swift 6.2.4 on Linux: 817 package tests, 21 other portable entry points (including 197 coexistence assertions), and syntax parses of four Apple profile configurations passed.
+- Blockers: Apple SDK builds, rendering and physical checks remain unverified.
+- Next: Complete focused fail-first regressions, inspect integrated ownership and pass the frozen source to independent review.

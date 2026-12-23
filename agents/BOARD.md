@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-23
 
-- `R1.1 | Dot integration | dot/topspot-refine-592b5ca | iOS and Mac UI, isolated lifecycle, shared core and build fixtures | active: pinned 592b5ca and verified Mac menu blob. Next: portable baseline, independent scoped changes and frozen review. No isolated Apple SDK runner available.`
+- `R1.1 | Dot integration | dot/topspot-refine-592b5ca | iOS and Mac UI, isolated lifecycle, shared core and build fixtures | active: pinned 592b5ca and verified Mac menu blob. 817 package tests, 197 coexistence assertions and all 21 portable entries passed at baseline. Next: integrate scoped changes and review the frozen candidate. No isolated Apple SDK runner available.`
 
 - `R1.1 | Dot integration | dot/topspot-polish-3e3a450 | native iOS and Mac presentation, lifecycle, routing state, shared logic, isolated tests | done (offline): independent review rechecked all fixes; 817 package tests, 197 routing assertions and 21 portable entry points passed. Next: unsigned Apple smoke and UX checks; no device or live-route authorization in this round.`
 
