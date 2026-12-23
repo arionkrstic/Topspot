@@ -1,6 +1,6 @@
 # Topspot · work board · 2026-12-23
 
-- `R1.1 | Dot integration | dot/topspot-polish-3e3a450 | native iOS and Mac presentation, lifecycle, routing state, shared logic, isolated tests | active: pinned base matches GitHub; next run portable baseline and lane-specific checks before editing. Apple render/build and device evidence not yet available.`
+- `R1.1 | Dot integration | dot/topspot-polish-3e3a450 | native iOS and Mac presentation, lifecycle, routing state, shared logic, isolated tests | done (offline): independent review rechecked all fixes; 817 package tests, 197 routing assertions and 21 portable entry points passed. Next: unsigned Apple smoke and UX checks; no device or live-route authorization in this round.`
 
 - `R1.1 | Dot integration | dot/topspot-r11-fixes-adcc5b1 | iOS lifecycle and specs, RoutingHelper ownership, portable regressions | done (offline): integrated six lanes; 815 package tests, 197 coexistence assertions and selected regressions passed. Next: unsigned Apple smoke with the experiment disabled; device and real route checks require separate approval.`
 

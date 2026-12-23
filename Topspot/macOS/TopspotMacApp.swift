@@ -75,9 +75,7 @@ private struct ClientStatusIcon: View {
     }
 
     var body: some View {
-        let state = NativeMenuPresentation(phase: routing.phase, session: client.status,
-                                           proxyReady: client.proxyIsUsable, cleanupUnverified: routing.cleanupUnverified,
-                                          awaitingRecheck: routing.canRecheckInternet)
+        let state = client.menuPresentation(routing)
         Image(systemName: state.icon)
             .accessibilityLabel("Topspot: " + state.title)
     }

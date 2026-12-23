@@ -11,3 +11,4 @@ swiftc -swift-version 5 -parse-as-library -whole-module-optimization \
 swiftc -swift-version 5 -I "$build" Topspot/iOS/GatewayReadout.swift \
     tools/tests/topspot-ios/gateway-readout/main.swift "$build/TopspotCore.o" -o "$build/test"
 "$build/test"
+python3 tools/tests/topspot-ios/gateway-readout/traffic-rows.py

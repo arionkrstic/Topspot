@@ -13,6 +13,7 @@ final class RouteTrial: ObservableObject {
     @Published private(set) var phase: NativeRoutePhase = .disconnected
     @Published private(set) var detail = ""
     @Published private(set) var cleanupUnverified = false
+    @Published private(set) var removing = false
     @Published var useCloudflareIPv6DNS: Bool {
         didSet {
             guard useCloudflareIPv6DNS != oldValue else { return }
@@ -24,7 +25,6 @@ final class RouteTrial: ObservableObject {
     private var sessionUseCloudflareIPv6 = false
     private var observers: [NSObjectProtocol] = []
     private var removal: (name: String, index: UInt32, serviceID: String)?
-    private var removing = false
     private var cleanupTick = 0
     private lazy var session: NativeRouteSession = {
         #if TOPSPOT_NATIVE_ROUTING
@@ -56,9 +56,12 @@ final class RouteTrial: ObservableObject {
     private func sync() {
         dispatchPrecondition(condition: .onQueue(.main))
         if session.phase == .connected && phase != .connected { timeline.record(.routedProbeVerified) }
-        phase = session.phase; detail = session.detail
-        if session.cleanupUnverified && removal == nil {
-            detail += " The helper did not return a complete ownership receipt. Disconnect and remove the helper in Advanced. Recheck the Mac’s network state independently before another attempt; Topspot cannot certify restoration here."
+        phase = session.phase
+        // A passive confirmation after Disconnect clears the outstanding warning,
+        // even though the core's last phase-transition text predates that observation.
+        detail = phase == .disconnected && !session.cleanupUnverified ? "" : session.detail
+        if session.cleanupUnverified && !canCheckRestoration {
+            detail += " Topspot has no matching ownership receipt, so it cannot confirm restoration or reconnect. Check the Mac’s network state independently."
         }
         timeline.record(phase)
         if cleanupUnverified != session.cleanupUnverified {
@@ -76,7 +79,13 @@ final class RouteTrial: ObservableObject {
             }
         }
     }
+    /// Without this exact receipt even a passive OS lookup cannot prove restoration.
+    var canCheckRestoration: Bool {
+        guard session.cleanupUnverified, let item = removal else { return false }
+        return session.cleanupInterface == item.name
+    }
     var canRecheckInternet: Bool { session.canRecheckInternet }
+    var canRetryRoute: Bool { !removing && session.canRetryRoute }
     func connect() {
         guard !removing else { return }
         checkRestoration()
@@ -92,15 +101,19 @@ final class RouteTrial: ObservableObject {
     func update(_ value: NativeRelayState) { session.update(value) }
     func retry() { guard !removing else { return }; checkRestoration(); session.retry() }
     func checkRestoration() {
-        guard session.cleanupUnverified, let item = removal,
+        guard canCheckRestoration, let item = removal,
               NativeRouteRemoval.confirmed(interface: item.name, index: item.index, serviceID: item.serviceID) else { return }
-        session.observedRestoration(of: item.name)
+        // observedRestoration can synchronously advance to another generation.
         removal = nil
+        session.observedRestoration(of: item.name)
     }
     func openSettings() { MainActor.assumeIsolated { RoutingHelperClient.openSettings() } }
     func remove() {
-        guard !removing else { return }; stop()
+        // Recheck the UI's gate when the confirmation is used, not just when opened.
+        guard !removing, session.phase == .disconnected, !session.wantsRoute,
+              !session.cleanupUnverified else { return }
         removing = true
+        stop()
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.removing = false }

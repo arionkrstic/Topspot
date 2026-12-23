@@ -5,8 +5,6 @@ import UIKit
 /// not available. It is not a lock. The phone stays unlocked; the screen is black and
 /// as dim as the system allows, which still draws some power. Previous brightness and
 /// auto-lock are restored when it ends for any reason the app can observe.
-///
-/// Status: not yet compiled on an Apple SDK; no energy measurement yet.
 struct PocketModeView: View {
     let isCurrent: () -> Bool
     let onExit: () -> Void
@@ -23,6 +21,7 @@ struct PocketModeView: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Activate to leave Pocket Mode.")
             .accessibilityAction { exit() }
+            .accessibilityAction(.escape) { exit() }
             // A deliberate gesture so a pocket does not end it by accident.
             .onLongPressGesture(minimumDuration: 1.5) { exit() }
             .onAppear(perform: enter)
@@ -87,13 +86,24 @@ struct PocketModeWarning: View {
     let onCancel: () -> Void
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text("Pocket Mode").font(.title2.bold())
-            Text("Your iPhone stays unlocked. The screen goes black and dim, and anyone holding it can use it. Hold the screen for a moment to leave.")
-                .multilineTextAlignment(.center)
-            Button("Start Pocket Mode", action: onContinue).buttonStyle(.borderedProminent)
-            Button("Cancel", role: .cancel, action: onCancel)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Label("Your iPhone stays unlocked", systemImage: "lock.open")
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text("The screen turns black and dims. Anyone holding this iPhone can still use it.")
+                    Text("To leave, touch and hold the screen for 1.5 seconds, or use the VoiceOver activation or escape gesture.")
+                    Button("Start Pocket Mode", action: onContinue)
+                        .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .navigationTitle("Pocket Mode")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel, action: onCancel) }
+            }
         }
-        .padding(24)
     }
 }

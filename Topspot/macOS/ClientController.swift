@@ -104,6 +104,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     @Published private(set) var proxyAvailability: LoopbackProxyListener.Availability = .stopped
     /// A negotiated data path isn't useful to apps until the loopback listener is ready.
     let routing = RouteTrial()
+    // A mux transition can change the visible relay state without a listener/status event.
+    @Published private var lastProxyUsable = false
     var proxyIsUsable: Bool {
         guard status.hasInternet, proxyAvailability == .ready, pendingMuxResume == nil,
               let mux, muxTransport != nil, proxy.mux === mux else { return false }
@@ -171,7 +173,6 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         proxy.endpoint.onAvailability = { [weak self] value in
             self?.proxyAvailability = value
             self?.updateRoutingReadiness()
-            self?.applyKeepAwake()
         }
         wireCentral()
         keepAwake.onConditionsChanged = { [weak self] in self?.applyKeepAwake() }
@@ -212,7 +213,8 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
     // MARK: User actions
 
     func connect() {
-        guard let phone = selectedPhone, availablePhones.contains(phone) else { return }
+        // Do not start the relay if the routing side cannot start during removal.
+        guard !routing.removing, let phone = selectedPhone, availablePhones.contains(phone) else { return }
         // R1: Connect during pairing ends the pairing first, so the next link starts control,
         // not a pairing exchange.
         cancelPairing()
@@ -263,20 +265,30 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
             onlineSince = now
             traffic.update { $0.connectedFor = 0 }
         }
-        applyKeepAwake()
     }
 
     /// Main queue only. A status label or an open TCP port alone is insufficient:
     /// require the selected session, a current authenticated link and its attached mux.
     private func updateRoutingReadiness() {
+        // Mux installation and suspension need not produce a new driver status.
+        // Reevaluate power on eligibility changes, not on every traffic sample.
+        let usable = proxyIsUsable
+        if lastProxyUsable != usable {
+            lastProxyUsable = usable
+            applyKeepAwake()
+        }
         let value: NativeRelayState
         switch status {
         case .online:
             if proxyAvailability.canRetry { value = .listenerFailed }
             else if pendingMuxResume != nil { value = .switchingPath }
-            else if proxyIsUsable { value = .ready }
+            else if usable { value = .ready }
+            // dataReady selects the authenticated replacement before synchronously
+            // closing the old link. At that instant candidate/awaitingResume are nil,
+            // but the selected stream exists. True loss has no such stream.
             else if proxyAvailability == .ready, let mux, !mux.isClosed,
-                    awaitingResume != nil || driver.machine.candidate != nil { value = .switchingPath }
+                    awaitingResume != nil || driver.machine.candidate != nil ||
+                    (muxTransport == nil && driver.machine.active.flatMap { streams[$0] } != nil) { value = .switchingPath }
             else { value = .preparingListener }
         case .controlConnected, .establishingData: value = .awaitingData
         case .stopped, .connectingControl, .authenticating: value = .awaitingControl
@@ -894,7 +906,7 @@ final class ClientController: ObservableObject, ControlLinkAdapter, DataPathAdap
         resumeSerial &+= 1
         let ticket = resumeSerial
         pendingMuxResume = ticket
-        routing.update(.switchingPath)
+        updateRoutingReadiness()
         mux.resume(on: stream, peerStreams: positions.map(\.muxState)) { [weak self] mine in
             guard let reply = try? ResumeRecord.encode(mine.map(StreamPosition.init)) else { return }
             DispatchQueue.main.async {

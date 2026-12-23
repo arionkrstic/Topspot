@@ -184,6 +184,44 @@ final class TransportCoordinatorTests: XCTestCase {
         XCTAssertEqual(rig.coordinator.failedPromotionCount, 1, "a working link failing is not a failed promotion")
     }
 
+    func testReboundWiFiRequiresNewLowDemandBeforeDemotion() {
+        let rig = CoordinatorRig(local: [.peerWiFi])
+        rig.start()
+        rig.replay(from: 1, through: 55) { _ in RigLoad(0) }
+        XCTAssertEqual(rig.coordinator.policy.demotionDueAt, 61)
+
+        rig.failLink(.peerWiFi) // No fallback available; the same transport retries.
+        XCTAssertNil(rig.active)
+        rig.demand(0, at: 55.25)
+        XCTAssertNil(rig.coordinator.policy.demotionDueAt, "no demotion timer without a data path")
+
+        rig.advance(to: 57)
+        XCTAssertEqual(rig.active, .peerWiFi)
+        XCTAssertEqual(rig.coordinator.activationCount, 2)
+        rig.user(.localTransportsChanged(allWireless))
+        rig.replay(from: 57, through: 116) { _ in RigLoad(0) }
+        XCTAssertEqual(rig.proposalLog(after: 57), [], "the previous path's idle time cannot shorten this one's")
+        XCTAssertEqual(rig.coordinator.policy.demotionDueAt, 117)
+        XCTAssertEqual(proposals(rig.demand(0, at: 117)).map(\.transport), [.bluetooth])
+    }
+
+    func testReboundBLERequiresNewSustainedDemandBeforePromotion() {
+        let rig = CoordinatorRig(local: [.bluetooth])
+        rig.start()
+        rig.replay(from: 1, through: 2) { _ in RigLoad(50_000) }
+
+        rig.failLink(.bluetooth)
+        XCTAssertNil(rig.active)
+        rig.demand(50_000, at: 2.25)
+        rig.advance(to: 4)
+        XCTAssertEqual(rig.active, .bluetooth)
+        XCTAssertEqual(rig.coordinator.activationCount, 2)
+        rig.user(.localTransportsChanged(allWireless))
+        rig.replay(from: 4, through: 6) { _ in RigLoad(50_000) }
+        XCTAssertEqual(rig.proposalLog(after: 3.5), [], "the old link and the unbound interval are not new demand")
+        XCTAssertEqual(proposals(rig.demand(50_000, at: 7)).map(\.transport), [.peerWiFi])
+    }
+
     func testPolicyNeverRecommendsUSB() {
         // USB only is manual: the coordinator holds the policy's view on USB at `.stay` and
         // forwards nothing, even when the cable is the active path and demand swings.

@@ -1475,3 +1475,21 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Fetched 3e3a4502370b8e35f5050ac283ff394469937402 from the prior follow-up branch; gateway view blob matches 119a790da542d0036f6a3e3ef0da0fa59bbe8ef6.
 - Blockers: Apple SDK and rendered views are not established in the isolated runner. No personal devices or live route testing.
 - Next: Run portable regression baselines, then integrate bounded changes with red-to-green evidence.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-polish-3e3a450 · active
+- Work: Integrated distinct iPhone and Mac UI, Live Activity, Mac handoff and recovery, and Auto demand changes. Preserve independent safety and consent gates.
+- Evidence: 815 Swift tests and 197 coexistence assertions passed on the pinned baseline; targeted shipping-code fixtures reproduced the reported defects and are green in their isolated lanes. See evidence/NATIVE-POLISH.md.
+- Blockers: The isolated Linux runner cannot build or render Apple UI. Full aggregate and independent acceptance pending.
+- Next: Review the frozen application diff before any functional push, resolve actionable findings, rerun portable tests and verify the authorized ref.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-polish-3e3a450 · active
+- Work: Resolve independent review findings in both native apps. Gate all Mac Connect effects while removal is pending, preserve retained handoff on Retry, notify on retry eligibility changes, and measure iPhone display rates within a fresh data scope.
+- Evidence: The first integration passed 817 Swift tests and 197 routing checks. New inert regressions reproduced the inverse removal race, route retirement during held handoff, stale eligibility, and stale or cross-scope iPhone rates. Owners reran the repaired paths.
+- Blockers: Only isolated logic, profile settings and syntax are accessible here. No Apple SDK type checking or UI rendering.
+- Next: Independently recheck this exact revision and rerun aggregate and profile checks. Publish only the reviewed final tree to the return branch.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-polish-3e3a450 · done
+- Work: Finish the native app polish and resolve findings in helper removal, held handoff retry and iPhone rate freshness; keep the Standard and Direct policies separate.
+- Evidence: Exact corrective source tree passed 817 Swift package tests, 197 coexistence assertions and all 21 additional portable entry points. Independent recheck passed held-handoff and iPhone rate replays and Apple-target syntax. See evidence/NATIVE-POLISH.md.
+- Blockers: Apple SDK type checking, signed builds, simulator rendering, VoiceOver, radio, real routing and device power behavior remain unverified; no private device or network changes.
+- Next: Run python3 tools/apple-smoke.py --device-sdk on an isolated Apple runner, then separately authorize physical verification. Use 3e3a450 for a source rollback.

@@ -22,7 +22,11 @@ final class GatewayActivity {
     var currentSummary: (() -> GatewaySummary?)?
     /// When content was last pushed (uptime).
     private var lastPushAt: TimeInterval = -.infinity
-    private var publisher: GatewayLatestDelivery<ActivityContent<GatewayActivityAttributes.ContentState>>?
+    private struct Publication {
+        let content: ActivityContent<GatewayActivityAttributes.ContentState>
+        let ticket: GatewayRefreshGate.Ticket?
+    }
+    private var publisher: GatewayLatestDelivery<Publication>?
 
     func start() {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, activity == nil else { return }
@@ -39,20 +43,24 @@ final class GatewayActivity {
         observed = GatewayRateObservation()
         publishedRate = false
         _ = prepareSample(initial, at: lastPushAt)
-        let state = content(initial, at: lastPushAt, rates: nil)
+        let initialCard = publication(initial, at: lastPushAt, rates: nil)
         activity = try? Activity.request(attributes: GatewayActivityAttributes(startedAt: Date(), session: id),
-                                         content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(throttle.staleAfter)))
+                                         content: initialCard.content)
         guard let created = activity else { gate.end(); return }
-        publisher = GatewayLatestDelivery { [weak self] content, finish in
+        gate.beginSubmission(initialCard.ticket)
+        gate.finishSubmission(for: id)
+        publisher = GatewayLatestDelivery { [weak self] card, finish in
             Task { @MainActor in
                 // One activity can survive several control generations. A handoff can
                 // retire this observation while its SDK submission waits on the main actor.
                 guard let self, self.activity?.id == created.id,
-                      let generation = content.state.controlGeneration, generation == self.gate.session,
+                      let generation = card.content.state.controlGeneration, generation == self.gate.session,
                       created.activityState != .ended, created.activityState != .dismissed else {
                     finish(false); return
                 }
-                await created.update(content)
+                self.gate.beginSubmission(card.ticket)
+                await created.update(card.content)
+                self.gate.finishSubmission(for: generation)
                 finish(true)
             }
         }
@@ -116,17 +124,14 @@ final class GatewayActivity {
     }
 
     private func push(_ summary: GatewaySummary, into activity: Activity<GatewayActivityAttributes>,
-                      now: TimeInterval, receipt: GatewayLatestDelivery<ActivityContent<GatewayActivityAttributes.ContentState>>.Receipt? = nil) {
+                      now: TimeInterval, receipt: GatewayLatestDelivery<Publication>.Receipt? = nil) {
         guard let publisher, activity.activityState != .dismissed, activity.activityState != .ended else {
             receipt?(false); return
         }
         lastPushAt = now
         let sample = prepareSample(summary, at: now)
         publishedRate = sample != nil
-        let lifetime = min(throttle.staleAfter, sample?.displayRemaining ?? throttle.staleAfter)
-        let content = ActivityContent(state: content(summary, at: now, rates: sample),
-                                     staleDate: Date().addingTimeInterval(lifetime))
-        publisher.offer(content, receipt: receipt)
+        publisher.offer(publication(summary, at: now, rates: sample), receipt: receipt)
     }
 
     func end() {
@@ -157,8 +162,8 @@ final class GatewayActivity {
         return name.prefix(1).uppercased() + name.dropFirst()
     }
 
-    private func content(_ summary: GatewaySummary, at now: TimeInterval,
-                         rates: GatewayRateObservation<TransportKind>.Value?) -> GatewayActivityAttributes.ContentState {
+    private func publication(_ summary: GatewaySummary, at now: TimeInterval,
+                             rates: GatewayRateObservation<TransportKind>.Value?) -> Publication {
         let transport = summary.transport.map(Self.title) ?? "None"
         let health: String
         switch summary.health {
@@ -167,10 +172,13 @@ final class GatewayActivity {
         case .reconnecting: health = "Reconnecting"
         case .offline: health = "Offline"
         }
-        return .init(clients: summary.clients, transport: transport, health: health,
-                     throughput: rates.map { GatewaySummary.bucket(Double($0.sum)) } ?? "Unavailable",
-                     sessionBytes: summary.sessionBytes, rateBytesPerSecond: rates?.sum,
-                     refreshTicket: currentSummary == nil ? nil : gate.issue(now: now, span: min(throttle.staleAfter, rates?.displayRemaining ?? throttle.staleAfter)),
-                     controlGeneration: gate.session, downBytesPerSecond: rates?.down, upBytesPerSecond: rates?.up)
+        let lifetime = min(throttle.staleAfter, rates?.displayRemaining ?? throttle.staleAfter)
+        let ticket = currentSummary == nil ? nil : gate.prepare(now: now, span: lifetime)
+        let state = GatewayActivityAttributes.ContentState(
+            clients: summary.clients, transport: transport, health: health,
+            throughput: rates.map { GatewaySummary.bucket(Double($0.sum)) } ?? "Unavailable",
+            sessionBytes: summary.sessionBytes, rateBytesPerSecond: rates?.sum, refreshTicket: ticket?.id,
+            controlGeneration: gate.session, downBytesPerSecond: rates?.down, upBytesPerSecond: rates?.up)
+        return Publication(content: .init(state: state, staleDate: Date().addingTimeInterval(lifetime)), ticket: ticket)
     }
 }

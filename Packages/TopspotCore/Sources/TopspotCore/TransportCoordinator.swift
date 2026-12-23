@@ -58,7 +58,6 @@ public struct TransportCoordinator<Random: RandomSource> {
     public private(set) var demotionRetryNotBefore: TimeInterval = -.infinity
     private var demotionBackoff: RetryBackoff
     private var random: Random
-    private var reportedActive: TransportKind?
 
     public init(machine: SessionMachine<Random>, policy: TransportPolicy = TransportPolicy(), random: Random) {
         self.machine = machine
@@ -262,14 +261,12 @@ public struct TransportCoordinator<Random: RandomSource> {
 
     private mutating func noteActivation(now: TimeInterval) {
         let current = machine.active
-        guard current != reportedActive else { return }
-        reportedActive = current
+        guard current != policy.activeTransport else { return }
+        policy.setActiveTransport(current, at: now)
         // A new working path starts a new demotion budget.
         demotionBackoff.reset()
         demotionRetryNotBefore = -.infinity
-        guard let transport = current else { return }
-        activationCount += 1
-        policy.activated(transport, at: now)
+        if current != nil { activationCount += 1 }
     }
 }
 

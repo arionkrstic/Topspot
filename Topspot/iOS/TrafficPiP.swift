@@ -244,6 +244,13 @@ final class TrafficPiP: NSObject, ObservableObject, AVPictureInPictureController
                                     completion completionHandler: @escaping @Sendable () -> Void) { completionHandler() }
     func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(_ player: AVPictureInPictureController) -> Bool { true }
 
+    /// An actual relay/cellular boundary invalidates the last frame and its
+    /// baseline, not the player's lifetime or the pending Pocket Mode request.
+    func resetTrafficMeasurement() {
+        movie.resetTimeline()
+        surface.display.sampleBufferRenderer.flush(removingDisplayedImage: true)
+    }
+
     private func tick() {
         guard !lifetime.stopping, let gateway, currentConnection,
               audio.category == .playback, audio.categoryOptions.contains(.mixWithOthers) else { stop(); return }
@@ -252,9 +259,12 @@ final class TrafficPiP: NSObject, ObservableObject, AVPictureInPictureController
         let renderer = surface.display.sampleBufferRenderer
         if renderer.status == .failed { message = "Traffic video stopped."; stop(); return }
         guard renderer.isReadyForMoreMediaData else { return }
-        let totals = gateway.trafficMovieTotals()
-        movie.observe(at: .now, down: totals.down, up: totals.up)
-        guard let frame = frame(cellular: gateway.cellularAvailable) else { message = "Can’t display traffic video."; stop(); return }
+        let cellular = gateway.cellularAvailable
+        if cellular {
+            let totals = gateway.trafficMovieTotals()
+            movie.observe(at: .now, down: totals.down, up: totals.up)
+        }
+        guard let frame = frame(cellular: cellular) else { message = "Can’t display traffic video."; stop(); return }
         renderer.enqueue(frame); tryStart()
     }
     private func frame(cellular: Bool) -> CMSampleBuffer? {
@@ -295,8 +305,8 @@ final class TrafficPiP: NSObject, ObservableObject, AVPictureInPictureController
             (s as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold), .foregroundColor: color])
         }
         label(cellular ? "TOPSPOT   /   Mbps" : "NO CELLULAR", 32, 17, 25, cellular ? .white : .systemOrange)
-        guard let latest = movie.samples.last else {
-            label("Measuring traffic…", 28, 85, 38, .white); return
+        guard cellular, let latest = movie.samples.last else {
+            label(cellular ? "Measuring traffic…" : "No relay rates", 28, 85, 38, .white); return
         }
         for up in [false,true] {
             let color = up ? sky : mint

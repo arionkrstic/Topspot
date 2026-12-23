@@ -123,9 +123,8 @@ struct RelaySummary<Action: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 10) {
-                if typeSize.isAccessibilitySize {
-                    RelayLight(m: m).frame(width: 44, height: 36).accessibilityHidden(true)
-                } else {
+                // Reserve the width for the status and its action at accessibility sizes.
+                if !typeSize.isAccessibilitySize {
                     RelayLight(m: m).frame(width: 76, height: 50).accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -139,7 +138,9 @@ struct RelaySummary<Action: View>: View {
                                 .font(.footnote).monospacedDigit()
                         }
                     }
-                }.font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                }.font(.headline)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
                 action()

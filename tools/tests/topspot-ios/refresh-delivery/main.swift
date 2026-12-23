@@ -42,7 +42,9 @@ print("Skipped SDK submission cannot acknowledge success or leave a later receip
 
     var gate = GatewayRefreshGate()
     gate.start(id)
-    let first = gate.issue(now: 6, span: 30)!
+    let initialTicket = gate.prepare(now: 6, span: 30)!
+    gate.beginSubmission(initialTicket); gate.finishSubmission(for: id)
+    let first = initialTicket.id
     var localReads = 0
     let sdk = GatewayLatestDelivery<Int> { _, done in done(true) }
     registry.install(id) { sid, observation, reply in

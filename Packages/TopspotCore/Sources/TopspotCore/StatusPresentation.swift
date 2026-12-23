@@ -149,9 +149,12 @@ public struct NativeMenuPresentation: Equatable, Sendable {
     public let mayStart: Bool
     public let mayRetry: Bool
     public let needsApproval: Bool
+    public let removingHelper: Bool
     public let icon: String
 
-    public init(phase: NativeRoutePhase, session: SessionStatus, proxyReady: Bool, cleanupUnverified: Bool, awaitingRecheck: Bool = false) {
+    public init(phase: NativeRoutePhase, session: SessionStatus, proxyReady: Bool, cleanupUnverified: Bool,
+                awaitingRecheck: Bool = false, routesSystemTraffic: Bool = true, listenerFailed: Bool = false,
+                removingHelper: Bool = false) {
         let path: TransportKind?
         switch session {
         case .online(let kind): path = kind
@@ -159,19 +162,55 @@ public struct NativeMenuPresentation: Equatable, Sendable {
         default: path = nil
         }
         let relayReady = path != nil && proxyReady
+        let removalInProgress = routesSystemTraffic && removingHelper
+        self.removingHelper = removalInProgress
         relay = relayReady ? path.map { StatusPresentation.name($0) } : nil
-        verified = phase == .connected && relayReady && !cleanupUnverified
+        verified = routesSystemTraffic && phase == .connected && relayReady && !cleanupUnverified && !removalInProgress
         if verified { internet = "Verified" }
-        else if phase == .verifyingRoute && !cleanupUnverified { internet = awaitingRecheck ? "Retry scheduled" : "Checking…" }
-        else { internet = "Not verified" }
-        needsApproval = phase == .awaitingAuthorization && !cleanupUnverified
-        mayStart = phase == .disconnected && !cleanupUnverified
-        mayRetry = (phase == .awaitingAuthorization || phase == .failed || phase == .recovering) && !cleanupUnverified
+        else if routesSystemTraffic && phase == .verifyingRoute && !cleanupUnverified && !removalInProgress {
+            internet = awaitingRecheck ? "Retry scheduled" : "Checking…"
+        } else { internet = "Not verified" }
+        needsApproval = routesSystemTraffic && phase == .awaitingAuthorization && !cleanupUnverified && !removalInProgress
+        mayStart = phase == .disconnected && !cleanupUnverified && !removalInProgress
+        if removalInProgress {
+            mayRetry = false; title = "Removing networking helper…"; icon = "hourglass"
+            networking = cleanupUnverified ? "Restoration not confirmed" : "Removal in progress"
+            return
+        }
         if cleanupUnverified {
-            title = "Check network restoration"; networking = "Restoration not confirmed"
+            mayRetry = false; title = "Check network restoration"; networking = "Restoration not confirmed"
             icon = "exclamationmark.triangle"
             return
         }
+        if !routesSystemTraffic {
+            // Standard doesn't install a route. Its internal route phase can be .failed even
+            // while apps can use the local proxy. Give the user the relay's actual state.
+            let transport = StatusPresentation(session)
+            networking = "Unchanged (relay only)"
+            // SessionMachine ignores another Connect to the same running peer unless
+            // that session stopped recovering or the gateway stopped. Cellular/permission
+            // changes arrive as events; don't offer a retry button that cannot fix them.
+            switch session {
+            case .authenticationRequired, .offline(.controlLost), .offline(.gatewayStopped):
+                mayRetry = !mayStart
+            default:
+                mayRetry = false
+            }
+            if relayReady {
+                title = "iPhone relay ready"; icon = "link"
+            } else if path != nil {
+                title = listenerFailed ? "Local relay unavailable" : "Preparing local relay"
+                icon = listenerFailed ? "exclamationmark.triangle" : "ellipsis.circle"
+            } else if session == .stopped {
+                title = mayStart ? "Disconnected" : "Connecting to iPhone"
+                icon = mayStart ? "link.badge.plus" : "ellipsis.circle"
+            } else {
+                title = transport.title
+                icon = transport.tone == .problem ? "exclamationmark.triangle" : "ellipsis.circle"
+            }
+            return
+        }
+        mayRetry = phase == .awaitingAuthorization || phase == .failed || phase == .recovering
         switch phase {
         case .disconnected:
             title = "Disconnected"; networking = "Not active"; icon = "antenna.radiowaves.left.and.right.slash"

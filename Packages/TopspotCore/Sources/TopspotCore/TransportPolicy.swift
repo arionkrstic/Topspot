@@ -60,7 +60,7 @@ public struct TransportPolicy: Sendable {
     private var highSince: TimeInterval?
     private var lowSince: TimeInterval?
     private var activeSince: TimeInterval?
-    private var activeTransport: TransportKind?
+    private(set) var activeTransport: TransportKind?
     private var promotionBackoff: RetryBackoff
     /// No promotion before this time; `infinity` once the backoff budget is spent.
     public private(set) var promotionRetryNotBefore: TimeInterval = -.infinity
@@ -81,11 +81,17 @@ public struct TransportPolicy: Sendable {
 
     /// Call when a transport becomes the active data path.
     public mutating func activated(_ transport: TransportKind, at time: TimeInterval) {
+        setActiveTransport(transport, at: time)
+    }
+
+    /// Nil means no data path is bound. Do not carry demand or dwell through a link outage,
+    /// even if the next working path uses the same transport.
+    mutating func setActiveTransport(_ transport: TransportKind?, at time: TimeInterval) {
         if transport != activeTransport {
             resetDemandWindows()
         }
         activeTransport = transport
-        activeSince = time
+        activeSince = transport == nil ? nil : time
         if transport == .peerWiFi {
             promotionBackoff.reset()
             promotionRetryNotBefore = -.infinity
@@ -116,6 +122,7 @@ public struct TransportPolicy: Sendable {
     public mutating func observe(_ sample: DemandSample,
                                  peerWiFiAvailable: Bool,
                                  bluetoothDataHealthy: Bool) -> PolicyRecommendation {
+        guard let activeTransport else { return .stay }
         let config = configuration
         let now = sample.time
 
@@ -126,7 +133,7 @@ public struct TransportPolicy: Sendable {
         lowSince = low ? (lowSince ?? now) : nil
 
         switch activeTransport {
-        case .bluetooth?:
+        case .bluetooth:
             guard peerWiFiAvailable, now >= promotionRetryNotBefore else { return .stay }
             if sample.queuedBytes > config.promoteQueuedBytes { return .promote(.queueBacklog) }
             if let latency = sample.interactiveLatency, latency > config.interactiveLatencyLimit {
@@ -134,11 +141,11 @@ public struct TransportPolicy: Sendable {
             }
             if let since = highSince, now - since >= config.promoteSustain { return .promote(.sustainedDemand) }
             return .stay
-        case .peerWiFi?:
+        case .peerWiFi:
             guard bluetoothDataHealthy, let since = lowSince, let active = activeSince else { return .stay }
             let due = now - since >= config.demoteSustain && now - active >= config.minimumHighSpeedDwell
             return due ? .demote : .stay
-        case .usb?, nil:
+        case .usb:
             // USB is a manual selection; no demand-based moves away from it.
             return .stay
         }

@@ -159,6 +159,12 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-23 · R1.1 — Reviewed and verified native polish on Linux: 817 package tests, 197 routing assertions and 21 portable entry points. [Checks and Apple handoff](evidence/NATIVE-POLISH.md).
+
+- 2026-12-23 · R1.1 — Resolved independent review findings in Mac recovery and iPhone rate freshness; isolated confirmation and aggregate replay pending.
+
+- 2026-12-23 · R1.1 — Integrated a native phone and Mac polish candidate with targeted regressions; independent and aggregate checks pending. [Scope and checks](evidence/NATIVE-POLISH.md).
+
 - 2026-12-23 · R1.1 — Claimed a branch-only native app polish pass from 3e3a450; the prior portable baseline remains the last verified evidence.
 
 - 2026-12-22 · R1.1 — Hardened PiP, Pocket Mode, background diagnostics and experimental lease cleanup; portable checks passed. [Evidence and remaining Apple checks](evidence/RELAY-DISPLAY.md#r11-follow-up--2026-12-22--offline-integration).

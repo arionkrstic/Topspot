@@ -96,6 +96,12 @@ public final class NativeRouteSession {
     private var sleeping = false
     private let now: () -> TimeInterval
     public var canRecheckInternet: Bool { phase == .verifyingRoute && !verifyBusy && interface != nil }
+    /// Starting another route cannot help until the relay is ready. In particular,
+    /// a healthy, bounded handoff already owns a route that Retry must not retire.
+    public var canRetryRoute: Bool {
+        wantsRoute && !sleeping && !holdingSwitch && !cleanupUnverified && relay == .ready &&
+            [.failed, .awaitingAuthorization, .recovering].contains(phase)
+    }
     public init(enabled: Bool, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 makeEffects: @escaping () -> NativeRouteEffects) {
         self.enabled = enabled; self.now = now; make = makeEffects
@@ -139,7 +145,9 @@ public final class NativeRouteSession {
         if phase == .recovering { advance() }
     }
     public func update(_ next: NativeRelayState) {
-        guard next != relay else { return }; relay = next
+        guard next != relay else { return }
+        let retryWasAvailable = canRetryRoute
+        relay = next
         guard wantsRoute, !sleeping else { return }
         // Hold only an already-installed, owned interface through a brief handoff.
         // Even if an HTTPS check is still pending, invalidate its old path immediately.
@@ -167,13 +175,18 @@ public final class NativeRouteSession {
         }
         // Never automatically restart a system route after a failed check or a teardown with
         // unresolved state. The phone may reconnect independently while the user inspects it.
-        if phase != .failed && phase != .awaitingAuthorization { advance() }
+        if phase != .failed && phase != .awaitingAuthorization {
+            advance()
+        } else if retryWasAvailable != canRetryRoute {
+            // Preserve the failure or approval request, but refresh its available actions.
+            changed?()
+        }
     }
     public func retry() {
-        if wantsRoute, !cleanupUnverified, phase == .verifyingRoute, !verifyBusy, let name = interface, let io = effects {
+        if wantsRoute, !sleeping, !cleanupUnverified, canRecheckInternet, let name = interface, let io = effects {
             verify(io, generation, name); return
         }
-        guard wantsRoute, !cleanupUnverified, [.failed, .awaitingAuthorization, .recovering].contains(phase) else { return }
+        guard canRetryRoute else { return }
         retire(); advance()
     }
     private func advance() {

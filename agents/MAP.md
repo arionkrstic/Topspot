@@ -1,5 +1,7 @@
 # Topspot · project map
 
+Native polish: `GatewayReadout` drives iPhone next steps and `MacMenuProfile` keeps the Mac menu and menu-bar icon consistent by build profile. `GatewayRefreshGate` separates queued observations from display submission. [Evidence and runnable checks](../evidence/NATIVE-POLISH.md).
+
 R1.1 experiments: `TrafficMovie` and `TrafficPiP` present aggregate rates; `BackgroundTraffic` measures sampler gaps. `NativeRouteInventory` collects address-family flags. `VPNLinkLease` is experimental, disabled in normal builds. [Checks and boundaries](../evidence/RELAY-DISPLAY.md).
 
 R1.1 lifecycle follow-up: `PocketConsent` scopes display requests to the local live connection generation; `TrafficPiPLifetime` and `RelayProgressWindow` own display and counter transitions. Profile-specific phone plists are checked by `tools/apple-smoke.py`. [Portable fixtures and Apple handoff](../evidence/RELAY-DISPLAY.md#r11-follow-up--2026-12-22--offline-integration).

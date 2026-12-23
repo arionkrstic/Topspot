@@ -16,6 +16,12 @@ revoke, connect = method("revoke"), method("connect")
 fixture = r"""
 import Foundation
 typealias PeerID = String
+// Record preferences in memory; never consult or alter a user's defaults.
+final class UserDefaults {
+    static let standard = UserDefaults()
+    private(set) var removed: [String] = []
+    func removeObject(forKey key: String) { removed.append(key) }
+}
 final class TestStore {
     struct ReadOnly: Error {}
     var keys = Set(["A", "B", "C"])
@@ -44,6 +50,7 @@ struct Link {
     mutating func replaceAllowedKeys(_ keys: [Data]) {}
 }
 final class RoutingRecorder {
+    var removing = false
     private(set) var requests = 0
     func connect() { requests += 1 }
 }
@@ -51,6 +58,8 @@ final class Client {
     let routing = RoutingRecorder()
     private(set) var readinessUpdates = 0
     func updateRoutingReadiness() { readinessUpdates += 1 }
+    static func aliasKey(_ phone: PeerID) -> String { "alias/" + phone }
+    var phoneAliases = ["A": "First", "B": "Second", "C": "Third"]
     var pairedPhones = ["A", "B", "C"], pendingRemovals: Set<PeerID> = []
     var lastAuthenticated: [PeerID: Int] = [:], confirmingPhone: PeerID?, secure: Link?
     var sessionPhone: PeerID?, selectedPhone: PeerID?, knownGateway: Int?, pairingMode=false
@@ -85,11 +94,13 @@ checks = r"""
         c.store.onDelete = nil; c.revoke("C")
         precondition(c.localSessionsEnded == 1 && c.secure?.peer == "B" && c.sessionPhone == "B")
         precondition(c.pendingRemovals == ["A", "C"])
+        precondition(c.phoneAliases == ["A":"First", "B":"Second", "C":"Third"] && UserDefaults.standard.removed.isEmpty)
         // Only the next explicit Retry removes the saved key; it can't affect B or C's retry.
         c.store.fail = false; c.revoke("A")
         precondition(c.localSessionsEnded == 1 && c.pendingRemovals == ["C"])
         precondition(c.store.keys == ["B", "C"] && c.pairedPhones == ["B", "C"] && c.availablePhones == ["B"])
         precondition(c.logs.last == "pairingRevoked")
+        precondition(c.phoneAliases == ["B":"Second", "C":"Third"] && UserDefaults.standard.removed == ["alias/A"])
         let p = Client(); p.pairingMode = true; p.confirmingPhone = "A"; p.revoke("A")
         precondition(p.cancelledPairings == 1 && !p.pairingMode)
         let other = Client(); other.pairingMode = true; other.confirmingPhone = "B"; other.sessionPhone = "A"

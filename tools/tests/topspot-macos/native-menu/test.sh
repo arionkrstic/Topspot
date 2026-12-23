@@ -12,3 +12,13 @@ cc=${SWIFTC:-swiftc}
 "$cc" -j 2 -swift-version 5 -I "$stage" -module-cache-path "$stage/cache" \
     tools/tests/topspot-macos/native-menu/main.swift "$stage/core.o" -o "$stage/native-menu"
 "$stage/native-menu"
+
+# Compile the actual app-target factory under each project's condition.
+for profile in standard direct; do
+    set --
+    if [ "$profile" = direct ]; then set -- -D TOPSPOT_NATIVE_ROUTING; fi
+    "$cc" -j 2 -swift-version 5 "$@" -I "$stage" -module-cache-path "$stage/cache" \
+        Topspot/macOS/MacMenuProfile.swift tools/tests/topspot-macos/menu-profiles/main.swift \
+        "$stage/core.o" -o "$stage/menu-$profile"
+    "$stage/menu-$profile"
+done

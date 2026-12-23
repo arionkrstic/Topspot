@@ -22,27 +22,47 @@ enum GatewaySessionLink {
 /// A refresh can only read the *current* running process's view of an existing session.
 /// A redelivered tap cannot spend the same ticket twice. Nothing survives process death.
 struct GatewayRefreshGate {
+    struct Ticket {
+        let id = UUID()
+        fileprivate let session: UUID, issued: TimeInterval, expiry: TimeInterval
+
+        fileprivate func matches(_ id: UUID, at now: TimeInterval) -> Bool {
+            self.id == id && now >= issued && now < expiry
+        }
+    }
+
     private(set) var session: UUID?
-    private(set) var ticket: UUID?
+    private var submitted: Ticket?
+    private var submitting: Ticket?
     private var nextTapAt: TimeInterval = -.infinity
-    private var expiry: TimeInterval = 0
-    private var issued: TimeInterval = 0
 
     mutating func start(_ id: UUID) { self = .init(); session = id }
 
-    mutating func issue(now: TimeInterval, span: TimeInterval) -> UUID? {
-        ticket = nil
-        guard session != nil, now.isFinite, span.isFinite, span > 0, (now + span).isFinite else { return nil }
-        issued = now
-        expiry = now + span
-        let fresh = UUID()
-        ticket = fresh
-        return fresh
+    /// Preparing an observation for the coalescing queue must not retire the card
+    /// already visible in the widget. Its expiry is still measured from observation time.
+    func prepare(now: TimeInterval, span: TimeInterval) -> Ticket? {
+        guard let session, now.isFinite, span.isFinite, span > 0, (now + span).isFinite else { return nil }
+        return Ticket(session: session, issued: now, expiry: now + span)
+    }
+
+    /// During an asynchronous SDK update, either the last submitted card or the
+    /// in-flight card may be visible. Never accept a merely queued ticket.
+    mutating func beginSubmission(_ ticket: Ticket?) {
+        submitting = ticket?.session == session ? ticket : nil
+    }
+
+    mutating func finishSubmission(for generation: UUID) {
+        guard generation == session else { return }
+        // The in-flight ticket may have already been spent; do not re-arm it.
+        submitted = submitting
+        submitting = nil
     }
 
     mutating func take(session: UUID, ticket: UUID, now: TimeInterval) -> Bool {
-        guard self.session == session, self.ticket == ticket, now >= issued, now >= nextTapAt, now < expiry else { return false }
-        self.ticket = nil
+        guard self.session == session, now >= nextTapAt else { return false }
+        if submitted?.matches(ticket, at: now) == true { submitted = nil }
+        else if submitting?.matches(ticket, at: now) == true { submitting = nil }
+        else { return false }
         nextTapAt = now + 5
         return true
     }
