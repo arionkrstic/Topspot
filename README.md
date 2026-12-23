@@ -159,6 +159,8 @@ This homepage owns status. Next means ready to claim, not underway. Gates are ev
 
 ## Progress
 
+- 2026-12-23 · R1.1 — Claimed a branch-only native app polish pass from 3e3a450; the prior portable baseline remains the last verified evidence.
+
 - 2026-12-22 · R1.1 — Hardened PiP, Pocket Mode, background diagnostics and experimental lease cleanup; portable checks passed. [Evidence and remaining Apple checks](evidence/RELAY-DISPLAY.md#r11-follow-up--2026-12-22--offline-integration).
 
 - 2026-12-22 · R1.1 — Isolated Standard and Direct phone plist output; portable build contracts pass.

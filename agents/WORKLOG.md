@@ -1469,3 +1469,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: On Linux, 815 package tests, 197 coexistence assertions, the selected phone and helper regressions, 22 build-tooling checks and seven progress fixtures passed. The Swift parser accepted both phone flags and the Darwin-conditional helper. See evidence/RELAY-DISPLAY.md.
 - Blockers: Apple SDK compile and signed/runtime behavior not verified. Darwin name-based checks and mutation are not atomic; keep the lease disabled. No device, music, background transfer or real routing acceptance.
 - Next: Run python3 tools/apple-smoke.py --device-sdk on a macOS runner. Request approval before physical checks. Revert these branch-only commits to undo the candidate; main and the review pin were not targeted.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-polish-3e3a450 · active
+- Work: Claim a focused native phone and Mac polish and correctness pass. Isolate each owner and reserve an independent integrated review.
+- Evidence: Fetched 3e3a4502370b8e35f5050ac283ff394469937402 from the prior follow-up branch; gateway view blob matches 119a790da542d0036f6a3e3ef0da0fa59bbe8ef6.
+- Blockers: Apple SDK and rendered views are not established in the isolated runner. No personal devices or live route testing.
+- Next: Run portable regression baselines, then integrate bounded changes with red-to-green evidence.
