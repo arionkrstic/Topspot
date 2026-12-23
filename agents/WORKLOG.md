@@ -1493,3 +1493,9 @@ Append chronologically. Read [the recording rules](../AGENTS.md) and [current cl
 - Evidence: Exact corrective source tree passed 817 Swift package tests, 197 coexistence assertions and all 21 additional portable entry points. Independent recheck passed held-handoff and iPhone rate replays and Apple-target syntax. See evidence/NATIVE-POLISH.md.
 - Blockers: Apple SDK type checking, signed builds, simulator rendering, VoiceOver, radio, real routing and device power behavior remain unverified; no private device or network changes.
 - Next: Run python3 tools/apple-smoke.py --device-sdk on an isolated Apple runner, then separately authorize physical verification. Use 3e3a450 for a source rollback.
+
+## 2026-12-23 · R1.1 · Dot integration · dot/topspot-refine-592b5ca · active
+- Work: Claim native refinement with distinct owners and independent frozen review.
+- Evidence: Fetched 592b5caac32b813a3e61ff965df46b62ffc25924; Mac menu blob f68c6463c27a33a96dc412aa6919b8161b31e990.
+- Blockers: Linux only; Apple SDK type checks, rendering and device behavior are unverified.
+- Next: Run the native-polish portable baseline, then address verified findings; use the pinned base for a source rollback.
