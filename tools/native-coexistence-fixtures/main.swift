@@ -151,6 +151,33 @@ for (name, index, value) in [("wrong id",1,1),("truncated flag",2,131),("NXDOMAI
     var bytes = validAnswer; bytes[index] = UInt8(value)
     check(name + " does not verify DNS", !NativeDNSVerification.answers(bytes,id:0x1234))
 }
+// Independent wire fixtures for the same-resolver fallback, not a live DNS lookup.
+let addressQuestion: [UInt8] = [7] + Array("example".utf8) + [3] + Array("org".utf8) + [0,0,1,0,1]
+let addressProbe = NativeDNSVerification.addressQuery(id:0xabcd)
+check("fallback asks one example.org IN A question with supplied ID",
+      addressProbe.count >= 12 + addressQuestion.count && addressProbe.prefix(2).elementsEqual([0xab,0xcd]) &&
+      addressProbe[2] & 0xf8 == 0 && addressProbe[4...5].elementsEqual([0,1]) &&
+      addressProbe[12..<(12 + addressQuestion.count)].elementsEqual(addressQuestion))
+let addressHeader: [UInt8] = [0xab,0xcd,0x81,0x80,0,1,0,1,0,0,0,0]
+let addressRecord: [UInt8] = [0xc0,12,0,1,0,1,0,0,0,60,0,4,192,0,2,1]
+let addressReply = addressHeader + addressQuestion + addressRecord
+check("matching compressed IN A answer accepted", NativeDNSVerification.answersAddress(addressReply,id:0xabcd))
+check("every truncated A reply rejected", addressReply.indices.allSatisfy { end in
+    !NativeDNSVerification.answersAddress(Array(addressReply.prefix(end)),id:0xabcd)
+})
+let owner = addressHeader.count + addressQuestion.count
+for (name, index, value) in [("wrong ID",1,0xce),("TC set",2,0x83),("error with A data",3,0x82),
+                             ("wrong name",13,120),
+                             ("wrong question type",owner-3,28),("wrong question class",owner-1,3),
+                             ("unrelated org owner",owner+1,20),("wrong answer type",owner+3,16),
+                             ("wrong answer class",owner+5,3),("invalid A length",owner+11,3)] {
+    var bytes = addressReply; bytes[index] = UInt8(value)
+    check(name + " rejected for A fallback", !NativeDNSVerification.answersAddress(bytes,id:0xabcd))
+}
+for (name, code) in [("NODATA",0),("NXDOMAIN",3),("REFUSED",5)] {
+    var bytes = addressHeader + addressQuestion; bytes[7] = 0; bytes[3] |= UInt8(code)
+    check(name + " cannot verify A fallback", !NativeDNSVerification.answersAddress(bytes,id:0xabcd))
+}
 if let text = ProcessInfo.processInfo.environment["TOPSPOT_FIXTURE_PORT"], let port = UInt16(text) {
     let replied = NativeDNSVerification.exchange(server:"127.0.0.1",port:port,deadline:ContinuousClock.now.advanced(by:.seconds(2)))
     check("real query and matching response over exclusively owned UDP socket", replied)
