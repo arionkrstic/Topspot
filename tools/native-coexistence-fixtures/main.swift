@@ -145,6 +145,67 @@ refuses("malformed scoped DNS is not downgraded to unscoped", .inventory) { _ = 
 let onlyBLE = try net("Destination Gateway Flags Netif\n127 127.0.0.1 UCS loop3","Destination Gateway Flags Netif\n::1 ::1 UHL loop3",dns:"No DNS configuration available")
 let bp = try NativeRouteCoexistence(onlyBLE); try bp.validateAfterActivation(installed(onlyBLE,bp),interface:"virtual30")
 check("no physical Wi-Fi default required for a BLE path", true)
+
+// Synthetic macOS election: private9 retains scoped rows on its original link.
+// wiredA models the physical owner; virtual30 models activation without an AP.
+let noAP = try net("""
+Destination Gateway Flags Netif
+127 127.0.0.1 UCS loop3
+100.64/10 link#9 UCS private9
+""", "Destination Gateway Flags Netif\n::1 ::1 UHL loop3", dns:primaryVPN)
+func vpnRows(_ rows: String) throws -> [N.Route] {
+    try io.routes("Destination Gateway Flags Netif\n" + rows, v6:false)
+}
+let election = try vpnRows("224/4 link#9 UmCS private9\n255.255.255.255 link#9 UCS private9")
+let scopedElection = try vpnRows("224/4 link#9 UmCSI private9\n255.255.255.255 link#9 UCSI private9")
+var beforeElection = noAP
+beforeElection.routes += election
+let electionPlan = try NativeRouteCoexistence(beforeElection)
+let unchanged = installed(beforeElection,electionPlan)
+try electionPlan.validateAfterActivation(unchanged,interface:"virtual30")
+for prefix in ["160/4", "198.51.100.42/32"] {
+    var advertised = beforeElection
+    advertised.routes += try vpnRows("\(prefix) link#9 UCS private9")
+    let plan = try NativeRouteCoexistence(advertised)
+    refuses("disappearing unicast VPN \(prefix) remains protected", .changed) {
+        try plan.validateAfterActivation(unchanged,interface:"virtual30")
+    }
+    var diverted = unchanged
+    diverted.routes += try vpnRows("\(prefix) link#9 UCSI private9\n\(prefix) link#21 UCS virtual30")
+    refuses("re-scoping cannot divert unicast VPN \(prefix)", .changed) {
+        try plan.validateAfterActivation(diverted,interface:"virtual30")
+    }
+}
+let electedRows = try vpnRows("224/4 link#21 UmCS virtual30\n255.255.255.255 link#21 UCS virtual30")
+for (old, new) in zip(election,electedRows) {
+    var missing = unchanged
+    missing.routes.removeAll { $0 == old }
+    refuses("link route \(old.prefix) cannot simply disappear", .changed) {
+        try electionPlan.validateAfterActivation(missing,interface:"virtual30")
+    }
+    var retained = old
+    retained.scoped = true
+    var changedLink = retained, indirect = new
+    changedLink.gateway = "link#8"
+    indirect.gateway = "192.0.2.1"
+    for (label, rows) in [("missing original", [new]), ("missing unscoped owner", [retained]),
+                          ("changed original link", [changedLink, new]), ("indirect replacement", [retained, indirect])] {
+        var wrong = missing
+        wrong.routes += rows
+        refuses("\(old.prefix) election rejects \(label)", .changed) {
+            try electionPlan.validateAfterActivation(wrong,interface:"virtual30")
+        }
+    }
+}
+let physicalRows = try vpnRows("224/4 link#6 UmCS wiredA\n255.255.255.255 link#6 UCS wiredA")
+var rejectedOwners: [String] = []
+for rows in [electedRows, physicalRows] {
+    var elected = installed(noAP,electionPlan)
+    elected.routes += scopedElection + rows
+    do { try electionPlan.validateAfterActivation(elected,interface:"virtual30") }
+    catch CoexistenceIssue.changed { rejectedOwners.append(rows[0].iface) }
+}
+check("VPN retains scoped multicast and limited broadcast; unexpected .changed for \(rejectedOwners)", rejectedOwners.isEmpty)
 let validAnswer: [UInt8] = [0x12,0x34,0x81,0x80,0,1,0,1,0,0,0,0,0,0,6,0,1,192,12,0,6,0,1,0,0,0,1,0,26,1,97,0,1,98,0] + Array(repeating:0,count:20)
 check("complete matching SOA answer accepted", NativeDNSVerification.answers(validAnswer,id:0x1234))
 for (name, index, value) in [("wrong id",1,1),("truncated flag",2,131),("NXDOMAIN",3,131),("no answers",7,0),("wrong question",14,2),("truncated data",28,90),("forward pointer",18,255)] {
