@@ -22,6 +22,12 @@ struct CoexistenceNetwork {
         var scoped: Bool
         var unusable: Bool
         var ephemeral: Bool
+
+        var isLocalHousekeepingLink: Bool {
+            guard prefix == CIDR("224.0.0.0/4") || prefix == CIDR("255.255.255.255/32"),
+                  gateway.hasPrefix("link#"), let index = UInt32(gateway.dropFirst(5)) else { return false }
+            return index > 0 && gateway == "link#\(index)"
+        }
     }
     struct Resolver: Hashable {
         var domain = ""
@@ -204,6 +210,34 @@ struct NativeRouteCoexistence {
         throw CoexistenceIssue.activation
     }
 
+    var protectedRows: [Network.Route] {
+        baseline.routes.filter {
+            !$0.ephemeral && !$0.scoped && $0.prefix.prefixLength > 1 &&
+                baseline.interfaces[$0.iface] == .pointToPoint
+        }
+    }
+
+    func preservesProtectedRows(_ current: Network, excluding own: String) -> Bool {
+        let rows = Set(current.routes)
+        return protectedRows.allSatisfy { original in
+            guard !original.unusable, original.isLocalHousekeepingLink else { return rows.contains(original) }
+            // macOS may scope the original VPN link when another link becomes primary.
+            var scoped = original
+            scoped.scoped = true
+            let exact = rows.filter { !$0.scoped && $0.prefix == original.prefix }
+            guard !exact.isEmpty, exact.allSatisfy({
+                !$0.unusable && !$0.ephemeral && $0.isLocalHousekeepingLink && current.interfaces[$0.iface] != nil
+            }) else { return false }
+            if exact.contains(where: { $0.iface == own }) {
+                guard original.iface != own, current.interfaces[original.iface] == .pointToPoint,
+                      rows.contains(scoped) else { return false }
+            }
+            return !rows.contains {
+                !$0.scoped && $0.iface == own && $0.prefix != original.prefix && original.prefix.contains($0.prefix)
+            }
+        }
+    }
+
     func validateAfterActivation(_ current: Network, interface name: String) throws {
         guard current.interfaces[name] == .pointToPoint else { throw CoexistenceIssue.activation }
         try Self.checkRoutes(current, excluding: name)
@@ -238,11 +272,6 @@ struct NativeRouteCoexistence {
             guard competitors.allSatisfy({ original.contains($0) }) else { throw CoexistenceIssue.changed }
         }
         guard original.isSubset(of: now), now.allSatisfy({ current.splitDNSHasIndependentPath($0, excluding: name) }) else { throw CoexistenceIssue.changed }
-        let protected = baseline.routes.filter {
-            !$0.ephemeral && !$0.scoped && $0.prefix.prefixLength > 1 &&
-                baseline.interfaces[$0.iface] == .pointToPoint
-        }
-        let currentRows = Set(current.routes)
-        guard protected.allSatisfy(currentRows.contains) else { throw CoexistenceIssue.changed }
+        guard preservesProtectedRows(current, excluding: name) else { throw CoexistenceIssue.changed }
     }
 }
